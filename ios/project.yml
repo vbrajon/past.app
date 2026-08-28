@@ -9,6 +9,7 @@ targets:
     platform: iOS
     sources:
       - Drive
+      - Shared
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.vbrajon.drive
@@ -23,6 +24,37 @@ targets:
         NSPhotoLibraryUsageDescription: Encrypted backup of your photos to your drive, and verified local space freeing.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+        UIBackgroundModes: [processing, fetch]
+    dependencies:
+      - sdk: FileProvider.framework
+      - target: DriveFileProvider
+        embed: true
+        codeSign: true
+  DriveFileProvider:
+    type: app-extension
+    platform: iOS
+    sources:
+      - FileProvider
+      - Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.vbrajon.drive.fileprovider
+        DEVELOPMENT_TEAM: WM79663592
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: FileProvider/FileProvider.entitlements
+        SWIFT_VERSION: "5.9"
+        IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+    info:
+      path: FileProvider/Info.plist
+      properties:
+        CFBundleDisplayName: Drive
+        NSExtension:
+          NSExtensionFileProviderSupportsEnumeration: true
+          NSExtensionFileProviderDocumentGroup: group.com.vbrajon.drive
+          NSExtensionPointIdentifier: com.apple.fileprovider-nonui
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).FileProviderExtension
+    entitlements:
+      path: FileProvider/FileProvider.entitlements
   DriveUITests:
     type: bundle.ui-testing
     platform: iOS

@@ -20,8 +20,8 @@ final class NativePasskey: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 10), "code field missing")
         field.tap()
         field.typeText(code + "\n")
-        let month = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS ' 20'")).firstMatch
-        XCTAssertTrue(month.waitForExistence(timeout: 60), "timeline missing after code")
+        let heading = app.webViews.staticTexts["Drive"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 60), "drive missing after code")
 
         // 2. Enroll this device: native ceremony (outer loop mimics Face ID).
         let enroll = app.webViews.buttons["🔑"]
@@ -46,8 +46,8 @@ final class NativePasskey: XCTestCase {
         unlock.tap()
         let cont2 = sb.buttons["Continue"].exists ? sb.buttons["Continue"] : sb.descendants(matching: .any).matching(identifier: "ASAuthorizationControllerContinueButton").firstMatch
         if cont2.waitForExistence(timeout: 15) { cont2.tap() }
-        let month2 = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS ' 20'")).firstMatch
-        XCTAssertTrue(month2.waitForExistence(timeout: 90), "timeline missing after passkey")
+        let heading2 = app.webViews.staticTexts["Drive"]
+        XCTAssertTrue(heading2.waitForExistence(timeout: 90), "drive missing after passkey")
         sleep(4)
         let att = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         att.name = "timeline-passkey-native"
