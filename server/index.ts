@@ -188,8 +188,22 @@ async function objectFetch(req: Request, url: URL): Promise<Response> {
 }
 
 const WWW = new URL("../www/", import.meta.url).pathname
-const asset = (path: string, type = "text/html; charset=utf-8") =>
-  new Response(Bun.file(path), { headers: { "content-type": type, "cache-control": "no-cache" } })
+const PAGE: Record<string, true> = { "/": true, "/drive": true, "/drive/": true, "/photos": true, "/photos/": true }
+const MIME: Record<string, string> = {
+  html: "text/html; charset=utf-8",
+  js: "text/javascript; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  svg: "image/svg+xml",
+  json: "application/json",
+}
+async function serveWww(pathname: string) {
+  const rel = PAGE[pathname] ? "index.html" : decodeURIComponent(pathname.slice(1))
+  if (!rel || rel.includes("..") || rel.startsWith("/") || rel.includes("\0")) return null
+  const file = Bun.file(`${WWW}${rel}`)
+  if (!(await file.exists())) return null
+  const ext = rel.split(".").pop() ?? ""
+  return new Response(file, { headers: { "content-type": MIME[ext] ?? "application/octet-stream", "cache-control": "no-cache" } })
+}
 
 console.log(`authz listening on :${PORT} (rp=${RP_IDS.join("|")}, store=${store.kind} ${store.label})`)
 Bun.serve({
@@ -205,28 +219,25 @@ Bun.serve({
     // every state mutation (27/08 incident: unlabeled `recovery` entry rewritten unseen).
     const t0 = Date.now()
     const logReq = (status: number, extra = "") => {
-      if (url.pathname.startsWith("/vendor") || url.pathname.startsWith("/core/") || url.pathname.startsWith("/photos") || url.pathname === "/") return
+      if (req.method === "GET" && (PAGE[url.pathname] || url.pathname.startsWith("/vendor/") || /\.(js|css|html|svg)$/.test(url.pathname))) return
       console.log(`${new Date().toISOString()} ${req.method} ${url.pathname} -> ${status} (${Date.now() - t0}ms)${extra}`)
     }
     const res: Response = await (async () => {
     try {
       if (url.pathname.startsWith("/o/")) return await objectFetch(req, url)
       switch (`${req.method} ${url.pathname}`) {
-        // ---- static: / and /photos → photos app; /core/drive.js → client SDK ----
-        // Domain association (native iOS passkeys): the app declared for this domain.
         case "GET /.well-known/apple-app-site-association":
           return Response.json({ webcredentials: { apps: ["WM79663592.com.vbrajon.drive"] } })
-        case "GET /":
-        case "GET /photos":
-        case "GET /photos/":
-          return asset(`${WWW}photos/index.html`)
-        case "GET /core/drive.js":
-          return asset(`${WWW}core/drive.js`, "text/javascript; charset=utf-8")
-        case "GET /vendor/tailwind.js":
-        case "GET /vendor/petite-vue.js":
-          return asset(`${WWW}vendor/${url.pathname.slice(8)}`, "text/javascript; charset=utf-8")
-        case "GET /health":
-          return Response.json({ ok: true, creds: Object.keys(await loadCreds()).length, store: store.kind })
+        case "GET /health": {
+          const all = await loadCreds()
+          let passkeys = 0
+          let recovery = false
+          for (const [id, c] of Object.entries(all)) {
+            if (c.pub) passkeys++
+            if (id === "recovery" || id.startsWith("code:")) recovery = true
+          }
+          return Response.json({ ok: true, creds: passkeys, recovery, store: store.kind })
+        }
         case "GET /store":
           session(req)
           return Response.json(store.info)
@@ -235,12 +246,18 @@ Bun.serve({
         case "GET /challenge": {
           const type = q("type") ?? "get"
           if (!["create", "enroll", "get"].includes(type)) throw err(400, "bad type")
-          // Bootstrap: open registration only while no credential exists; after that, enroll (session) only.
-          if (type === "create" && Object.keys(await loadCreds()).length) throw err(401, "already set up: enroll instead")
-          if (type === "enroll") session(req)
+          if (type === "create") {
+            const all = await loadCreds()
+            let passkeys = 0
+            for (const c of Object.values(all)) if (c.pub) passkeys++
+            if (passkeys) throw err(401, "already set up: enroll instead")
+          }
           const challenge = b64u.enc(rand(32))
           challenges.set(challenge, { type, exp: Date.now() + 120_000 })
-          return Response.json({ challenge, rpId: RP_IDS[0], user: USER_ID })
+          const allowCredentials = type === "get"
+            ? Object.entries(await loadCreds()).filter(([, c]) => c.pub).map(([id]) => id)
+            : undefined
+          return Response.json({ challenge, rpId: RP_IDS[0], user: USER_ID, ...(allowCredentials ? { allowCredentials } : {}) })
         }
         case "POST /register": {
           if (Object.keys(await loadCreds()).length) throw err(401, "already set up: enroll instead")
@@ -354,8 +371,13 @@ Bun.serve({
           }
           return Response.json(out)
         }
-        default:
+        default: {
+          if (req.method === "GET") {
+            const page = await serveWww(url.pathname)
+            if (page) return page
+          }
           return Response.json({ error: "no such route" }, { status: 404 })
+        }
       }
     } catch (e) {
       const status = e && typeof e === "object" && "status" in e ? (e.status as number) : 500

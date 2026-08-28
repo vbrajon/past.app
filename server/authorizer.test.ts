@@ -208,3 +208,14 @@ test("concurrent POST /recovery: one 200, one 409, one proof persisted", async (
   const raw = readFileSync(join(root, ".auth", "state.json"), "utf8")
   expect(["proof-a", "proof-b"].filter((p) => raw.includes(p))).toHaveLength(1)
 })
+
+test("GET / and /photos serve the same app", async () => {
+  const a = await fetch(`http://127.0.0.1:${portSeeded}/`)
+  const b = await fetch(`http://127.0.0.1:${portSeeded}/photos`)
+  const js = await fetch(`http://127.0.0.1:${portSeeded}/app.js`)
+  expect(a.headers.get("content-type")).toContain("text/html")
+  expect(await a.text()).toContain("/app.js")
+  expect(await b.text()).toContain("/app.js")
+  expect(js.ok).toBe(true)
+  expect(js.headers.get("content-type")).toContain("javascript")
+})
