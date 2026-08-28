@@ -1,0 +1,173 @@
+package com.vbrajon.drive
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
+import android.webkit.JavascriptInterface
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+
+class FilesBridge(private val act: ExplorerActivity, private val done: (String, String?, String?) -> Unit) {
+    var pendingPick: String? = null
+
+    @JavascriptInterface
+    fun filesOp(op: String, payload: String, cbId: String) {
+        Thread {
+            try {
+                val p = if (payload.isEmpty() || payload == "null") JSONObject() else JSONObject(payload)
+                when (op) {
+                    "filesPickTree" -> act.runOnUiThread { pickTree(cbId) }
+                    "filesTrees" -> done(cbId, trees().toString(), null)
+                    "filesList" -> done(cbId, list(p.getString("treeId")).toString(), null)
+                    "filesRead" -> read(p, cbId)
+                    "filesDelete" -> delete(p, cbId)
+                    "tempCreate" -> {
+                        val f = File.createTempFile("drv", ".bin", act.cacheDir)
+                        done(cbId, JSONObject().put("id", f.name).toString(), null)
+                    }
+                    "tempAppend" -> {
+                        val f = File(act.cacheDir, p.getString("id"))
+                        val bytes = android.util.Base64.decode(p.getString("body"), android.util.Base64.DEFAULT)
+                        FileOutputStream(f, true).use { it.write(bytes) }
+                        done(cbId, JSONObject().put("ok", true).toString(), null)
+                    }
+                    "tempPut" -> { tempPut(p); done(cbId, JSONObject().put("ok", true).toString(), null) }
+                    "tempRm" -> { File(act.cacheDir, p.getString("id")).delete(); done(cbId, JSONObject().put("ok", true).toString(), null) }
+                    "publishDisk" -> { DiskSession.save(act, p); done(cbId, JSONObject().put("ok", true).toString(), null) }
+                    "bgStart" -> {
+                        val i = Intent(act, BackupService::class.java).putExtra("title", p.optString("title", "Backup in progress"))
+                        if (Build.VERSION.SDK_INT >= 26) act.startForegroundService(i) else act.startService(i)
+                        done(cbId, JSONObject().put("ok", true).toString(), null)
+                    }
+                    "bgEnd" -> { act.stopService(Intent(act, BackupService::class.java)); done(cbId, JSONObject().put("ok", true).toString(), null) }
+                    "deviceId" -> done(cbId, JSONObject().put("id", deviceId()).toString(), null)
+                    else -> done(cbId, null, "unknown op: $op")
+                }
+            } catch (e: Exception) { done(cbId, null, e.message ?: "files failed") }
+        }.start()
+    }
+
+    private fun pickTree(cbId: String) {
+        pendingPick = cbId
+        act.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+        ), 4)
+    }
+
+    fun onTreePicked(uri: Uri?) {
+        val cbId = pendingPick ?: return
+        pendingPick = null
+        if (uri == null) { done(cbId, null, "cancelled"); return }
+        try {
+            act.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        } catch (_: Exception) {}
+        val trees = trees()
+        val name = uri.lastPathSegment?.substringAfterLast(':') ?: "tree"
+        var found = false
+        for (i in 0 until trees.length()) if (trees.getJSONObject(i).optString("treeId") == uri.toString()) found = true
+        if (!found) trees.put(JSONObject().put("treeId", uri.toString()).put("name", name))
+        act.getSharedPreferences("drive", Activity.MODE_PRIVATE).edit().putString("trees", trees.toString()).apply()
+        done(cbId, JSONObject().put("treeId", uri.toString()).put("name", name).toString(), null)
+    }
+
+    private fun trees(): JSONArray {
+        val s = act.getSharedPreferences("drive", Activity.MODE_PRIVATE).getString("trees", "[]")
+        return try { JSONArray(s) } catch (_: Exception) { JSONArray() }
+    }
+
+    private fun list(treeId: String): JSONArray {
+        val tree = Uri.parse(treeId)
+        val out = JSONArray()
+        walk(tree, DocumentsContract.getTreeDocumentId(tree), "", out)
+        return out
+    }
+
+    private fun walk(tree: Uri, docId: String, rel: String, out: JSONArray) {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+        act.contentResolver.query(children, arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        ), null, null, null)?.use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                val name = c.getString(1) ?: continue
+                val mime = c.getString(2) ?: ""
+                val childRel = if (rel.isEmpty()) name else "$rel/$name"
+                val dir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                out.put(JSONObject()
+                    .put("id", "${tree}|$id")
+                    .put("name", name)
+                    .put("relpath", childRel)
+                    .put("size", c.getLong(3))
+                    .put("mtime", c.getLong(4))
+                    .put("dir", dir)
+                    .put("treeId", tree.toString()))
+                if (dir) walk(tree, id, childRel, out)
+            }
+        }
+    }
+
+    private fun read(p: JSONObject, cbId: String) {
+        val (tree, doc) = split(p.getString("id"))
+        val uri = DocumentsContract.buildDocumentUriUsingTree(Uri.parse(tree), doc)
+        val offset = p.optLong("offset", 0)
+        val length = p.optInt("length", -1)
+        act.contentResolver.openInputStream(uri)!!.use { inn ->
+            inn.skip(offset)
+            val buf = if (length < 0) inn.readBytes() else DriveCrypto.readN(inn, length)
+            done(cbId, JSONObject().put("body", android.util.Base64.encodeToString(buf, android.util.Base64.NO_WRAP)).toString(), null)
+        }
+    }
+
+    private fun delete(p: JSONObject, cbId: String) {
+        val ids = p.getJSONArray("ids")
+        var n = 0
+        for (i in 0 until ids.length()) {
+            val (tree, doc) = split(ids.getString(i))
+            val uri = DocumentsContract.buildDocumentUriUsingTree(Uri.parse(tree), doc)
+            if (DocumentsContract.deleteDocument(act.contentResolver, uri)) n++
+        }
+        done(cbId, JSONObject().put("deleted", n).toString(), null)
+    }
+
+    private fun split(id: String): Pair<String, String> {
+        val i = id.indexOf('|')
+        return id.substring(0, i) to id.substring(i + 1)
+    }
+
+    private fun tempPut(p: JSONObject) {
+        val f = File(act.cacheDir, p.getString("id"))
+        val conn = URL(p.getString("url")).openConnection() as HttpURLConnection
+        conn.requestMethod = "PUT"
+        conn.doOutput = true
+        conn.setRequestProperty("Content-Type", "application/octet-stream")
+        conn.setFixedLengthStreamingMode(f.length())
+        if (p.has("user")) {
+            val tok = android.util.Base64.encodeToString("${p.getString("user")}:${p.getString("pass")}".toByteArray(), android.util.Base64.NO_WRAP)
+            conn.setRequestProperty("Authorization", "Basic $tok")
+        }
+        FileInputStream(f).use { inn -> conn.outputStream.use { inn.copyTo(it) } }
+        val status = conn.responseCode
+        conn.disconnect()
+        if (status !in 200..299) throw Exception("tempPut $status")
+    }
+
+    private fun deviceId(): String {
+        val sp = act.getSharedPreferences("drive", Activity.MODE_PRIVATE)
+        var id = sp.getString("deviceId", null)
+        if (id == null) { id = UUID.randomUUID().toString().replace("-", ""); sp.edit().putString("deviceId", id).apply() }
+        return id
+    }
+}

@@ -1,3 +1,4 @@
+import FileProvider
 import SwiftUI
 import WebKit
 import AuthenticationServices
@@ -11,6 +12,9 @@ let DRIVE_URL = URL(string: ProcessInfo.processInfo.environment["DRIVE_URL"] ?? 
 
 @main
 struct DriveApp: App {
+    init() {
+        NSFileProviderManager.add(NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("drive"), displayName: "Drive")) { _ in }
+    }
     var body: some Scene {
         WindowGroup { WebShell(url: DRIVE_URL).ignoresSafeArea(edges: .bottom) }
     }
@@ -38,6 +42,7 @@ struct WebShell: UIViewRepresentable {
         config.userContentController.add(context.coordinator, name: "webauthn")
         config.userContentController.add(context.coordinator, name: "photos")
         config.userContentController.add(context.coordinator, name: "store")
+        config.userContentController.add(context.coordinator, name: "files")
         let view = WKWebView(frame: .zero, configuration: config)
         view.uiDelegate = context.coordinator
         context.coordinator.webView = view
@@ -50,11 +55,22 @@ struct WebShell: UIViewRepresentable {
     final class Coordinator: NSObject, WKUIDelegate, WKScriptMessageHandler, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
         weak var webView: WKWebView?
         private var cbId: String?
+        let files = FilesHost()
+
+        override init() {
+            super.init()
+            files.emit = { [weak self] id, ok, err in self?.emitTo(id, ok: ok, err: err) }
+        }
 
         // webauthn bridge: {kind: "create"|"get", json: <WebAuthn options JSON>, id: <callback>}.
         // photos bridge: {op: photosList|photosRead|photosDelete, payload: <JSON>, id}.
         // store bridge: {json: <{method,path,url,user,pass,body?}>, id} — direct WebDAV.
+        // files bridge: {op, json, id} — SAF trees, temp PUT, disk publish, background.
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.name == "files" {
+                guard let body = message.body as? [String: String], let op = body["op"], let id = body["id"] else { return }
+                return files.handle(op: op, json: body["json"] ?? "null", cbId: id)
+            }
             if message.name == "store" {
                 guard let body = message.body as? [String: String], let json = body["json"], let id = body["id"] else { return }
                 return storeOp(json: json, cbId: id)
@@ -200,7 +216,15 @@ struct WebShell: UIViewRepresentable {
                     opts.isNetworkAccessAllowed = true
                     PHAssetResourceManager.default().requestData(for: res, options: opts) { buf.append($0) } completionHandler: { err in
                         if let err { return self.emitTo(cbId, ok: nil, err: err.localizedDescription) }
-                        self.emitTo(cbId, ok: "\"\(buf.base64EncodedString())\"", err: nil)
+                        let offset = payload?["offset"] as? Int ?? 0
+                        let length = payload?["length"] as? Int ?? -1
+                        var slice = buf
+                        if offset > 0 || length >= 0 {
+                            let start = min(max(0, offset), buf.count)
+                            let end = length < 0 ? buf.count : min(buf.count, start + length)
+                            slice = buf.subdata(in: start..<end)
+                        }
+                        self.emitTo(cbId, ok: "\"\(slice.base64EncodedString())\"", err: nil)
                     }
                 case "photosDelete":
                     guard let ids = payload?["ids"] as? [String] else { return self.emitTo(cbId, ok: nil, err: "ids requis") }

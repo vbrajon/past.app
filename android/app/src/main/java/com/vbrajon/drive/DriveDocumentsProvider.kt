@@ -1,0 +1,247 @@
+package com.vbrajon.drive
+
+import android.content.Context
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.net.Uri
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
+import android.provider.DocumentsProvider
+import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+
+class DriveDocumentsProvider : DocumentsProvider() {
+    companion object {
+        const val AUTHORITY = "com.vbrajon.drive.documents"
+        val ROOT_URI: Uri = DocumentsContract.buildRootsUri(AUTHORITY)
+        private val ROOT = arrayOf(
+            DocumentsContract.Root.COLUMN_ROOT_ID, DocumentsContract.Root.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Root.COLUMN_TITLE, DocumentsContract.Root.COLUMN_FLAGS,
+            DocumentsContract.Root.COLUMN_MIME_TYPES, DocumentsContract.Root.COLUMN_ICON,
+        )
+        private val DOC = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_FLAGS,
+            DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        )
+    }
+
+    override fun onCreate(): Boolean = true
+
+    private fun session(): JSONObject? = context?.let { DiskSession.load(it) }
+
+    override fun queryRoots(projection: Array<out String>?): Cursor {
+        val c = MatrixCursor(projection ?: ROOT)
+        val row = c.newRow()
+        row.add(DocumentsContract.Root.COLUMN_ROOT_ID, "drive")
+        row.add(DocumentsContract.Root.COLUMN_DOCUMENT_ID, "/")
+        row.add(DocumentsContract.Root.COLUMN_TITLE, "Drive")
+        row.add(DocumentsContract.Root.COLUMN_FLAGS, DocumentsContract.Root.FLAG_SUPPORTS_CREATE)
+        row.add(DocumentsContract.Root.COLUMN_MIME_TYPES, "*/*")
+        row.add(DocumentsContract.Root.COLUMN_ICON, R.drawable.ic_drive)
+        return c
+    }
+
+    override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor {
+        val c = MatrixCursor(projection ?: DOC)
+        addDoc(c, documentId)
+        return c
+    }
+
+    override fun queryChildDocuments(parentDocumentId: String, projection: Array<out String>?, sortOrder: String?): Cursor {
+        val c = MatrixCursor(projection ?: DOC)
+        val parent = if (parentDocumentId == "/") "/" else parentDocumentId.replace(Regex("/+$"), "")
+        val prefix = if (parent == "/") "/" else "$parent/"
+        val dirs = linkedSetOf<String>()
+        val files = mutableListOf<JSONObject>()
+        val entries = session()?.optJSONObject("entries") ?: return c
+        val keys = entries.keys()
+        while (keys.hasNext()) {
+            val id = keys.next()
+            val e = entries.getJSONObject(id)
+            val path = e.optString("path")
+            if (parent == "/") {
+                val rest = path.trimStart('/')
+                if (rest.isEmpty()) continue
+                val i = rest.indexOf('/')
+                if (i < 0) files.add(e.put("_id", id).put("_name", rest).put("_path", path))
+                else dirs.add(rest.substring(0, i))
+            } else {
+                if (path == parent || !path.startsWith(prefix)) continue
+                val rest = path.substring(prefix.length)
+                val i = rest.indexOf('/')
+                if (i < 0) files.add(e.put("_id", id).put("_name", rest).put("_path", path))
+                else dirs.add(rest.substring(0, i))
+            }
+        }
+        for (d in dirs.sorted()) addDir(c, if (parent == "/") "/$d" else "$parent/$d", d)
+        for (e in files.sortedBy { it.getString("_name") }) addFile(c, e)
+        return c
+    }
+
+    override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
+        val ses = session() ?: throw IllegalStateException("unlock Drive first")
+        if (!mode.contains("w")) {
+            val e = find(ses, documentId) ?: throw IllegalArgumentException(documentId)
+            val tmp = File.createTempFile("drv", null, context!!.cacheDir)
+            val url = sign(ses, "GET", "/o/${e.getString("_oid")}")
+            (URL(url).openConnection() as HttpURLConnection).inputStream.use { inn ->
+                FileOutputStream(tmp).use { out -> DriveCrypto.decrypt(b64u(ses.getString("mk")), inn, out) }
+            }
+            return ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY)
+        }
+        val tmp = File.createTempFile("up", null, context!!.cacheDir)
+        val raf = java.io.RandomAccessFile(tmp, "rw")
+        val thread = android.os.HandlerThread("drive-fd").also { it.start() }
+        val sm = context!!.getSystemService(android.os.storage.StorageManager::class.java)
+        return sm.openProxyFileDescriptor(
+            ParcelFileDescriptor.parseMode(mode),
+            object : android.os.ProxyFileDescriptorCallback() {
+                override fun onGetSize(): Long = raf.length()
+                override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
+                    raf.seek(offset); return raf.read(data, 0, size).coerceAtLeast(0)
+                }
+                override fun onWrite(offset: Long, size: Int, data: ByteArray): Int {
+                    raf.seek(offset); raf.write(data, 0, size); return size
+                }
+                override fun onFsync() { raf.fd.sync() }
+                override fun onRelease() {
+                    try {
+                        raf.close()
+                        val plain = tmp.readBytes()
+                        val oid = java.util.UUID.randomUUID().toString().replace("-", "")
+                        val sealed = File.createTempFile("seal", null, context!!.cacheDir)
+                        FileOutputStream(sealed).use { out -> DriveCrypto.encrypt(b64u(ses.getString("mk")), plain.inputStream(), out, plain.size.toLong()) }
+                        val conn = URL(sign(ses, "PUT", "/o/$oid")).openConnection() as HttpURLConnection
+                        conn.requestMethod = "PUT"
+                        conn.doOutput = true
+                        auth(ses, conn)
+                        java.io.FileInputStream(sealed).use { inn -> conn.outputStream.use { inn.copyTo(it) } }
+                        conn.inputStream?.close()
+                        journal(ses, JSONObject().put("op", "put").put("id", oid).put("path", documentId).put("size", plain.size).put("mtime", System.currentTimeMillis()))
+                        ses.getJSONObject("entries").put(oid, JSONObject().put("path", documentId).put("size", plain.size).put("mtime", System.currentTimeMillis()))
+                        DiskSession.save(context!!, ses)
+                        sealed.delete()
+                    } finally { tmp.delete(); thread.quitSafely() }
+                }
+            },
+            android.os.Handler(thread.looper),
+        )
+    }
+
+    override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String {
+        session() ?: throw IllegalStateException("unlock Drive first")
+        val parent = if (parentDocumentId == "/") "" else parentDocumentId.replace(Regex("/+$"), "")
+        return "$parent/$displayName"
+    }
+
+    override fun deleteDocument(documentId: String) {
+        val ses = session() ?: return
+        val e = find(ses, documentId) ?: return
+        val oid = e.getString("_oid")
+        http(ses, "DELETE", "/o/$oid")
+        journal(ses, JSONObject().put("op", "rm").put("id", oid))
+        ses.getJSONObject("entries").remove(oid)
+        DiskSession.save(context!!, ses)
+    }
+
+    private fun addDoc(c: MatrixCursor, documentId: String) {
+        if (documentId == "/") { addDir(c, "/", "Drive"); return }
+        val ses = session() ?: return
+        find(ses, documentId)?.let { addFile(c, it) } ?: addDir(c, documentId, documentId.substringAfterLast('/'))
+    }
+
+    private fun addDir(c: MatrixCursor, id: String, name: String) {
+        val row = c.newRow()
+        row.add(DocumentsContract.Document.COLUMN_DOCUMENT_ID, id)
+        row.add(DocumentsContract.Document.COLUMN_DISPLAY_NAME, name)
+        row.add(DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.MIME_TYPE_DIR)
+        row.add(DocumentsContract.Document.COLUMN_FLAGS, DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE)
+        row.add(DocumentsContract.Document.COLUMN_SIZE, 0)
+        row.add(DocumentsContract.Document.COLUMN_LAST_MODIFIED, 0)
+    }
+
+    private fun addFile(c: MatrixCursor, e: JSONObject) {
+        val row = c.newRow()
+        row.add(DocumentsContract.Document.COLUMN_DOCUMENT_ID, e.getString("_path"))
+        row.add(DocumentsContract.Document.COLUMN_DISPLAY_NAME, e.getString("_name"))
+        row.add(DocumentsContract.Document.COLUMN_MIME_TYPE, "application/octet-stream")
+        row.add(DocumentsContract.Document.COLUMN_FLAGS, DocumentsContract.Document.FLAG_SUPPORTS_DELETE)
+        row.add(DocumentsContract.Document.COLUMN_SIZE, e.optLong("size"))
+        row.add(DocumentsContract.Document.COLUMN_LAST_MODIFIED, e.optLong("mtime"))
+    }
+
+    private fun find(ses: JSONObject, path: String): JSONObject? {
+        val entries = ses.optJSONObject("entries") ?: return null
+        val keys = entries.keys()
+        while (keys.hasNext()) {
+            val id = keys.next()
+            val e = entries.getJSONObject(id)
+            if (e.optString("path") == path) {
+                val name = path.substringAfterLast('/')
+                return JSONObject(e.toString()).put("_oid", id).put("_name", name).put("_path", path)
+            }
+        }
+        return null
+    }
+
+    private fun sign(ses: JSONObject, method: String, path: String): String {
+        val origin = ses.getString("origin")
+        val token = ses.getString("token")
+        val store = ses.optJSONObject("store")
+        if (store?.optString("kind") == "webdav") {
+            val base = store.getString("url").trimEnd('/')
+            return base + path
+        }
+        val u = URL("$origin/sign?method=$method&path=${java.net.URLEncoder.encode(path, "UTF-8")}")
+        val conn = u.openConnection() as HttpURLConnection
+        conn.setRequestProperty("Authorization", "Bearer $token")
+        val body = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+        return JSONObject(body).getString("url").let { if (it.startsWith("http")) it else origin + it }
+    }
+
+    private fun http(ses: JSONObject, method: String, path: String) {
+        val url = sign(ses, method, path)
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.requestMethod = method
+        auth(ses, conn)
+        conn.inputStream?.close()
+        conn.disconnect()
+    }
+
+    private fun journal(ses: JSONObject, rec: JSONObject) {
+        val ctx = context!!
+        val key = "${System.currentTimeMillis()}-${UUID.randomUUID().toString().replace("-", "").take(6)}"
+        val plain = rec.toString().toByteArray()
+        val tmp = File.createTempFile("j", null, ctx.cacheDir)
+        FileOutputStream(tmp).use { out -> DriveCrypto.encrypt(b64u(ses.getString("mk")), plain.inputStream(), out, plain.size.toLong()) }
+        val url = sign(ses, "PUT", "/j/$key")
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.requestMethod = "PUT"
+        conn.doOutput = true
+        auth(ses, conn)
+        FileInputStream(tmp).use { inn -> conn.outputStream.use { inn.copyTo(it) } }
+        conn.inputStream?.close()
+        tmp.delete()
+    }
+
+    private fun auth(ses: JSONObject, conn: HttpURLConnection) {
+        val store = ses.optJSONObject("store") ?: return
+        if (store.optString("kind") == "webdav") {
+            val tok = android.util.Base64.encodeToString("${store.getString("user")}:${store.getString("pass")}".toByteArray(), android.util.Base64.NO_WRAP)
+            conn.setRequestProperty("Authorization", "Basic $tok")
+        }
+    }
+
+    private fun b64u(s: String): ByteArray {
+        var b = s.replace('-', '+').replace('_', '/')
+        while (b.length % 4 != 0) b += "="
+        return android.util.Base64.decode(b, android.util.Base64.DEFAULT)
+    }
+}

@@ -19,9 +19,9 @@ final class UnlockByCode: XCTestCase {
         field.tap()
         // Keyboard accessory bar covers the button: Enter submits (handled by the page).
         field.typeText(code + "\n")
-        // Proof of decrypt: a timeline month appears in the WebView.
-        let month = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS ' 202'")).firstMatch
-        XCTAssertTrue(month.waitForExistence(timeout: 60), "decrypted timeline missing")
+        // Proof of decrypt: Drive tree heading (GET / is the file tree).
+        let heading = app.webViews.staticTexts["Drive"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 60), "decrypted drive missing")
         sleep(6) // let thumbnails paint for the screenshot
         let att = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         att.name = "timeline"

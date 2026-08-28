@@ -41,6 +41,8 @@ class ExplorerActivity : Activity() {
     private var pendingList: String? = null
     private var pendingDelete: Pair<String, Int>? = null
     private val bridge = Bridge()
+    val files = FilesBridge(this) { cb, ok, err -> bridge.done(cb, ok, err) }
+
 
     inner class Bridge {
         private val credMan by lazy { CredentialManager.create(this@ExplorerActivity) }
@@ -76,6 +78,9 @@ class ExplorerActivity : Activity() {
                     override fun onError(e: GetCredentialException) = done(cbId, null, e.message ?: e.type)
                 })
         }
+        @JavascriptInterface
+        fun filesOp(op: String, payload: String, cbId: String) = files.filesOp(op, payload, cbId)
+
 
         // ---- photos bridge: OS lists/reads/deletes; the page encrypts/uploads/journals. ----
         // Responses = JSON values (the page handler parses).
@@ -105,7 +110,7 @@ class ExplorerActivity : Activity() {
                     ), selection, null, null)?.use { c ->
                         while (c.moveToNext()) {
                             val size = c.getLong(2)
-                            if (size <= 0 || size > 64L * 1024 * 1024) continue // v1: base64-bridge memory cap
+                            if (size < 0) continue
                             val taken = c.getLong(3).takeIf { it > 0 } ?: (c.getLong(4) * 1000)
                             arr.put(JSONObject()
                                 .put("id", "${if (base == android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI) "v" else "i"}${c.getLong(0)}")
@@ -120,11 +125,16 @@ class ExplorerActivity : Activity() {
         @JavascriptInterface
         fun photosRead(payload: String, cbId: String) = Thread {
             try {
-                val id = JSONObject(payload).getString("id")
-                val uri = mediaUri(id)
-                val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                val o = JSONObject(payload)
+                val uri = mediaUri(o.getString("id"))
+                val offset = o.optLong("offset", 0)
+                val length = o.optInt("length", -1)
+                val bytes = contentResolver.openInputStream(uri)!!.use { inn ->
+                    inn.skip(offset)
+                    if (length < 0) inn.readBytes() else DriveCrypto.readN(inn, length)
+                }
                 val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-                done(cbId, JSONObject.quote(b64), null) // JSON value (string)
+                done(cbId, JSONObject.quote(b64), null)
             } catch (e: Exception) { done(cbId, null, e.message ?: "read failed") }
         }.start()
 
@@ -275,7 +285,8 @@ class ExplorerActivity : Activity() {
             v.systemGestureExclusionRects = listOf(Rect(v.width - rail, 0, v.width, v.height))
         }
         setContentView(root)
-        web.loadUrl("$base/")
+        val photos = intent?.component?.className?.contains("Photos") == true
+        web.loadUrl(base + if (photos) "/photos" else "/")
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -296,6 +307,7 @@ class ExplorerActivity : Activity() {
                 if (resultCode == RESULT_OK) bridge.done(cbId, "{\"deleted\":$count}", null)
                 else bridge.done(cbId, null, "delete denied")
             }
+            4 -> files.onTreePicked(if (resultCode == RESULT_OK) data?.data else null)
             else -> super.onActivityResult(requestCode, resultCode, data)
         }
     }
