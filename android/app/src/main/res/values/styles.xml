@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Follow system light/dark (WebView page AND native dialogs), no title bar
+         — the web page is the whole UI, like the iOS shell. Framework only, zero deps. -->
+    <style name="Theme.Drive" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

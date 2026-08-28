@@ -1,0 +1,316 @@
+package com.vbrajon.drive
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.content.Intent
+import android.graphics.Rect
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.webkit.JavascriptInterface
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.EditText
+import androidx.credentials.CreatePublicKeyCredentialRequest
+import androidx.credentials.CreatePublicKeyCredentialResponse
+import androidx.credentials.CredentialManager
+import androidx.credentials.CredentialManagerCallback
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.GetCredentialResponse
+import androidx.credentials.GetPublicKeyCredentialOption
+import androidx.credentials.PublicKeyCredential
+import androidx.credentials.exceptions.CreateCredentialException
+import androidx.credentials.exceptions.GetCredentialException
+import org.json.JSONObject
+
+const val DEFAULT_URL = "http://localhost:8090" // adb reverse tcp:8090 tcp:8090 (emulator/USB)
+
+/** Shell: the E2EE gallery (served by the authorizer) in a WebView — one UI for every OS.
+ *  WebView has no WebAuthn: the DriveShell bridge delegates the ceremony to
+ *  CredentialManager (same WebAuthn JSON); protocol, envelopes and crypto stay
+ *  in the page (drive.js). Crypto needs a secure context → http://localhost. */
+class ExplorerActivity : Activity() {
+    private lateinit var web: WebView
+    private var filePicker: ValueCallback<Array<Uri>>? = null
+    private var pendingList: String? = null
+    private var pendingDelete: Pair<String, Int>? = null
+    private val bridge = Bridge()
+
+    inner class Bridge {
+        private val credMan by lazy { CredentialManager.create(this@ExplorerActivity) }
+
+        fun done(cbId: String, ok: String?, err: String?) = runOnUiThread {
+            val okJs = if (ok == null) "null" else JSONObject.quote(ok)
+            val errJs = if (err == null) "null" else JSONObject.quote(err)
+            web.evaluateJavascript("window.__driveNativeDone(${JSONObject.quote(cbId)}, $okJs, $errJs)", null)
+        }
+
+        @JavascriptInterface
+        fun webauthnCreate(requestJson: String, cbId: String) {
+            credMan.createCredentialAsync(this@ExplorerActivity, CreatePublicKeyCredentialRequest(requestJson),
+                CancellationSignal(), mainExecutor,
+                object : CredentialManagerCallback<androidx.credentials.CreateCredentialResponse, CreateCredentialException> {
+                    override fun onResult(result: androidx.credentials.CreateCredentialResponse) =
+                        done(cbId, (result as CreatePublicKeyCredentialResponse).registrationResponseJson, null)
+                    override fun onError(e: CreateCredentialException) = done(cbId, null, e.message ?: e.type)
+                })
+        }
+
+        @JavascriptInterface
+        fun webauthnGet(requestJson: String, cbId: String) {
+            credMan.getCredentialAsync(this@ExplorerActivity,
+                GetCredentialRequest(listOf(GetPublicKeyCredentialOption(requestJson))),
+                CancellationSignal(), mainExecutor,
+                object : CredentialManagerCallback<GetCredentialResponse, GetCredentialException> {
+                    override fun onResult(result: GetCredentialResponse) {
+                        val cred = result.credential
+                        if (cred is PublicKeyCredential) done(cbId, cred.authenticationResponseJson, null)
+                        else done(cbId, null, "unexpected credential: ${cred.type}")
+                    }
+                    override fun onError(e: GetCredentialException) = done(cbId, null, e.message ?: e.type)
+                })
+        }
+
+        // ---- photos bridge: OS lists/reads/deletes; the page encrypts/uploads/journals. ----
+        // Responses = JSON values (the page handler parses).
+        @JavascriptInterface
+        fun photosList(payload: String, cbId: String) {
+            val perm = if (Build.VERSION.SDK_INT >= 33) arrayOf("android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO")
+            else arrayOf("android.permission.READ_EXTERNAL_STORAGE")
+            if (perm.any { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }) {
+                pendingList = cbId
+                runOnUiThread { requestPermissions(perm, 3) }
+                return
+            }
+            listNow(cbId)
+        }
+
+        fun listNow(cbId: String) = Thread {
+            try {
+                val arr = org.json.JSONArray()
+                // Camera roll = DCIM/ + Pictures/ (emulator camera lands in Pictures/).
+                val selection = if (Build.VERSION.SDK_INT >= 29)
+                    "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} LIKE 'DCIM/%' OR ${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} LIKE 'Pictures/%'"
+                else "${android.provider.MediaStore.MediaColumns.DATA} LIKE '%/DCIM/%' OR ${android.provider.MediaStore.MediaColumns.DATA} LIKE '%/Pictures/%'"
+                for (base in listOf(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI)) {
+                    contentResolver.query(base, arrayOf(
+                        android.provider.MediaStore.MediaColumns._ID, android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+                        android.provider.MediaStore.MediaColumns.SIZE, android.provider.MediaStore.MediaColumns.DATE_TAKEN, android.provider.MediaStore.MediaColumns.DATE_ADDED,
+                    ), selection, null, null)?.use { c ->
+                        while (c.moveToNext()) {
+                            val size = c.getLong(2)
+                            if (size <= 0 || size > 64L * 1024 * 1024) continue // v1: base64-bridge memory cap
+                            val taken = c.getLong(3).takeIf { it > 0 } ?: (c.getLong(4) * 1000)
+                            arr.put(JSONObject()
+                                .put("id", "${if (base == android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI) "v" else "i"}${c.getLong(0)}")
+                                .put("name", c.getString(1)).put("size", size).put("mtime", taken))
+                        }
+                    }
+                }
+                done(cbId, arr.toString(), null)
+            } catch (e: Exception) { done(cbId, null, e.message ?: "listing failed") }
+        }.start()
+
+        @JavascriptInterface
+        fun photosRead(payload: String, cbId: String) = Thread {
+            try {
+                val id = JSONObject(payload).getString("id")
+                val uri = mediaUri(id)
+                val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                done(cbId, JSONObject.quote(b64), null) // JSON value (string)
+            } catch (e: Exception) { done(cbId, null, e.message ?: "read failed") }
+        }.start()
+
+        @JavascriptInterface
+        fun photosDelete(payload: String, cbId: String) {
+            try {
+                val ids = JSONObject(payload).getJSONArray("ids")
+                val uris = (0 until ids.length()).map { mediaUri(ids.getString(it)) }
+                pendingDelete = cbId to uris.size
+                // SYSTEM confirmation (user sees and approves the delete).
+                val pi = android.provider.MediaStore.createDeleteRequest(contentResolver, uris)
+                startIntentSenderForResult(pi.intentSender, 2, null, 0, 0, 0)
+            } catch (e: Exception) { done(cbId, null, e.message ?: "delete failed") }
+        }
+
+        @JavascriptInterface
+        fun store(payload: String, cbId: String) = Thread {
+            try {
+                val o = JSONObject(payload)
+                val method = o.getString("method")
+                val path = o.getString("path").trimStart('/')
+                val base = o.getString("url").trimEnd('/')
+                val segs = if (path.isEmpty()) "" else path.split("/").joinToString("/") { android.net.Uri.encode(it) }
+                val url = java.net.URL(if (segs.isEmpty()) base else "$base/$segs")
+                val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 30_000
+                    readTimeout = 120_000
+                    setRequestProperty("Authorization", "Basic " + android.util.Base64.encodeToString(
+                        "${o.getString("user")}:${o.getString("pass")}".toByteArray(), android.util.Base64.NO_WRAP))
+                    instanceFollowRedirects = false
+                    if (method == "LIST") {
+                        try { requestMethod = "PROPFIND" }
+                        catch (_: Exception) {
+                            val f = java.net.HttpURLConnection::class.java.getDeclaredField("method")
+                            f.isAccessible = true
+                            f.set(this, "PROPFIND")
+                        }
+                        setRequestProperty("Depth", "infinity")
+                        setRequestProperty("Content-Type", "application/xml")
+                        doOutput = true
+                    } else {
+                        requestMethod = method
+                        if (method == "PUT") {
+                            doOutput = true
+                            setRequestProperty("Content-Type", "application/octet-stream")
+                        }
+                    }
+                }
+                if (method == "LIST") {
+                    conn.outputStream.use { it.write("<?xml version=\"1.0\"?><propfind xmlns=\"DAV:\"><prop><getcontentlength/><getlastmodified/><resourcetype/></prop></propfind>".toByteArray()) }
+                } else if (method == "PUT" && o.has("body") && !o.isNull("body")) {
+                    val bytes = android.util.Base64.decode(o.getString("body"), android.util.Base64.DEFAULT)
+                    conn.outputStream.use { it.write(bytes) }
+                }
+                val status = conn.responseCode
+                val result = JSONObject().put("status", status)
+                if (method == "GET" && status in 200..299) {
+                    val bytes = conn.inputStream.use { it.readBytes() }
+                    result.put("body", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+                }
+                if (method == "LIST" && status in 200..299) {
+                    val xml = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+                    result.put("entries", parsePropfind(xml, base))
+                }
+                conn.disconnect()
+                done(cbId, result.toString(), null)
+            } catch (e: Exception) { done(cbId, null, e.message ?: "store failed") }
+        }.start()
+
+        private fun parsePropfind(xml: String, base: String): org.json.JSONArray {
+            val root = try { java.net.URL(base).path.trim('/') } catch (_: Exception) { "" }
+            val arr = org.json.JSONArray()
+            for (block in xml.split(Regex("(?i)<[\\w.-]*:?response[\\s>]"))) {
+                if (Regex("(?i)<[\\w.-]*:?collection\\b").containsMatchIn(block)) continue
+                val href = Regex("(?i)<[\\w.-]*:?href[^>]*>([^<]+)").find(block)?.groupValues?.get(1) ?: continue
+                var path = java.net.URLDecoder.decode(href.replace(Regex("^https?://[^/]+"), ""), "UTF-8").trim('/')
+                if (root.isNotEmpty() && path.startsWith(root)) path = path.removePrefix(root).trim('/')
+                if (path.isEmpty()) continue
+                val size = Regex("(?i)<[\\w.-]*:?getcontentlength[^>]*>([^<]+)").find(block)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+                arr.put(JSONObject().put("path", "/$path").put("size", size).put("mtime", 0))
+            }
+            return arr
+        }
+
+        private fun mediaUri(id: String): Uri {
+            val base = if (id.startsWith("v")) android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI else android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            return android.content.ContentUris.withAppendedId(base, id.drop(1).toLong())
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val base = getSharedPreferences("drive", Context.MODE_PRIVATE).getString("url", DEFAULT_URL)!!.trimEnd('/')
+        web = WebView(this)
+        web.settings.javaScriptEnabled = true
+        web.settings.domStorageEnabled = true
+        web.settings.userAgentString += " DriveShell"
+        web.addJavascriptInterface(bridge, "DriveShell")
+        web.webViewClient = WebViewClient()
+        // DevTools would read sessionStorage (the master key): never outside debug.
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true)
+        // targetSdk 35: edge-to-edge is mandatory — otherwise the page goes UNDER the status bar.
+        // WebView IGNORES its own padding: the CONTAINER takes the top inset
+        // (mirror of iOS: notch respected, immersive bottom). Background matches the page.
+        val night = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val root = android.widget.FrameLayout(this)
+        root.setBackgroundColor(if (night) 0xFF000000.toInt() else 0xFFF9FAFB.toInt())
+        root.addView(web)
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            v.setPadding(0, insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.statusBars()).top, 0, 0)
+            insets
+        }
+        web.webChromeClient = object : WebChromeClient() {
+            // web alert/confirm/prompt -> native dialogs (otherwise WebView swallows them).
+            override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult): Boolean {
+                AlertDialog.Builder(this@ExplorerActivity).setMessage(message)
+                    .setPositiveButton("OK") { _, _ -> result.confirm() }
+                    .setOnCancelListener { result.cancel() }.show()
+                return true
+            }
+            override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult): Boolean {
+                AlertDialog.Builder(this@ExplorerActivity).setMessage(message)
+                    .setPositiveButton("OK") { _, _ -> result.confirm() }
+                    .setNegativeButton("Annuler") { _, _ -> result.cancel() }
+                    .setOnCancelListener { result.cancel() }.show()
+                return true
+            }
+            override fun onJsPrompt(view: WebView?, url: String?, message: String?, defaultValue: String?, result: JsPromptResult): Boolean {
+                val input = EditText(this@ExplorerActivity).apply { setText(defaultValue ?: "") }
+                AlertDialog.Builder(this@ExplorerActivity).setTitle(message).setView(input)
+                    .setPositiveButton("OK") { _, _ -> result.confirm(input.text.toString()) }
+                    .setNegativeButton("Annuler") { _, _ -> result.cancel() }
+                    .setOnCancelListener { result.cancel() }.show()
+                return true
+            }
+            // Gallery ➕ (file input): without this WebView ignores the click.
+            override fun onShowFileChooser(view: WebView?, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                filePicker?.onReceiveValue(null)
+                filePicker = callback
+                startActivityForResult(params.createIntent().apply { putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true) }, 1)
+                return true
+            }
+        }
+        // The timeline rail hugs the right edge where the system back gesture lives;
+        // exclude that strip so rail drags reach the page (system caps this at 200dp).
+        if (Build.VERSION.SDK_INT >= 29) web.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            val rail = (56 * resources.displayMetrics.density).toInt()
+            v.systemGestureExclusionRects = listOf(Rect(v.width - rail, 0, v.width, v.height))
+        }
+        setContentView(root)
+        web.loadUrl("$base/")
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        when (requestCode) {
+            1 -> {
+                val uris = when {
+                    data?.clipData != null -> Array(data.clipData!!.itemCount) { data.clipData!!.getItemAt(it).uri }
+                    data?.data != null -> arrayOf(data.data!!)
+                    else -> null
+                }
+                filePicker?.onReceiveValue(uris)
+                filePicker = null
+            }
+            2 -> {
+                // Return from the system delete confirmation.
+                val (cbId, count) = pendingDelete ?: return
+                pendingDelete = null
+                if (resultCode == RESULT_OK) bridge.done(cbId, "{\"deleted\":$count}", null)
+                else bridge.done(cbId, null, "delete denied")
+            }
+            else -> super.onActivityResult(requestCode, resultCode, data)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != 3) return
+        val cbId = pendingList ?: return
+        pendingList = null
+        if (grantResults.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED }) bridge.listNow(cbId)
+        else bridge.done(cbId, null, "photos access denied")
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (web.canGoBack()) web.goBack() else super.onBackPressed()
+    }
+}
