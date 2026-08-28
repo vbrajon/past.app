@@ -1,0 +1,7 @@
+data/
+android/.gradle/
+android/local.properties
+android/app/build/
+ios/build/
+ios/Drive.xcodeproj/
+ios/Drive/Info.plist
