@@ -1,0 +1,48 @@
+name: Drive
+options:
+  bundleIdPrefix: com.vbrajon
+  deploymentTarget:
+    iOS: "18.0" # req.prf (ASAuthorization PRF) : iOS 18+
+targets:
+  Drive:
+    type: application
+    platform: iOS
+    sources:
+      - Drive
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.vbrajon.drive
+        DEVELOPMENT_TEAM: WM79663592
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Drive/Drive.entitlements
+        SWIFT_VERSION: "5.9"
+    info:
+      path: Drive/Info.plist
+      properties:
+        UILaunchScreen: {}
+        NSPhotoLibraryUsageDescription: Encrypted backup of your photos to your drive, and verified local space freeing.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+  DriveUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - DriveUITests
+    settings:
+      base:
+        SWIFT_VERSION: "5.9"
+        GENERATE_INFOPLIST_FILE: true
+    dependencies:
+      - target: Drive
+schemes:
+  Drive:
+    build:
+      targets:
+        Drive: all
+        DriveUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - DriveUITests

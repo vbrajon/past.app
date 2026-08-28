@@ -1,0 +1,288 @@
+import SwiftUI
+import WebKit
+import AuthenticationServices
+import Photos
+
+// Shell: the E2EE gallery (served by the authorizer) in a WKWebView — one UI for
+// every OS. WKWebView has no WebAuthn (Apple limitation): the `webauthn` bridge
+// delegates the ceremony to ASAuthorization (native passkeys, PRF included); protocol,
+// envelopes and crypto stay in the page (drive.js).
+let DRIVE_URL = URL(string: ProcessInfo.processInfo.environment["DRIVE_URL"] ?? "http://localhost:8090")!
+
+@main
+struct DriveApp: App {
+    var body: some Scene {
+        WindowGroup { WebShell(url: DRIVE_URL).ignoresSafeArea(edges: .bottom) }
+    }
+}
+
+func b64uDec(_ s: String) -> Data? {
+    var b = s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+    b += String(repeating: "=", count: (4 - b.count % 4) % 4)
+    return Data(base64Encoded: b)
+}
+func b64uEnc(_ d: Data) -> String {
+    d.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+}
+
+struct WebShell: UIViewRepresentable {
+    let url: URL
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.applicationNameForUserAgent = "DriveShell"
+        config.userContentController.add(context.coordinator, name: "webauthn")
+        config.userContentController.add(context.coordinator, name: "photos")
+        config.userContentController.add(context.coordinator, name: "store")
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.uiDelegate = context.coordinator
+        context.coordinator.webView = view
+        view.load(URLRequest(url: url))
+        return view
+    }
+
+    func updateUIView(_ view: WKWebView, context: Context) {}
+
+    final class Coordinator: NSObject, WKUIDelegate, WKScriptMessageHandler, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
+        weak var webView: WKWebView?
+        private var cbId: String?
+
+        // webauthn bridge: {kind: "create"|"get", json: <WebAuthn options JSON>, id: <callback>}.
+        // photos bridge: {op: photosList|photosRead|photosDelete, payload: <JSON>, id}.
+        // store bridge: {json: <{method,path,url,user,pass,body?}>, id} — direct WebDAV.
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.name == "store" {
+                guard let body = message.body as? [String: String], let json = body["json"], let id = body["id"] else { return }
+                return storeOp(json: json, cbId: id)
+            }
+            if message.name == "photos" {
+                guard let body = message.body as? [String: String],
+                      let op = body["op"], let id = body["id"] else { return }
+                let payload = (try? JSONSerialization.jsonObject(with: Data((body["payload"] ?? "null").utf8), options: [.fragmentsAllowed])) as? [String: Any]
+                return photos(op: op, payload: payload, cbId: id)
+            }
+            guard message.name == "webauthn",
+                  let body = message.body as? [String: String],
+                  let kind = body["kind"], let json = body["json"], let id = body["id"],
+                  let opts = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else { return }
+            cbId = id
+            let rpId = (opts["rpId"] as? String) ?? ((opts["rp"] as? [String: Any])?["id"] as? String) ?? "localhost"
+            let provider = ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: rpId)
+            guard let challenge = b64uDec(opts["challenge"] as? String ?? "") else { return fail("invalid challenge") }
+            let prfSalt = (((opts["extensions"] as? [String: Any])?["prf"] as? [String: Any])?["eval"] as? [String: Any])?["first"] as? String
+            let request: ASAuthorizationRequest
+            if kind == "create" {
+                let user = opts["user"] as? [String: Any]
+                let req = provider.createCredentialRegistrationRequest(
+                    challenge: challenge,
+                    name: user?["name"] as? String ?? "drive",
+                    userID: b64uDec(user?["id"] as? String ?? "") ?? Data())
+                req.userVerificationPreference = .required
+                if let s = prfSalt, let salt = b64uDec(s) {
+                    req.prf = .inputValues(.init(saltInput1: salt, saltInput2: nil))
+                }
+                request = req
+            } else {
+                let req = provider.createCredentialAssertionRequest(challenge: challenge)
+                req.userVerificationPreference = .required
+                if let allow = opts["allowCredentials"] as? [[String: Any]] {
+                    req.allowedCredentials = allow.compactMap { d in b64uDec(d["id"] as? String ?? "").map { ASAuthorizationPlatformPublicKeyCredentialDescriptor(credentialID: $0) } }
+                }
+                if let s = prfSalt, let salt = b64uDec(s) {
+                    req.prf = .inputValues(.init(saltInput1: salt, saltInput2: nil))
+                }
+                request = req
+            }
+            let controller = ASAuthorizationController(authorizationRequests: [request])
+            controller.delegate = self
+            controller.presentationContextProvider = self
+            controller.performRequests()
+        }
+
+        // Direct WebDAV (STORE=webdav): creds after passkey, bytes off the authorizer.
+        private func storeOp(json: String, cbId: String) {
+            guard let obj = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+                  let method = obj["method"] as? String,
+                  let path = obj["path"] as? String,
+                  let base = obj["url"] as? String,
+                  let user = obj["user"] as? String,
+                  let pass = obj["pass"] as? String
+            else { return emitTo(cbId, ok: nil, err: "store: payload") }
+            let segs = path.split(separator: "/").map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }
+            guard let url = URL(string: base.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/" + segs.joined(separator: "/"))
+            else { return emitTo(cbId, ok: nil, err: "store: url") }
+            var req = URLRequest(url: url)
+            req.httpMethod = method == "LIST" ? "PROPFIND" : method
+            let token = Data("\(user):\(pass)".utf8).base64EncodedString()
+            req.setValue("Basic \(token)", forHTTPHeaderField: "Authorization")
+            if method == "LIST" {
+                req.setValue("infinity", forHTTPHeaderField: "Depth")
+                req.setValue("application/xml", forHTTPHeaderField: "Content-Type")
+                req.httpBody = Data("<?xml version=\"1.0\"?><propfind xmlns=\"DAV:\"><prop><getcontentlength/><getlastmodified/><resourcetype/></prop></propfind>".utf8)
+            } else if method == "PUT", let b64 = obj["body"] as? String, let data = Data(base64Encoded: b64) {
+                req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+                req.httpBody = data
+            }
+            URLSession.shared.dataTask(with: req) { data, resp, err in
+                if let err { return self.emitTo(cbId, ok: nil, err: err.localizedDescription) }
+                let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                var out: [String: Any] = ["status": status]
+                if method == "GET", let data { out["body"] = data.base64EncodedString() }
+                if method == "LIST", let data, let xml = String(data: data, encoding: .utf8) {
+                    out["entries"] = Self.parsePropfind(xml, base: base)
+                }
+                let payload = (try? JSONSerialization.data(withJSONObject: out)).flatMap { String(data: $0, encoding: .utf8) } ?? "{\"status\":\(status)}"
+                self.emitTo(cbId, ok: payload, err: nil)
+            }.resume()
+        }
+        private static func parsePropfind(_ xml: String, base: String) -> [[String: Any]] {
+            let root = (URL(string: base)?.path ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            var entries: [[String: Any]] = []
+            for block in xml.components(separatedBy: "response") {
+                if block.range(of: "collection", options: .caseInsensitive) != nil { continue }
+                guard let hrefRange = block.range(of: "<[^>]*href[^>]*>", options: .regularExpression),
+                      let hrefEnd = block.range(of: "</", range: hrefRange.upperBound..<block.endIndex) else { continue }
+                var path = String(block[hrefRange.upperBound..<hrefEnd.lowerBound])
+                    .removingPercentEncoding?
+                    .replacingOccurrences(of: "https://", with: "") ?? ""
+                if let i = path.firstIndex(of: "/") { path = String(path[path.index(after: path.firstIndex(of: "/")!)...]) } // strip host if URL
+                if path.hasPrefix("http") { path = (URL(string: path)?.path ?? path) }
+                path = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if !root.isEmpty, path.hasPrefix(root) { path = String(path.dropFirst(root.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/")) }
+                if path.isEmpty { continue }
+                let size = Int((block.range(of: "<[^>]*getcontentlength[^>]*>", options: .regularExpression).flatMap { r in
+                    block.range(of: "</", range: r.upperBound..<block.endIndex).map { String(block[r.upperBound..<$0.lowerBound]) }
+                }) ?? "0") ?? 0
+                entries.append(["path": "/" + path, "size": size, "mtime": 0])
+            }
+            return entries
+        }
+
+        // ---- photos bridge: OS lists/reads/deletes; the page encrypts/uploads/journals.
+        // Responses = JSON values. Delete via PHPhotoLibrary → SYSTEM confirmation.
+        private func emitTo(_ cbId: String, ok: String?, err: String?) {
+            guard let idJson = jsonStr(cbId) else { return }
+            let okJs = ok.flatMap(jsonStr) ?? "null"
+            let errJs = err.flatMap(jsonStr) ?? "null"
+            DispatchQueue.main.async {
+                self.webView?.evaluateJavaScript("window.__driveNativeDone(\(idJson), \(okJs), \(errJs))")
+            }
+        }
+        private func photos(op: String, payload: [String: Any]?, cbId: String) {
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+                guard status == .authorized || status == .limited else { return self.emitTo(cbId, ok: nil, err: "photos access denied") }
+                switch op {
+                case "photosList":
+                    var out: [[String: Any]] = []
+                    // User library (Recents) in native order.
+                    let lib = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .smartAlbumUserLibrary, options: nil).firstObject
+                    let fetched = lib.map { PHAsset.fetchAssets(in: $0, options: nil) } ?? PHAsset.fetchAssets(with: nil)
+                    fetched.enumerateObjects { asset, _, _ in
+                        guard asset.mediaType == .image || asset.mediaType == .video else { return }
+                        let res = PHAssetResource.assetResources(for: asset).first { $0.type == .photo || $0.type == .video } ?? PHAssetResource.assetResources(for: asset).first
+                        guard let name = res?.originalFilename else { return }
+                        out.append(["id": asset.localIdentifier, "name": name, "size": 0,
+                                    "mtime": Int((asset.creationDate ?? Date()).timeIntervalSince1970 * 1000)])
+                    }
+                    let data = (try? JSONSerialization.data(withJSONObject: out)) ?? Data("[]".utf8)
+                    self.emitTo(cbId, ok: String(data: data, encoding: .utf8), err: nil)
+                case "photosRead":
+                    guard let id = payload?["id"] as? String,
+                          let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject,
+                          let res = PHAssetResource.assetResources(for: asset).first(where: { $0.type == .photo || $0.type == .video }) ?? PHAssetResource.assetResources(for: asset).first
+                    else { return self.emitTo(cbId, ok: nil, err: "media not found") }
+                    var buf = Data()
+                    let opts = PHAssetResourceRequestOptions()
+                    opts.isNetworkAccessAllowed = true
+                    PHAssetResourceManager.default().requestData(for: res, options: opts) { buf.append($0) } completionHandler: { err in
+                        if let err { return self.emitTo(cbId, ok: nil, err: err.localizedDescription) }
+                        self.emitTo(cbId, ok: "\"\(buf.base64EncodedString())\"", err: nil)
+                    }
+                case "photosDelete":
+                    guard let ids = payload?["ids"] as? [String] else { return self.emitTo(cbId, ok: nil, err: "ids requis") }
+                    let assets = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+                    PHPhotoLibrary.shared().performChanges({ PHAssetChangeRequest.deleteAssets(assets) }) { done, err in
+                        if done { self.emitTo(cbId, ok: "{\"deleted\":\(assets.count)}", err: nil) }
+                        else { self.emitTo(cbId, ok: nil, err: err?.localizedDescription ?? "delete denied") }
+                    }
+                default:
+                    self.emitTo(cbId, ok: nil, err: "unknown op: \(op)")
+                }
+            }
+        }
+
+        func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
+            var out: [String: Any] = ["type": "public-key"]
+            if let reg = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialRegistration {
+                out["id"] = b64uEnc(reg.credentialID)
+                out["rawId"] = b64uEnc(reg.credentialID)
+                out["response"] = ["clientDataJSON": b64uEnc(reg.rawClientDataJSON), "attestationObject": b64uEnc(reg.rawAttestationObject ?? Data())]
+                if let first = reg.prf?.first {
+                    out["clientExtensionResults"] = ["prf": ["results": ["first": b64uEnc(first.withUnsafeBytes { Data($0) })]]]
+                }
+            } else if let a = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialAssertion {
+                out["id"] = b64uEnc(a.credentialID)
+                out["rawId"] = b64uEnc(a.credentialID)
+                out["response"] = ["clientDataJSON": b64uEnc(a.rawClientDataJSON), "authenticatorData": b64uEnc(a.rawAuthenticatorData), "signature": b64uEnc(a.signature), "userHandle": b64uEnc(a.userID)]
+                if let first = a.prf?.first {
+                    out["clientExtensionResults"] = ["prf": ["results": ["first": b64uEnc(first.withUnsafeBytes { Data($0) })]]]
+                }
+            } else { return fail("unexpected credential") }
+            guard let data = try? JSONSerialization.data(withJSONObject: out) else { return fail("serialization") }
+            done(ok: String(data: data, encoding: .utf8)!)
+        }
+
+        func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
+            fail(error.localizedDescription)
+        }
+
+        private func done(ok: String) { emit(ok: ok, err: nil) }
+        private func fail(_ err: String) { emit(ok: nil, err: err) }
+        private func emit(ok: String?, err: String?) {
+            guard let id = cbId, let idJson = jsonStr(id) else { return }
+            cbId = nil
+            let okJs = ok.flatMap(jsonStr) ?? "null"
+            let errJs = err.flatMap(jsonStr) ?? "null"
+            DispatchQueue.main.async {
+                self.webView?.evaluateJavaScript("window.__driveNativeDone(\(idJson), \(okJs), \(errJs))")
+            }
+        }
+        private func jsonStr(_ s: String) -> String? {
+            (try? JSONSerialization.data(withJSONObject: [s])).flatMap { String(data: $0, encoding: .utf8) }.map { String($0.dropFirst().dropLast()) }
+        }
+
+        func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first { $0.isKeyWindow } ?? ASPresentationAnchor()
+        }
+
+        private func present(_ alert: UIAlertController) {
+            let window = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .flatMap(\.windows)
+                .first { $0.isKeyWindow }
+            window?.rootViewController?.present(alert, animated: true)
+        }
+        func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+            let a = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+            a.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
+            present(a)
+        }
+        func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+            let a = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+            a.addAction(UIAlertAction(title: "Annuler", style: .cancel) { _ in completionHandler(false) })
+            a.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
+            present(a)
+        }
+        func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+            let a = UIAlertController(title: prompt, message: nil, preferredStyle: .alert)
+            a.addTextField { $0.text = defaultText }
+            a.addAction(UIAlertAction(title: "Annuler", style: .cancel) { _ in completionHandler(nil) })
+            a.addAction(UIAlertAction(title: "OK", style: .default) { [weak a] _ in completionHandler(a?.textFields?.first?.text) })
+            present(a)
+        }
+    }
+}
