@@ -267,7 +267,35 @@ function paletteHits() {
     files.push({ id, path, name, size: e.size })
     if (files.length >= 8) break
   }
-  return { go, files }
+  const cmds = [{ name: "Upload" }].filter((x) => !q || x.name.toLowerCase().includes(q))
+  return { go, files, cmds }
+}
+
+function pick() {
+  state.palette = false
+  document.getElementById("pick").click()
+}
+
+async function upload(event) {
+  const files = [...event.target.files]
+  event.target.value = ""
+  if (DEMO || !files.length) return
+  let n = 0
+  for (const f of files) {
+    state.busy = `Encrypting ${++n}/${files.length}…`
+    try {
+      const id = drive.randId()
+      const bytes = new Uint8Array(await f.arrayBuffer())
+      const when = f.lastModified || Date.now()
+      const path = IMAGE.test(f.name)
+        ? `/photos/${new Date(when).getFullYear()}/${f.name}`
+        : `${state.cwd === "/" ? "" : state.cwd.replace(/\/$/, "")}/${f.name}`
+      await drive.put(`/o/${id}`, bytes)
+      await drive.journal({ op: "put", id, path, size: bytes.length, mtime: when })
+      state.entries = { ...state.entries, [id]: { path, size: bytes.length, mtime: when } }
+    } catch (e) { alert(`${f.name}: ${e.message}`); break }
+  }
+  state.busy = ""
 }
 
 function seed() {
@@ -456,6 +484,12 @@ const Palette = component(() => html`
             <span>${f.path}</span><span class="k">${pretty(f.size)}</span>
           </button>
         `.key(f.id))}
+        ${h.cmds.length ? html`<div class="grp">Commands</div>` : ""}
+        ${h.cmds.map((c) => html`
+          <button class="hit" @click="${() => pick()}">
+            <span>${c.name}</span>
+          </button>
+        `.key(c.name))}
       `
     }}
   </div>
@@ -477,6 +511,8 @@ window.addEventListener("keydown", (e) => {
   }
   if (e.key === "Escape") state.palette = false
 })
+
+document.getElementById("pick").addEventListener("change", upload)
 
 if (DEMO) {
   state.entries = seed()
