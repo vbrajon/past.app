@@ -1,17 +1,17 @@
 // Authorizer client: passkey (PRF) → master key → DRV1 + store.
 // S3: presigned URLs. fs: same-origin /o/. webdav: shell bridge (Mac off) or /o/.
 
-export const b64u = {
+const b64u = {
   enc: (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, ""),
   dec: (s) => Uint8Array.from(atob(s.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0)),
 }
-export function concat(...parts) {
+function concat(...parts) {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
   let o = 0
   for (const p of parts) { out.set(p, o); o += p.length }
   return out
 }
-export const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("")
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("")
 
 const PRF_SALT = () => crypto.subtle.digest("SHA-256", new TextEncoder().encode("drive/mk#v1"))
 async function wrapKeyFromPrf(prf) {
@@ -104,44 +104,106 @@ export const drive = {
     }
   },
   // Assertion: prove possession (signed challenge) AND evaluate PRF.
+  prfFrom(cred) {
+    const ext = cred?.getClientExtensionResults?.() || {}
+    const first = ext.prf?.results?.first ?? ext.prf?.first
+    if (!first) return null
+    const u8 = new Uint8Array(first)
+    return u8.length ? u8 : null
+  },
+  readDeviceSecret(credId) {
+    try {
+      const existing = localStorage.getItem(`driveWrap:${credId}`)
+      if (existing) return b64u.dec(existing)
+    } catch {}
+    return null
+  },
+  writeDeviceSecret(credId) {
+    const bytes = crypto.getRandomValues(new Uint8Array(32))
+    try { localStorage.setItem(`driveWrap:${credId}`, b64u.enc(bytes)) } catch {}
+    return bytes
+  },
+  wrapSecret(cred, prf) {
+    if (prf?.length) return prf
+    const id = b64u.enc(new Uint8Array(cred.rawId))
+    return this.readDeviceSecret(id) || this.writeDeviceSecret(id)
+  },
   async assert(credId) {
-    const { challenge } = await this.api(`/challenge?type=get`)
-    const salt = await PRF_SALT()
+    const { challenge, allowCredentials: listed } = await this.api(`/challenge?type=get`)
+    const salt = new Uint8Array(await PRF_SALT())
+    const ids = credId ? [credId] : (listed || [])
+    const allow = ids.map((id) => ({ type: "public-key", id: this.nativeKind() ? id : b64u.dec(id) }))
     const cred = this.nativeKind()
       ? this.credFromJSON(await this.nativeCeremony("get", {
           challenge, rpId: location.hostname, userVerification: "required",
-          allowCredentials: credId ? [{ type: "public-key", id: credId }] : [],
+          ...(allow.length ? { allowCredentials: allow } : {}),
           extensions: { prf: { eval: { first: b64u.enc(salt) } } },
         }))
       : await navigator.credentials.get({ publicKey: {
           challenge: b64u.dec(challenge), rpId: location.hostname, userVerification: "required",
-          allowCredentials: credId ? [{ type: "public-key", id: b64u.dec(credId) }] : [],
+          ...(allow.length ? { allowCredentials: allow } : {}),
           extensions: { prf: { eval: { first: salt } } },
         } })
-    const prf = cred.getClientExtensionResults()?.prf?.results?.first
-    return { cred, prf: prf ? new Uint8Array(prf) : null }
+    return { cred, prf: this.prfFrom(cred) }
   },
   async createCredential(type) {
     const { challenge, user } = await this.api(`/challenge?type=${type}`)
-    const salt = await PRF_SALT()
     const cred = this.nativeKind()
       ? this.credFromJSON(await this.nativeCeremony("create", {
           challenge, rp: { id: location.hostname, name: "Drive" },
           user: { id: user, name: "drive", displayName: "Drive" },
           pubKeyCredParams: [{ type: "public-key", alg: -7 }],
           authenticatorSelection: { residentKey: "required", userVerification: "required" },
-          extensions: { prf: { eval: { first: b64u.enc(salt) } } },
+          extensions: { prf: {} },
         }))
       : await navigator.credentials.create({ publicKey: {
           challenge: b64u.dec(challenge), rp: { id: location.hostname, name: "Drive" },
           user: { id: b64u.dec(user), name: "drive", displayName: "Drive" },
           pubKeyCredParams: [{ type: "public-key", alg: -7 }],
           authenticatorSelection: { residentKey: "required", userVerification: "required" },
-          extensions: { prf: { eval: { first: salt } } },
+          extensions: { prf: {} },
         } })
-    // PRF au create quand l'authenticator le donne, sinon une assertion de suivi.
-    const prf = cred.getClientExtensionResults()?.prf?.results?.first
-    return { cred, prf: prf ? new Uint8Array(prf) : null }
+    return { cred, prf: this.prfFrom(cred), prfEnabled: !!cred?.getClientExtensionResults?.()?.prf?.enabled }
+  },
+  credBody(cred, label) {
+    return {
+      label,
+      credId: b64u.enc(cred.rawId),
+      clientDataJSON: b64u.enc(cred.response.clientDataJSON),
+      attestationObject: b64u.enc(cred.response.attestationObject),
+    }
+  },
+  async unwrapMK(envelope, cred, prf) {
+    const env = b64u.dec(envelope)
+    const secrets = []
+    if (prf?.length) secrets.push(prf)
+    const cached = this.readDeviceSecret(b64u.enc(new Uint8Array(cred.rawId)))
+    if (cached) secrets.push(cached)
+    let last = null
+    for (const s of secrets) {
+      try {
+        const wk = await wrapKeyFromPrf(s)
+        return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: env.slice(0, 12) }, wk, env.slice(12)))
+      } catch (e) { last = e }
+    }
+    throw last || new Error("cannot unwrap envelope")
+  },
+  async registerWith(cred, prf, label) {
+    const secret = this.wrapSecret(cred, prf)
+    const reg = await this.api("/register", { method: "POST", body: JSON.stringify(this.credBody(cred, label)) })
+    this.token = reg.token
+    this.adoptStore(reg.store)
+    this.mk = crypto.getRandomValues(new Uint8Array(32))
+    await this.api("/envelope", { method: "POST", body: JSON.stringify({ envelope: await this.sealMK(secret) }) })
+    this.save()
+  },
+  async enrollWith(cred, prf, label) {
+    if (!this.mk) throw new Error("locked")
+    const secret = this.wrapSecret(cred, prf)
+    await this.api("/enroll", { method: "POST", body: JSON.stringify({
+      ...this.credBody(cred, label),
+      envelope: await this.sealMK(secret),
+    }) })
   },
   async sealMK(prf) {
     const wk = await wrapKeyFromPrf(prf)
@@ -150,21 +212,9 @@ export const drive = {
     return b64u.enc(concat(iv, ct))
   },
 
-  // Bootstrap: first passkey + generate master key + envelope.
   async register(label) {
-    const { cred, prf: prf0 } = await this.createCredential("create")
-    const reg = await this.api("/register", { method: "POST", body: JSON.stringify({
-      label, credId: b64u.enc(cred.rawId),
-      clientDataJSON: b64u.enc(cred.response.clientDataJSON),
-      attestationObject: b64u.enc(cred.response.attestationObject),
-    }) })
-    this.token = reg.token
-    this.adoptStore(reg.store)
-    const prf = prf0 ?? (await this.assert(b64u.enc(cred.rawId))).prf
-    if (!prf) throw new Error("PRF unavailable on this authenticator")
-    this.mk = crypto.getRandomValues(new Uint8Array(32))
-    await this.api("/envelope", { method: "POST", body: JSON.stringify({ envelope: await this.sealMK(prf) }) })
-    this.save()
+    const { cred, prf } = await this.createCredential("create")
+    await this.registerWith(cred, prf, label)
   },
 
   async unlock() {
@@ -177,26 +227,28 @@ export const drive = {
     }) })
     this.token = res.token
     this.adoptStore(res.store)
-    if (!prf) throw new Error("PRF unavailable")
-    if (!res.envelope) throw new Error("no envelope for this passkey")
-    const env = b64u.dec(res.envelope)
-    const wk = await wrapKeyFromPrf(prf)
-    this.mk = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: env.slice(0, 12) }, wk, env.slice(12)))
+    const fail = (msg) => Object.assign(new Error(msg), { needRecovery: true, cred, prf })
+    if (!res.envelope) throw fail("recovery required")
+    try {
+      this.mk = await this.unwrapMK(res.envelope, cred, prf)
+    } catch {
+      throw fail("recovery required")
+    }
+    if (prf?.length) {
+      try { await this.sealCurrent(cred, prf) } catch {}
+    }
     this.save()
   },
-
-  // New device, open session: new passkey + envelope of the SAME master key.
-  async enroll(label) {
+  async sealCurrent(cred, prf) {
     if (!this.mk) throw new Error("locked")
-    const { cred, prf: prf0 } = await this.createCredential("enroll")
-    const prf = prf0 ?? (await this.assert(b64u.enc(cred.rawId))).prf
-    if (!prf) throw new Error("PRF unavailable")
-    await this.api("/enroll", { method: "POST", body: JSON.stringify({
-      label, credId: b64u.enc(cred.rawId),
-      clientDataJSON: b64u.enc(cred.response.clientDataJSON),
-      attestationObject: b64u.enc(cred.response.attestationObject),
-      envelope: await this.sealMK(prf),
+    await this.api("/envelope", { method: "POST", body: JSON.stringify({
+      envelope: await this.sealMK(this.wrapSecret(cred, prf)),
     }) })
+  },
+
+  async enroll(label) {
+    const { cred, prf } = await this.createCredential("enroll")
+    await this.enrollWith(cred, prf, label)
   },
 
   async creds() { return this.api("/creds") },
@@ -223,11 +275,13 @@ export const drive = {
   async recover(codeInput) {
     const material = new TextEncoder().encode(this.normalizeCode(codeInput))
     const res = await this.api("/recover", { method: "POST", body: JSON.stringify({ proof: b64u.enc(await hkdfBits(material, "drive-recovery-proof")) }) })
-    this.token = res.token
-    this.adoptStore(res.store)
     const env = b64u.dec(res.envelope)
     const wk = await wrapKeyFromPrf(material)
     this.mk = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: env.slice(0, 12) }, wk, env.slice(12)))
+    if (!this.token) {
+      this.token = res.token
+      this.adoptStore(res.store)
+    }
     this.save()
   },
 
@@ -235,6 +289,34 @@ export const drive = {
   async sign(method, path) { return (await this.api(`/sign?method=${method}&path=${encodeURIComponent(path)}`)).url },
   nativeStore() {
     return this.storeInfo?.kind === "webdav" && !!(window.DriveShell?.store || window.webkit?.messageHandlers?.store)
+  },
+  hasFiles() { return !!(window.DriveShell?.filesOp || window.webkit?.messageHandlers?.files) },
+  b64enc(body) {
+    let s = ""
+    for (let i = 0; i < body.length; i += 32768) s += String.fromCharCode(...body.subarray(i, i + 32768))
+    return btoa(s)
+  },
+  b64dec(s) { return Uint8Array.from(atob(s), (c) => c.charCodeAt(0)) },
+  nativeCall(op, payload) {
+    return new Promise((res, rej) => {
+      const id = String(++this._cbSeq)
+      this._cbs[id] = { res, rej }
+      window.__driveNativeDone = (cbId, okJson, err) => {
+        const c = this._cbs[cbId]
+        if (!c) return
+        delete this._cbs[cbId]
+        err ? c.rej(new Error(err)) : c.res(okJson == null || okJson === "" ? null : JSON.parse(okJson))
+      }
+      const json = JSON.stringify(payload ?? null)
+      if (window.DriveShell?.filesOp) window.DriveShell.filesOp(op, json, id)
+      else if (window.webkit?.messageHandlers?.files) window.webkit.messageHandlers.files.postMessage({ op, json, id })
+      else rej(new Error("no native files bridge"))
+    })
+  },
+  deviceId() {
+    let id = localStorage.driveDeviceId
+    if (!id) { id = this.randId(); try { localStorage.driveDeviceId = id } catch {} }
+    return id
   },
   storeBridge(payload) {
     return new Promise((res, rej) => {
@@ -256,9 +338,9 @@ export const drive = {
       const dav = this.storeInfo
       const r = await this.storeBridge({
         method, path: path.replace(/^\//, ""), url: dav.url, user: dav.user, pass: dav.pass,
-        body: body ? btoa(Array.from({ length: Math.ceil(body.length / 32768) }, (_, i) => String.fromCharCode(...body.subarray(i * 32768, i * 32768 + 32768))).join("")) : null,
+        body: body ? this.b64enc(body) : null,
       })
-      const bin = r.body ? Uint8Array.from(atob(r.body), (c) => c.charCodeAt(0)) : new Uint8Array()
+      const bin = r.body ? this.b64dec(r.body) : new Uint8Array()
       return { ok: r.status >= 200 && r.status < 300, status: r.status, arrayBuffer: async () => bin.buffer, entries: r.entries }
     }
     return fetch(await this.sign(method, path), { method, body })
@@ -293,10 +375,62 @@ export const drive = {
     if (!r.ok) throw new Error(`PUT ${path}: ${r.status}`)
     return sealed.length
   },
+  async putTemp(path, tmpId) {
+    if (this.nativeStore()) {
+      const dav = this.storeInfo
+      const segs = path.replace(/^\//, "").split("/").map(encodeURIComponent).join("/")
+      await this.nativeCall("tempPut", { id: tmpId, url: `${dav.url.replace(/\/$/, "")}/${segs}`, user: dav.user, pass: dav.pass })
+      return
+    }
+    const url = await this.sign("PUT", path)
+    await this.nativeCall("tempPut", { id: tmpId, url: url.startsWith("http") ? url : location.origin + url })
+  },
+  async putReader(path, size, read) {
+    const ctx = await this.beginSeal()
+    const n = Math.max(1, Math.ceil(size / this.CHUNK) || 1)
+    if (this.hasFiles()) {
+      const tmp = await this.nativeCall("tempCreate")
+      const id = tmp.id
+      try {
+        await this.nativeCall("tempAppend", { id, body: this.b64enc(ctx.header) })
+        let o = 0
+        for (let i = 0; i < n; i++) {
+          const want = size === 0 ? 0 : Math.min(this.CHUNK, size - o)
+          const plain = want ? await read(o, want) : new Uint8Array()
+          o += plain.length
+          await this.nativeCall("tempAppend", { id, body: this.b64enc(await this.sealChunk(ctx, plain, i === n - 1)) })
+        }
+        await this.putTemp(path, id)
+      } finally {
+        await this.nativeCall("tempRm", { id }).catch(() => {})
+      }
+      return this.sealedLen(size)
+    }
+    const parts = [ctx.header]
+    let o = 0
+    for (let i = 0; i < n; i++) {
+      const want = size === 0 ? 0 : Math.min(this.CHUNK, size - o)
+      const plain = want ? await read(o, want) : new Uint8Array()
+      o += plain.length
+      parts.push(await this.sealChunk(ctx, plain, i === n - 1))
+    }
+    const sealed = concat(...parts)
+    const r = await this.xfer("PUT", path, sealed)
+    if (!r.ok) throw new Error(`PUT ${path}: ${r.status}`)
+    return sealed.length
+  },
   async rm(path) {
     const r = await this.xfer("DELETE", path)
     if (!r.ok && r.status !== 404) throw new Error(`DELETE ${path}: ${r.status}`)
   },
+  async publishDisk(entries) {
+    if (!this.hasFiles() || !this.mk) return
+    await this.nativeCall("publishDisk", {
+      mk: b64u.enc(this.mk), token: this.token, store: this.storeInfo,
+      origin: location.origin, entries,
+    })
+  },
+
 
   // ---- journal + index: journal (j/) is truth — one small encrypted file per mutation,
   // random names so writers never collide; index (.index) is a compacted cache, rebuilt
@@ -347,23 +481,31 @@ export const drive = {
 
   // ---- DRV1 (vault format): "DRV1" | wrapNonce(12) | wrap(fileKey)(48) | AES-GCM 64 KiB chunks ----
   CHUNK: 65536,
+  sealedLen(n) { return 64 + n + Math.max(1, Math.ceil(n / this.CHUNK) || 1) * 16 },
   nonce(i, final) {
     const n = new Uint8Array(12)
     new DataView(n.buffer).setBigUint64(0, BigInt(i), true)
     n[11] = final ? 1 : 0
     return n
   },
-  async encrypt(plain) {
+  async beginSeal() {
     if (!this.mk) throw new Error("locked")
     const fileKeyRaw = crypto.getRandomValues(new Uint8Array(32))
     const mk = await crypto.subtle.importKey("raw", this.mk, "AES-GCM", false, ["encrypt"])
     const wrapNonce = crypto.getRandomValues(new Uint8Array(12))
     const wrapped = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: wrapNonce }, mk, fileKeyRaw))
     const fk = await crypto.subtle.importKey("raw", fileKeyRaw, "AES-GCM", false, ["encrypt"])
-    const parts = [new TextEncoder().encode("DRV1"), wrapNonce, wrapped]
-    for (let o = 0, i = 0; o < plain.length || i === 0; o += this.CHUNK, i++) {
-      const final = o + this.CHUNK >= plain.length
-      parts.push(new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: this.nonce(i, final) }, fk, plain.slice(o, o + this.CHUNK))))
+    return { fk, i: 0, header: concat(new TextEncoder().encode("DRV1"), wrapNonce, wrapped) }
+  },
+  async sealChunk(ctx, plain, final) {
+    return new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: this.nonce(ctx.i++, final) }, ctx.fk, plain))
+  },
+  async encrypt(plain) {
+    const ctx = await this.beginSeal()
+    const parts = [ctx.header]
+    const n = Math.max(1, Math.ceil(plain.length / this.CHUNK) || 1)
+    for (let i = 0, o = 0; i < n; i++, o += this.CHUNK) {
+      parts.push(await this.sealChunk(ctx, plain.slice(o, o + this.CHUNK), i === n - 1))
     }
     return concat(...parts)
   },

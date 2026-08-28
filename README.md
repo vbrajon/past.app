@@ -4,7 +4,7 @@ A personal E2EE drive. One file tree. Files are the truth. You read; the host do
 
 Pitch: your files, one tree, every device. Lives in *your* store (folder, Storage Box, or S3). Phone and computer see a disk, not an app. Unlock is Face ID. A paper recovery code if everything burns. Camera roll uploads, then the phone deletes **only** what is re-checked present on the drive. No always-on machine at home for S3/box. No database.
 
-Pieces: authorizer (`server/index.ts`), client (`www/core/drive.js`), photos (`www/photos/`), iOS/Android shells.
+Pieces: authorizer (`server/index.ts`), client (`www/drive.js`), frontend (`www/app.js`), iOS/Android shells.
 
 ## Language
 
@@ -69,7 +69,7 @@ Rejected: always-on gateway that encrypts and proxies (single point of failure/t
 
 **One web app, WebView shells.** Features live in the E2EE gallery. iOS/Android are one-screen WebViews (native `prompt`/`alert`, system-gesture exclusion). Native file pickers come back when they speak DRV1. Crypto needs a secure context (`localhost` via `adb reverse` today, HTTPS tomorrow).
 
-**Native passkey ceremonies, web crypto.** WebViews have no WebAuthn. Shells expose `webauthnCreate`/`webauthnGet` — OS ceremony (Credential Manager / ASAuthorization+PRF), same WebAuthn JSON. Protocol, envelopes, HKDF, DRV1 stay in `www/core/drive.js`. Rejected: system-browser handoff; dual native crypto. Cost: iOS associated domain (HTTPS AASA; dev: `server/tls.ts` on :443, `drive.localhost`); Android Google account for GMS passkeys. Recovery code is the universal path.
+**Native passkey ceremonies, web crypto.** WebViews have no WebAuthn. Shells expose `webauthnCreate`/`webauthnGet` — OS ceremony (Credential Manager / ASAuthorization+PRF), same WebAuthn JSON. Protocol, envelopes, HKDF, DRV1 stay in `www/drive.js`. Rejected: system-browser handoff; dual native crypto. Cost: iOS associated domain (HTTPS AASA; dev: `server/tls.ts` on :443, `drive.localhost`); Android Google account for GMS passkeys. Recovery code is the universal path.
 
 **One store, three drivers.** `STORE=s3|fs|webdav`. Gallery: get/put/delete; journal lists.
 
@@ -98,9 +98,12 @@ No dual-mount. Switching store = copy the objects.
 - [x] Enroll this device from the gallery (🔑 after code unlock)
 - [x] Camera-roll backup + free space (⬆️/🧹, verified before delete, proven Android)
 - [x] Store drivers: s3 / fs / webdav
+- [x] One web app (`/` switcher, `/photos`, `/drive`)
+- [x] Phone ingest: granted folders (SAF / Files) + streaming DRV1 PUT
+- [x] Backup large files + foreground-service / background-task while the page encrypts
+- [x] File Provider / DocumentsProvider (list/open/write after unlock)
 - [ ] Rest of archive → R2/B2 (36 GB, credentials required)
 - [ ] Real HTTPS domain: AASA + assetlinks → passkeys everywhere without dev scaffolding
-- [ ] Photo backup: large files (> 64 MB) and background
 - [ ] QR enrollment on real phones
 - [ ] fsck: store orphans vs journal
 - [ ] Share v2 (grants)
@@ -174,4 +177,5 @@ Pixelated timeline shots in `docs/img/` (private photos).
 - `isUVPAA` lies in WebViews. Native ceremony via the bridge.
 - A recovery code exists only if `/recover` returns 200. The unlabeled `recovery` slot is a singleton; named `code:<label>` slots coexist.
 - Client cache must never seed compaction; truth is server `.index`+journal. Namespace cache by MK fingerprint.
-- File Provider / DocumentsProvider come back when pickers speak DRV1.
+
+File Provider / DocumentsProvider list and open DRV1 after unlock (`publishDisk`); writes journal a new object. Crypto in the extension is the DRV1 subset of `drive.js`.
