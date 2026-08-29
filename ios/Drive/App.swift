@@ -1,5 +1,6 @@
 import FileProvider
 import SwiftUI
+import UIKit
 import WebKit
 import AuthenticationServices
 import Photos
@@ -9,6 +10,11 @@ import Photos
 // delegates the ceremony to ASAuthorization (native passkeys, PRF included); protocol,
 // envelopes and crypto stay in the page (drive.js).
 let DRIVE_URL = URL(string: ProcessInfo.processInfo.environment["DRIVE_URL"] ?? "http://localhost:8090")!
+let driveBg = UIColor { t in
+    t.userInterfaceStyle == .dark
+        ? UIColor(red: 12/255, green: 12/255, blue: 11/255, alpha: 1)
+        : UIColor(red: 239/255, green: 236/255, blue: 230/255, alpha: 1)
+}
 
 @main
 struct DriveApp: App {
@@ -16,7 +22,11 @@ struct DriveApp: App {
         NSFileProviderManager.add(NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("drive"), displayName: "Drive")) { _ in }
     }
     var body: some Scene {
-        WindowGroup { WebShell(url: DRIVE_URL).ignoresSafeArea(edges: .bottom) }
+        WindowGroup {
+            WebShell(url: DRIVE_URL)
+                .ignoresSafeArea(edges: .bottom)
+                .background(Color(uiColor: driveBg).ignoresSafeArea())
+        }
     }
 }
 
@@ -45,6 +55,10 @@ struct WebShell: UIViewRepresentable {
         config.userContentController.add(context.coordinator, name: "files")
         let view = WKWebView(frame: .zero, configuration: config)
         view.uiDelegate = context.coordinator
+        view.isOpaque = true
+        view.backgroundColor = driveBg
+        view.scrollView.backgroundColor = driveBg
+        view.scrollView.contentInsetAdjustmentBehavior = .never
         context.coordinator.webView = view
         view.load(URLRequest(url: url))
         return view
@@ -227,7 +241,7 @@ struct WebShell: UIViewRepresentable {
                         self.emitTo(cbId, ok: "\"\(slice.base64EncodedString())\"", err: nil)
                     }
                 case "photosDelete":
-                    guard let ids = payload?["ids"] as? [String] else { return self.emitTo(cbId, ok: nil, err: "ids requis") }
+                    guard let ids = payload?["ids"] as? [String] else { return self.emitTo(cbId, ok: nil, err: "ids required") }
                     let assets = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
                     PHPhotoLibrary.shared().performChanges({ PHAssetChangeRequest.deleteAssets(assets) }) { done, err in
                         if done { self.emitTo(cbId, ok: "{\"deleted\":\(assets.count)}", err: nil) }
