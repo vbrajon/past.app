@@ -140,7 +140,9 @@ Same web page. Shells add: WebView, native dialogs, passkey bridge (ceremony on 
 
 Need `minio` (if S3), `authz` (:8090), and for iOS passkeys `authz-tls` (:443).
 
-**iOS sim:** `SIMCTL_CHILD_DRIVE_URL=https://drive.localhost`, AASA cert once (`xcrun simctl keychain booted add-root-cert server/tls/cert.pem`), Face ID enrolled. Unlock with code → 🔑 → Add Passkey → ⌥⌘M. Then Unlock = native passkey.
+**iOS sim:** `SIMCTL_CHILD_DRIVE_URL=https://drive.localhost`, AASA cert once (`xcrun simctl keychain booted add-root-cert server/tls/cert.pem`), Face ID enrolled. Unlock → native passkey sheet → paper code → in. Then Unlock = native passkey.
+
+Web: `/?code=<recovery>` recovers and strips the param. Same code as the paper envelope.
 
 ```sh
 cd ios && xcodegen
@@ -149,7 +151,7 @@ xcodebuild -project Drive.xcodeproj -scheme Drive \
 xcrun simctl install booted <compiled .app> && xcrun simctl launch booted com.vbrajon.drive
 ```
 
-Proof: `TEST_RUNNER_DRIVE_CODE=<code> xcodebuild test -project Drive.xcodeproj -scheme Drive -destination 'platform=iOS Simulator,id=<UDID>'`
+Proof (native passkey only): `TEST_RUNNER_DRIVE_CODE=<code> xcodebuild test -project Drive.xcodeproj -scheme Drive -destination 'platform=iOS Simulator,id=<UDID>'`
 
 **Android emulator:** Credential Manager reached; **creating** a passkey needs a Google account + lock screen. Recovery code is the automatic fallback.
 

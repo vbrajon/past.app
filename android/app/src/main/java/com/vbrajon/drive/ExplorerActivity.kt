@@ -240,8 +240,17 @@ class ExplorerActivity : Activity() {
         // WebView IGNORES its own padding: the CONTAINER takes the top inset
         // (mirror of iOS: notch respected, immersive bottom). Background matches the page.
         val night = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        // API 29+ contrast scrim tints the bars away from --bg; 35 ignores statusBarColor.
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+        val bg = if (night) 0xFF0C0C0B.toInt() else 0xFFEFECE6.toInt()
+        window.statusBarColor = bg
+        window.navigationBarColor = bg
         val root = android.widget.FrameLayout(this)
-        root.setBackgroundColor(if (night) 0xFF000000.toInt() else 0xFFF9FAFB.toInt())
+        root.setBackgroundColor(bg)
+        web.setBackgroundColor(bg)
         root.addView(web)
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             v.setPadding(0, insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.statusBars()).top, 0, 0)

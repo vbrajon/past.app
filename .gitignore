@@ -1,7 +1,14 @@
 data/
 android/.gradle/
 android/local.properties
+android/build/
 android/app/build/
 ios/build/
 ios/Drive.xcodeproj/
 ios/Drive/Info.plist
+node_modules/
+
+# tmp
+flow
+mockups
+tools

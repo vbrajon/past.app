@@ -53,7 +53,7 @@ Uniform header, always on (except the phone switcher, which is Drive home). Ghos
 
 Title is two lines, fixed height:
 1. **Name** — the frontend (`Photos`, `Files`). Always.
-2. **Place** — extra nav. Files: path (`Drive`, `Drive › Archive`). Photos: month (`août 2024`). Rail chip stays the day while scrubbing (`12 août`).
+2. **Place** — extra nav. Files: path (`Drive`, `Drive › Archive`). Photos: month (`August 2024`). Rail chip stays the day while scrubbing (`12 Aug`).
 
 No `+`. Create lives in the palette (Commands). At Files root, hide back.
 
@@ -63,8 +63,8 @@ Content goes under the buttons (cinema mosaic especially).
 
 Fixed **56 px**. Glyph · name · meta under the name · chevron column always reserved (hidden on files).
 
-- Folder meta = count (`12 481`)
-- File meta = size (`3,2 Mo`)
+- Folder meta = count (`12,481`)
+- File meta = size (`3.2 MB`)
 
 Folders and files mix in the same list. Do not put meta on the trailing edge; do not omit the second line.
 

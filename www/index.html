@@ -3,6 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#efece6" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0c0c0b" media="(prefers-color-scheme: dark)" />
     <title>Drive</title>
     <style>
       :root {
@@ -39,26 +41,30 @@
       html, body, #app { margin: 0; height: 100%; background: var(--bg); color: var(--fg); }
       body { font: 15px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
       button, input { font: inherit; color: inherit; }
-      .root { position: relative; height: 100%; }
-      .float {
-        position: absolute; top: calc(10px + env(safe-area-inset-top, 0px));
-        left: 12px; right: 12px; z-index: 5;
+      .root { display: flex; flex-direction: column; height: 100%; background: var(--bg); }
+      .hdr {
+        flex: none; position: relative; z-index: 5;
         display: flex; justify-content: space-between; align-items: center;
-        pointer-events: none; height: 44px;
+        padding: calc(8px + env(safe-area-inset-top, 0px)) 12px 8px;
+        min-height: calc(52px + env(safe-area-inset-top, 0px));
+        background: var(--bg);
       }
-      .has-rail .float { right: 64px; }
-      .sw-home .float { display: none; }
+      .sw-home .hdr { display: none; }
+      .body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+      .sw-home .body { display: contents; }
       .ttl { position: absolute; left: 44px; right: 44px; text-align: center; pointer-events: none; line-height: 1.15; }
       .ttl .app { display: block; font-size: 15px; font-weight: 650; letter-spacing: -0.02em; }
-      .ttl .place { display: block; font-size: 11px; font-weight: 500; opacity: 0.5; margin-top: 2px; }
+      .ttl .place { display: block; font-size: 11px; font-weight: 500; opacity: 0.5; margin-top: 2px; pointer-events: auto; }
       .ttl .place .sep { opacity: 0.45; margin: 0 4px; }
+      .crumb { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+      .crumb:hover { opacity: 1; }
       .ghost {
         width: var(--size); height: var(--size); border: 0; border-radius: 999px;
         background: transparent; display: grid; place-items: center; pointer-events: auto;
       }
       .ghost svg { width: 20px; height: 20px; display: block; }
       .lock {
-        min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center;
+        flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
         gap: 12px; padding: 24px 24px 80px;
       }
       .lock .name { font-size: 28px; font-weight: 650; letter-spacing: -0.04em; }
@@ -74,7 +80,7 @@
         text-align: center; font-size: 17px; letter-spacing: 0.12em; font-weight: 500;
       }
       .lock .err { font-size: 12px; color: #c45c4c; text-align: center; max-width: 260px; }
-      .sw { padding: calc(48px + env(safe-area-inset-top, 0px)) 28px 32px; }
+      .sw { flex: 1; overflow: auto; padding: calc(48px + env(safe-area-inset-top, 0px)) 28px 32px; }
       .sw-mark { width: 28px; height: 28px; margin-bottom: 28px; }
       .sw-row {
         display: flex; align-items: baseline; justify-content: space-between;
@@ -87,7 +93,7 @@
         display: flex; align-items: center; gap: 12px;
         height: 56px; padding: 0 20px; width: 100%;
         border: 0; border-bottom: 1px solid var(--line);
-        background: none; text-align: left;
+        background: none; text-align: left; cursor: pointer;
       }
       .q-row svg { width: 18px; height: 18px; flex: 0 0 18px; }
       .q-row .body { flex: 1; min-width: 0; }
@@ -96,17 +102,12 @@
         white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
       }
       .q-row .meta { font-size: 12px; color: var(--muted); margin-top: 1px; }
-      .q-row .chev { flex: 0 0 16px; color: var(--muted); text-align: right; }
       .q-row .chev.off { visibility: hidden; }
-      .split { display: grid; grid-template-columns: 240px 1fr; height: 100%; }
-      .split > .pane { overflow: auto; }
-      .split > .pane + .pane { border-left: 1px solid var(--line); }
-      .pad-chrome { padding-top: 56px; }
-      @media (min-width: 768px) {
-        .has-rail .float { right: 68px; }
-        .q-side { padding-top: 52px; }
-      }
-      .mosaic { display: grid; gap: 2px; padding-right: var(--rail); }
+      .q-row.on { background: var(--hit); }
+      .split { display: flex; height: 100%; overflow-x: auto; }
+      .split > .pane { flex: 0 0 240px; overflow-y: auto; border-right: 1px solid var(--line); }
+      .split > .pane:last-child { flex: 1 0 240px; min-width: 240px; border-right: 0; }
+      .mosaic { display: grid; gap: 2px; }
       .mosaic.p { grid-template-columns: repeat(3, 1fr); }
       @media (min-width: 768px) { .mosaic.p { grid-template-columns: repeat(5, 1fr); } }
       .th { aspect-ratio: 1; background: var(--tile); overflow: hidden; }
@@ -119,17 +120,42 @@
         .th.t3 { background: #c9c0b4 } .th.t4 { background: #bfb5a8 } .th.t5 { background: #b5aa9c }
         .th.t6 { background: #ab9f90 } .th.t7 { background: #a19484 }
       }
+      .ph { width: 100%; background: var(--tile); }
+      .photos { flex: 1; min-height: 0; display: flex; position: relative; }
+      .photos .view { flex: 1; min-width: 0; min-height: 0; overflow: auto; }
+      .photos .view > [data-label] { overflow: hidden; }
       .rail {
-        position: absolute; top: 0; right: 0; bottom: 0; width: var(--rail);
-        display: flex; flex-direction: column; justify-content: space-between;
-        padding: 28px 0 16px; font-size: 11px; text-align: center; color: var(--muted);
-        user-select: none;
+        flex: none; width: var(--rail);
+        display: flex; flex-direction: column;
+        padding: 26px 0 0;
+        font-size: 11px; text-align: center; color: var(--muted);
+        user-select: none; touch-action: none; cursor: row-resize;
       }
-      .rail .y.on { color: var(--fg); }
+      .rail-y {
+        display: flex; align-items: flex-start; justify-content: center;
+        pointer-events: none;
+      }
+      .rail-y span { transform: translateY(-50%); }
+      .rail-y.on span {
+        color: var(--fg);
+        background: var(--hit);
+        border-radius: 6px;
+        padding: 2px 6px;
+      }
       .chip-date {
-        position: absolute; right: 0; top: 88px; width: var(--rail);
-        font-size: 10px; font-weight: 600; text-align: center; padding: 4px 0 6px;
-        border-bottom: 1px solid var(--fg); color: var(--fg); pointer-events: none;
+        position: absolute; right: 0; z-index: 4;
+        width: 78px; transform: translateY(-100%);
+        font-size: 11px; font-weight: 600; text-align: center;
+        padding: 4px 2px 6px;
+        background: var(--panel); color: var(--fg);
+        border-bottom: 2px solid var(--fg);
+        border-radius: 8px 8px 0 0;
+        pointer-events: none; white-space: nowrap;
+      }
+      .chip-mark {
+        position: absolute; right: 0; z-index: 3;
+        width: 78px; height: 2px; background: var(--fg);
+        pointer-events: none;
       }
       .scrim { position: absolute; inset: 0; background: var(--scrim); z-index: 8; }
       .palette {
@@ -152,13 +178,15 @@
       .palette .hit.on, .palette .hit:hover { background: var(--hit); }
       .palette .hit .k { font-size: 11px; color: var(--muted); letter-spacing: 0.06em; text-transform: uppercase; }
       .busy {
-        position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 40;
+        position: fixed; top: calc(12px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); z-index: 40;
         padding: 8px 16px; border-radius: 999px; background: var(--panel);
         color: var(--fg); font-size: 13px; pointer-events: none;
         border: 1px solid var(--line);
       }
-      .view { position: relative; height: 100%; overflow: auto; scrollbar-width: none; }
+      .view { position: relative; flex: 1; min-height: 0; overflow: auto; scrollbar-width: none; }
       .view::-webkit-scrollbar { display: none; }
+      .lightbox { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.9); display: grid; place-items: center; }
+      .lightbox img, .lightbox video { max-width: 100%; max-height: 100%; object-fit: contain; }
     </style>
   </head>
   <body>

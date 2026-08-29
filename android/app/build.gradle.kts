@@ -24,7 +24,7 @@ android {
 }
 
 dependencies {
-    // Cérémonies passkey natives (Credential Manager) déléguées par la page via le pont.
+    // Native passkey ceremonies (Credential Manager), delegated by the page via the bridge.
     implementation("androidx.credentials:credentials:1.5.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
 }

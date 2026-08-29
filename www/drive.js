@@ -1,3 +1,17 @@
+if (typeof localStorage === "undefined") {
+  const m = new Map()
+  const s = {
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => { m.set(String(k), String(v)) },
+    removeItem: (k) => { m.delete(String(k)) },
+  }
+  globalThis.localStorage = new Proxy(s, {
+    get: (t, p) => (p in t ? t[p] : m.get(p)),
+    set: (t, p, v) => { t.setItem(p, v); return true },
+  })
+  if (typeof sessionStorage === "undefined") globalThis.sessionStorage = globalThis.localStorage
+}
+
 // Authorizer client: passkey (PRF) → master key → DRV1 + store.
 // S3: presigned URLs. fs: same-origin /o/. webdav: shell bridge (Mac off) or /o/.
 
@@ -50,13 +64,16 @@ export const drive = {
     return j
   },
   adoptStore(info) { if (info) this.storeInfo = info },
-  save() { try { sessionStorage.driveSession = JSON.stringify({ token: this.token, mk: b64u.enc(this.mk) }) } catch {} },
+  save() {
+    try { sessionStorage.driveSession = JSON.stringify({ token: this.token, mk: this.mk ? b64u.enc(this.mk) : null }) } catch {}
+    this.cacheMk().catch(() => {})
+  },
   lock() { this.token = this.mk = this.storeInfo = null; try { sessionStorage.removeItem("driveSession") } catch {} },
   // Resume this tab's session (reload without touching the passkey); validate the token with the authorizer.
   async restore() {
     let s = null
     try { s = JSON.parse(sessionStorage.driveSession || "null") } catch {}
-    if (!s) return false
+    if (!s?.mk) return false
     this.token = s.token
     this.mk = b64u.dec(s.mk)
     try {
@@ -124,9 +141,30 @@ export const drive = {
     return bytes
   },
   wrapSecret(cred, prf) {
-    if (prf?.length) return prf
     const id = b64u.enc(new Uint8Array(cred.rawId))
-    return this.readDeviceSecret(id) || this.writeDeviceSecret(id)
+    try { localStorage.driveCredId = id } catch {}
+    const local = this.readDeviceSecret(id) || this.writeDeviceSecret(id)
+    return prf?.length ? prf : local
+  },
+  async cacheMk() {
+    if (!this.mk) return
+    let id = null
+    try { id = localStorage.driveCredId } catch {}
+    if (!id) return
+    const secret = this.readDeviceSecret(id) || this.writeDeviceSecret(id)
+    try { localStorage.driveLocal = await this.sealMK(secret) } catch {}
+  },
+  async loadCachedMk() {
+    let id = null, env = null
+    try { id = localStorage.driveCredId; env = localStorage.driveLocal } catch {}
+    if (!id || !env) return null
+    const secret = this.readDeviceSecret(id)
+    if (!secret) return null
+    try {
+      const raw = b64u.dec(env)
+      const wk = await wrapKeyFromPrf(secret)
+      return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: raw.slice(0, 12) }, wk, raw.slice(12)))
+    } catch { return null }
   },
   async assert(credId) {
     const { challenge, allowCredentials: listed } = await this.api(`/challenge?type=get`)
@@ -219,6 +257,7 @@ export const drive = {
 
   async unlock() {
     const { cred, prf } = await this.assert(null)
+    this.wrapSecret(cred, prf)
     const res = await this.api("/login", { method: "POST", body: JSON.stringify({
       credId: b64u.enc(cred.rawId),
       clientDataJSON: b64u.enc(cred.response.clientDataJSON),
@@ -228,11 +267,17 @@ export const drive = {
     this.token = res.token
     this.adoptStore(res.store)
     const fail = (msg) => Object.assign(new Error(msg), { needRecovery: true, cred, prf })
-    if (!res.envelope) throw fail("recovery required")
+    if (!res.envelope) {
+      this.mk = await this.loadCachedMk()
+      if (!this.mk) throw fail("recovery required")
+      this.save()
+      return
+    }
     try {
       this.mk = await this.unwrapMK(res.envelope, cred, prf)
     } catch {
-      throw fail("recovery required")
+      this.mk = await this.loadCachedMk()
+      if (!this.mk) throw fail("recovery required")
     }
     if (prf?.length) {
       try { await this.sealCurrent(cred, prf) } catch {}
