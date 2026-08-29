@@ -1,6 +1,6 @@
 # Drive design
 
-Artboard: `mockups/artboard.html`. Phone snapshot: `mockups/artboard-phone.html`. Language: `README.md`.
+Catalog: `www/design/design.html`. Artboard: `mockups/artboard.html`. Language: `README.md`.
 
 ## Product
 
@@ -23,7 +23,7 @@ One encrypted file tree. Frontends are views, not apps. The store cannot read.
 
 Applied by `prefers-color-scheme`: cinema if dark, quiet otherwise.
 
-Mark: slot. `mockups/icons/drive-mark.svg`.
+Mark: slot.
 
 ## Lock
 
@@ -105,6 +105,24 @@ Then: name + folder. Shipped Photos / Numbers / … are installed defaults, not 
 ## Type
 
 System UI. Cinema titles 28–34. Quiet names 16. Palette 16, groups 10 uppercase. Mono for `⌘K` and paths.
+
+## Catalog
+
+Live specimens in `design.html`. Classes match `www/index.html` / `www/app.js`.
+
+| Component | Class | Notes |
+|---|---|---|
+| Mark | slot SVG | 56 lock, 28 switcher, 20 chrome |
+| Ghost | `.ghost` | 36×36, no fill |
+| Lock | `.lock` | one Unlock; `.field` only after ceremony |
+| Chrome | `.hdr` `.ttl` | name + place; no header on switcher / lock |
+| Switcher | `.sw` `.sw-row` | Drive home on phone |
+| File row | `.q-row` | 56 px, meta under name, chevron reserved |
+| Files split | `.split` `.pane` | large only, 240 px source |
+| Mosaic | `.mosaic.p` `.th` | 3 / 5 cols, 2 px gap, tint if no thumb |
+| Rail | `.rail` `.chip-date` | year labels; chip is the day |
+| Palette | `.palette` `.scrim` | Go to / Files / Commands |
+| Busy | `.busy` | encrypt progress, not chrome |
 
 ## Priority
 

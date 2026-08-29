@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#161513" />
+    <title>Drive — catalog</title>
+    <link rel="stylesheet" href="/design/design.css" />
+  </head>
+  <body>
+    <svg class="sprite" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="g-drive" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round">
+        <rect x="2.75" y="2.75" width="18.5" height="18.5" rx="5"/>
+        <rect x="6.5" y="10.2" width="11" height="3.6" rx="1.8" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="g-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M14.5 5 7 12l7.5 7"/>
+      </symbol>
+      <symbol id="g-photos" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round">
+        <rect x="3.2" y="3.2" width="7.8" height="7.8" rx="1.6"/>
+        <rect x="13" y="3.2" width="7.8" height="7.8" rx="1.6"/>
+        <rect x="3.2" y="13" width="7.8" height="7.8" rx="1.6"/>
+        <circle cx="16.9" cy="16.9" r="3.9"/>
+      </symbol>
+      <symbol id="g-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round">
+        <path d="M7 3.5h7.5L19 8v12.5H7z"/>
+        <path d="M14.5 3.5V8H19"/>
+      </symbol>
+      <symbol id="g-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <circle cx="10.5" cy="10.5" r="6.2"/>
+        <path d="M15.2 15.2 20 20"/>
+      </symbol>
+    </svg>
+
+    <div class="page">
+      <header class="hero">
+        <p class="kicker">Catalog</p>
+        <h1>Drive</h1>
+        <p class="dek">Quiet · cinema. The shipped chrome, one of each. Spec: <a href="design.md" style="color:inherit">design.md</a>.</p>
+        <div class="atm-bar" role="tablist">
+          <button type="button" data-atm="" class="on">System</button>
+          <button type="button" data-atm="quiet">Quiet</button>
+          <button type="button" data-atm="cinema">Cinema</button>
+        </div>
+      </header>
+      <nav class="toc">
+        <a href="#tokens">Tokens</a>
+        <a href="#type">Type</a>
+        <a href="#mark">Mark</a>
+        <a href="#ghost">Ghost</a>
+        <a href="#lock">Lock</a>
+        <a href="#chrome">Chrome</a>
+        <a href="#switcher">Switcher</a>
+        <a href="#row">Row</a>
+        <a href="#mosaic">Mosaic</a>
+        <a href="#palette">Palette</a>
+        <a href="#dont">Do not</a>
+      </nav>
+
+      <section class="sec" id="tokens">
+        <p class="kicker">Tokens</p>
+        <h2>Quiet vs cinema. The only visual split.</h2>
+        <p class="lead"><code>prefers-color-scheme</code>. Override above. Specimens follow unless forced.</p>
+        <div class="row">
+          <div>
+            <p class="cap">Quiet <em>#efece6</em></p>
+            <div class="chips">
+              <div class="chip" style="background:#efece6;color:#1a1916"><b>paper</b> bg</div>
+              <div class="chip" style="background:#1a1916;color:#f3f1ec"><b>ink</b> fg</div>
+              <div class="chip" style="background:#6b6560;color:#efece6"><b>muted</b></div>
+              <div class="chip" style="background:#ddd6cc;color:#1a1916"><b>line</b></div>
+            </div>
+          </div>
+          <div>
+            <p class="cap">Cinema <em>#0c0c0b</em></p>
+            <div class="chips">
+              <div class="chip" style="background:#0c0c0b;color:#f3f1ec"><b>void</b> bg</div>
+              <div class="chip" style="background:#f3f1ec;color:#0c0c0b"><b>cream</b> fg</div>
+              <div class="chip" style="background:#8a847c;color:#0c0c0b"><b>muted</b></div>
+              <div class="chip" style="background:#3a3632;color:#f3f1ec"><b>line</b></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" id="type">
+        <p class="kicker">Type</p>
+        <h2>System UI. No display face.</h2>
+        <p class="lead">Cinema titles 28–34. Quiet names 16. Palette 16, groups 10 uppercase. Mono for ⌘K and paths.</p>
+        <div class="strip atm">
+          <div class="type-row">
+            <div class="cinema-title">Photos</div>
+            <div class="quiet-name">Archive</div>
+            <div class="pal">Go to</div>
+            <div class="grp">Commands</div>
+            <div class="mono">⌘K · Drive › Archive</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" id="mark">
+        <p class="kicker">Mark</p>
+        <h2>Slot. Not a rainbow glyph.</h2>
+        <p class="lead">56 lock · 28 switcher · 20 chrome. Same path.</p>
+        <div class="strip atm">
+          <div class="mark-row">
+            <div><svg viewBox="0 0 24 24" width="56" height="56"><use href="#g-drive"/></svg><span>56</span></div>
+            <div><svg viewBox="0 0 24 24" width="28" height="28"><use href="#g-drive"/></svg><span>28</span></div>
+            <div><svg viewBox="0 0 24 24" width="20" height="20"><use href="#g-drive"/></svg><span>20</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" id="ghost">
+        <p class="kicker">Ghost</p>
+        <h2>36×36. No fill, no bar.</h2>
+        <div class="strip atm">
+          <div class="ghost-row">
+            <button class="ghost" type="button" aria-label="Back"><svg viewBox="0 0 24 24" width="20" height="20"><use href="#g-back"/></svg></button>
+            <button class="ghost" type="button" aria-label="Drive"><svg viewBox="0 0 24 24" width="20" height="20"><use href="#g-drive"/></svg></button>
+            <button class="ghost" type="button" aria-label="Search"><svg viewBox="0 0 24 24" width="20" height="20"><use href="#g-search"/></svg></button>
+            <span class="busy">Encrypting 2/12…</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" id="lock">
+        <p class="kicker">Lock</p>
+        <h2>Slot + Drive + one Unlock.</h2>
+        <p class="lead">No “Create passkey”, no recovery link on the first screen. Cancel stays. PRF missing = error, not recovery. Click Unlock → field.</p>
+        <div class="row">
+          <div>
+            <p class="cap">Unlock <em>returning / empty</em></p>
+            <div class="phone atm cinema" data-lock="unlock">
+              <div class="island"></div>
+              <div class="status"><span>9:41</span><span></span></div>
+              <div class="lock">
+                <svg viewBox="0 0 24 24" width="56" height="56"><use href="#g-drive"/></svg>
+                <div class="name">Drive</div>
+                <button class="go lock-in" type="button" data-act="unlock">Unlock</button>
+                <input class="field lock-code" type="password" autocomplete="off" placeholder="xxxx-xxxx-…" />
+                <button class="go lock-code" type="button" data-act="recover">Unlock</button>
+                <button class="alt lock-code" type="button" data-act="back-lock">Back</button>
+              </div>
+              <div class="home"></div>
+            </div>
+          </div>
+          <div>
+            <p class="cap">Recovery <em>after ceremony</em></p>
+            <div class="phone atm cinema" data-lock="code">
+              <div class="island"></div>
+              <div class="status"><span>9:41</span><span></span></div>
+              <div class="lock">
+                <svg viewBox="0 0 24 24" width="56" height="56"><use href="#g-drive"/></svg>
+                <div class="name">Drive</div>
+                <div class="err">This authenticator cannot wrap the master key.</div>
+                <input class="field" type="password" autocomplete="off" placeholder="xxxx-xxxx-…" value="" readonly />
+                <button class="go" type="button">Unlock</button>
+                <button class="alt" type="button">Back</button>
+              </div>
+              <div class="home"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" id="chrome">
+        <p class="kicker">Chrome</p>
+        <h2>Name + place. Always.</h2>
+        <p class="lead">Phone mark → switcher. Large back → Files. Search / ⌘K → palette. No +.</p>
+        <div class="row">
+          <div>
+            <p class="cap">Phone <em>Photos · August 2024</em></p>
+            <div class="strip atm cinema">
+              <div class="hdr">
+                <button class="ghost" type="button" aria-label="Home"><svg viewBox="0 0 24 24"><use href="#g-drive"/></svg></button>
+                <div class="ttl"><span class="app">Photos</span><span class="place">August 2024</span></div>
+                <button class="ghost" type="button" aria-label="Search"><svg viewBox="0 0 24 24"><use href="#g-search"/></svg></button>
+              </div>
+            </div>
+          </div>
+          <div>
+            <p class="cap">Large <em>Files · Drive › Archive</em></p>
+            <div class="strip wide atm quiet">
+              <div class="hdr">
+                <button class="ghost" type="button" aria-label="Back"><svg viewBox="0 0 24 24"><use href="#g-back"/></svg></button>
+                <div class="ttl"><span class="app">Files</span><span class="place">Drive<span class="sep">›</span>Archive</span></div>
+                <button class="ghost" type="button" aria-label="Search"><svg viewBox="0 0 24 24"><use href="#g-search"/></svg></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" id="switcher">
+        <p class="kicker">Switcher</p>
+        <h2>Phone home. No tabs.</h2>
+        <p class="lead">N frontends = more rows. Never a sixth tab.</p>
+        <div class="phone atm cinema tall">
+          <div class="island"></div>
+          <div class="status"><span>9:41</span><span></span></div>
+          <div class="sw" style="padding-top:28px">
+            <div class="sw-mark"><svg viewBox="0 0 24 24" width="28" height="28"><use href="#g-drive"/></svg></div>
+            <button class="sw-row on" type="button">Files</button>
+            <button class="sw-row" type="button">Photos</button>
+          </div>
+          <div class="home"></div>
+        </div>
+      </section>
+
+      <section class="sec" id="row">
+        <p class="kicker">Files row</p>
+        <h2>56 px. Meta under the name.</h2>
+        <p class="lead">Folder = count. File = size. Chevron column always reserved (hidden on files).</p>
+        <div class="row">
+          <div>
+            <p class="cap">Phone list</p>
+            <div class="strip atm quiet">
+              <button class="q-row" type="button">
+                <svg viewBox="0 0 24 24"><use href="#g-photos"/></svg>
+                <div class="body"><div class="name">Photos</div><div class="meta">12,481</div></div>
+                <div class="chev">›</div>
+              </button>
+              <button class="q-row" type="button">
+                <svg viewBox="0 0 24 24"><use href="#g-drive"/></svg>
+                <div class="body"><div class="name">Archive</div><div class="meta">804</div></div>
+                <div class="chev">›</div>
+              </button>
+              <button class="q-row" type="button">
+                <svg viewBox="0 0 24 24"><use href="#g-file"/></svg>
+                <div class="body"><div class="name">Scan 2011.pdf</div><div class="meta">3.2 MB</div></div>
+                <div class="chev off">›</div>
+              </button>
+            </div>
+          </div>
+          <div>
+            <p class="cap">Large split <em>240 + list</em></p>
+            <div class="strip wide atm quiet">
+              <div class="split">
+                <div class="pane">
+                  <button class="q-row on" type="button">
+                    <svg viewBox="0 0 24 24"><use href="#g-photos"/></svg>
+                    <div class="body"><div class="name">Photos</div><div class="meta">12,481</div></div>
+                    <div class="chev">›</div>
+                  </button>
+                  <button class="q-row" type="button">
+                    <svg viewBox="0 0 24 24"><use href="#g-drive"/></svg>
+                    <div class="body"><div class="name">Archive</div><div class="meta">804</div></div>
+                    <div class="chev">›</div>
+                  </button>
+                </div>
+                <div class="pane">
+                  <button class="q-row" type="button">
+                    <svg viewBox="0 0 24 24"><use href="#g-file"/></svg>
+                    <div class="body"><div class="name">IMG_2048.heic</div><div class="meta">2.4 MB</div></div>
+                    <div class="chev off">›</div>
+                  </button>
+                  <button class="q-row" type="button">
+                    <svg viewBox="0 0 24 24"><use href="#g-file"/></svg>
+                    <div class="body"><div class="name">IMG_2049.heic</div><div class="meta">3.1 MB</div></div>
+                    <div class="chev off">›</div>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" id="mosaic">
+        <p class="kicker">Photos</p>
+        <h2>Mosaic + year rail.</h2>
+        <p class="lead">3 cols phone, 5 large. 2 px gap. Rail chip is the day while scrubbing.</p>
+        <div class="strip atm cinema" style="width:390px">
+          <div class="photos">
+            <div class="view">
+              <div class="mosaic p">
+                <div class="th t0"></div><div class="th t1"></div><div class="th t2"></div>
+                <div class="th t3"></div><div class="th t4"></div><div class="th t5"></div>
+                <div class="th t6"></div><div class="th t7"></div><div class="th t2"></div>
+                <div class="th t1"></div><div class="th t0"></div><div class="th t3"></div>
+              </div>
+            </div>
+            <div class="rail">
+              <div class="rail-y on" style="flex:3"><span>2024</span></div>
+              <div class="rail-y" style="flex:2"><span>2023</span></div>
+              <div class="rail-y" style="flex:1"><span>2021</span></div>
+            </div>
+            <div class="chip-date">12 Aug</div>
+            <div class="chip-mark"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" id="palette">
+        <p class="kicker">Palette</p>
+        <h2>Go to · Files · Commands. Never a sixth tab.</h2>
+        <p class="lead">Create lives here. Type to filter.</p>
+        <div class="strip wide atm cinema">
+          <div class="stage">
+            <div class="scrim"></div>
+            <div class="palette" id="pal">
+              <input class="q" type="search" placeholder="Search" />
+              <div class="grp" data-grp="go">Go to</div>
+              <button class="hit on" type="button" data-hit><span>Files</span></button>
+              <button class="hit" type="button" data-hit><span>Photos</span></button>
+              <div class="grp" data-grp="files">Files</div>
+              <button class="hit" type="button" data-hit><span>Drive › Archive › Scan 2011.pdf</span><span class="k">3.2 MB</span></button>
+              <div class="grp" data-grp="cmds">Commands</div>
+              <button class="hit" type="button" data-hit><span>Upload</span><span class="k">⌘U</span></button>
+              <button class="hit" type="button" data-hit><span>New gallery</span></button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" id="dont">
+        <p class="kicker">Do not</p>
+        <h2>Not a kit. These seats do not exist.</h2>
+        <ul class="dont">
+          <li><s>Tab bar, dock, or a fixed app IA</s></li>
+          <li><s>+ button, Material pills, #8ab4f8</s></li>
+          <li><s>Rainbow iOS icons as the system</s></li>
+          <li><s>Separate iPad vs desktop chrome</s></li>
+          <li><s>Mac titlebar / traffic lights</s></li>
+          <li><s>A new “app” when the user needs a lens</s> — add a frontend</li>
+        </ul>
+      </section>
+    </div>
+
+    <footer class="page">Classes match <code>www/index.html</code>. Spec <a href="/design/design.md">design.md</a>. Product <a href="/">/</a>.</footer>
+    <script src="/design/design.js"></script>
+  </body>
+</html>
