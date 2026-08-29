@@ -7,6 +7,8 @@ ios/build/
 ios/Drive.xcodeproj/
 ios/Drive/Info.plist
 node_modules/
+.wrangler/
+dev.vars
 
 # tmp
 flow

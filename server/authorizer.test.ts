@@ -33,8 +33,8 @@ function spawnServer(opts: { port: number; driveRoot: string }) {
       TLS_CERT: "",
       TLS_KEY: "",
     },
-    stdout: "pipe",
-    stderr: "pipe",
+    stdout: "ignore",
+    stderr: "ignore",
   })
   children.push(proc)
   return proc

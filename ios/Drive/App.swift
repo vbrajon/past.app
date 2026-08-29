@@ -9,7 +9,12 @@ import Photos
 // every OS. WKWebView has no WebAuthn (Apple limitation): the `webauthn` bridge
 // delegates the ceremony to ASAuthorization (native passkeys, PRF included); protocol,
 // envelopes and crypto stay in the page (drive.js).
-let DRIVE_URL = URL(string: ProcessInfo.processInfo.environment["DRIVE_URL"] ?? "http://localhost:8090")!
+#if targetEnvironment(simulator)
+let defaultDriveURL = "http://localhost:8090"
+#else
+let defaultDriveURL = "https://drive.past.app"
+#endif
+let DRIVE_URL = URL(string: ProcessInfo.processInfo.environment["DRIVE_URL"] ?? defaultDriveURL)!
 let driveBg = UIColor { t in
     t.userInterfaceStyle == .dark
         ? UIColor(red: 12/255, green: 12/255, blue: 11/255, alpha: 1)
@@ -19,7 +24,10 @@ let driveBg = UIColor { t in
 @main
 struct DriveApp: App {
     init() {
-        NSFileProviderManager.add(NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("drive"), displayName: "Drive")) { _ in }
+        let keep = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("drive"), displayName: "Drive")
+        NSFileProviderManager.remove(NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("disk"), displayName: "Drive")) { _ in
+            NSFileProviderManager.add(keep) { _ in }
+        }
     }
     var body: some Scene {
         WindowGroup {
@@ -55,6 +63,7 @@ struct WebShell: UIViewRepresentable {
         config.userContentController.add(context.coordinator, name: "files")
         let view = WKWebView(frame: .zero, configuration: config)
         view.uiDelegate = context.coordinator
+        view.navigationDelegate = context.coordinator
         view.isOpaque = true
         view.backgroundColor = driveBg
         view.scrollView.backgroundColor = driveBg
@@ -66,7 +75,7 @@ struct WebShell: UIViewRepresentable {
 
     func updateUIView(_ view: WKWebView, context: Context) {}
 
-    final class Coordinator: NSObject, WKUIDelegate, WKScriptMessageHandler, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
+    final class Coordinator: NSObject, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
         weak var webView: WKWebView?
         private var cbId: String?
         let files = FilesHost()
@@ -74,6 +83,10 @@ struct WebShell: UIViewRepresentable {
         override init() {
             super.init()
             files.emit = { [weak self] id, ok, err in self?.emitTo(id, ok: ok, err: err) }
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            webView.reload()
         }
 
         // webauthn bridge: {kind: "create"|"get", json: <WebAuthn options JSON>, id: <callback>}.
