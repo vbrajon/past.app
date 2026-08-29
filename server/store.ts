@@ -229,3 +229,4 @@ export function openStore(): BlobStore {
   if (kind === "webdav") return webdavStore()
   throw new Error(`STORE=${kind} : s3 | fs | webdav`)
 }
+

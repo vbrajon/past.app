@@ -55,6 +55,8 @@ targets:
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).FileProviderExtension
     entitlements:
       path: FileProvider/FileProvider.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.vbrajon.drive]
   DriveUITests:
     type: bundle.ui-testing
     platform: iOS

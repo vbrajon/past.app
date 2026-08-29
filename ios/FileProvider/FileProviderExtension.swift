@@ -36,7 +36,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                 let parent = itemTemplate.parentItemIdentifier == .rootContainer ? "" : itemTemplate.parentItemIdentifier.rawValue
                 let path = (parent == "/" || parent.isEmpty ? "" : parent) + "/" + itemTemplate.filename
                 if itemTemplate.contentType?.conforms(to: .folder) == true {
-                    completionHandler(Item(id: NSFileProviderItemIdentifier(path), name: itemTemplate.filename, dir: true, size: 0, mtime: Date()), [], false, nil)
+                    completionHandler(Item(id: NSFileProviderItemIdentifier(path), parent: Self.parentId(path), name: itemTemplate.filename, dir: true, size: 0, mtime: Date()), [], false, nil)
                     return
                 }
                 guard var ses = DiskSession.load(), let src = url else { throw NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.notAuthenticated.rawValue) }
@@ -51,7 +51,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                 entries[oid] = ["path": path, "size": plain.count, "mtime": rec["mtime"]]
                 ses["entries"] = entries
                 DiskSession.save(ses)
-                completionHandler(Item(id: NSFileProviderItemIdentifier(path), name: itemTemplate.filename, dir: false, size: Int64(plain.count), mtime: Date()), [], false, nil)
+                completionHandler(Item(id: NSFileProviderItemIdentifier(path), parent: Self.parentId(path), name: itemTemplate.filename, dir: false, size: Int64(plain.count), mtime: Date()), [], false, nil)
             } catch { completionHandler(nil, [], false, error) }
         }
         return prog
@@ -83,12 +83,20 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
     }
 
     private func item(for id: NSFileProviderItemIdentifier) -> NSFileProviderItem {
-        if id == .rootContainer { return Item(id: id, name: "Drive", dir: true, size: 0, mtime: Date()) }
+        if id == .rootContainer { return Item(id: id, parent: .rootContainer, name: "Drive", dir: true, size: 0, mtime: Date()) }
+        if id == .trashContainer { return Item(id: id, parent: .trashContainer, name: ".Trash", dir: true, size: 0, mtime: Date()) }
         let path = id.rawValue
         if let ses = DiskSession.load(), let (_, e) = Self.find(ses, path: path) {
-            return Item(id: id, name: (path as NSString).lastPathComponent, dir: false, size: e["size"] as? Int64 ?? 0, mtime: Date(timeIntervalSince1970: (e["mtime"] as? Double ?? 0) / 1000))
+            let size = (e["size"] as? NSNumber)?.int64Value ?? 0
+            let ms = (e["mtime"] as? NSNumber)?.doubleValue ?? 0
+            return Item(id: id, parent: Self.parentId(path), name: (path as NSString).lastPathComponent, dir: false, size: size, mtime: Date(timeIntervalSince1970: ms / 1000))
         }
-        return Item(id: id, name: (path as NSString).lastPathComponent, dir: true, size: 0, mtime: Date())
+        return Item(id: id, parent: Self.parentId(path), name: (path as NSString).lastPathComponent, dir: true, size: 0, mtime: Date())
+    }
+
+    static func parentId(_ path: String) -> NSFileProviderItemIdentifier {
+        let parent = (path as NSString).deletingLastPathComponent
+        return parent == "/" || parent.isEmpty ? .rootContainer : NSFileProviderItemIdentifier(parent)
     }
 
     final class Enumerator: NSObject, NSFileProviderEnumerator {
@@ -96,6 +104,11 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         init(parent: NSFileProviderItemIdentifier) { self.parent = parent }
         func invalidate() {}
         func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
+            if parent == .workingSet {
+                observer.didEnumerate([])
+                observer.finishEnumerating(upTo: nil)
+                return
+            }
             let parentPath = parent == .rootContainer ? "/" : parent.rawValue
             let prefix = parentPath == "/" ? "/" : parentPath.hasSuffix("/") ? parentPath : parentPath + "/"
             var dirs = Set<String>()
@@ -117,10 +130,12 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
             }
             var items: [NSFileProviderItem] = dirs.sorted().map { name in
                 let p = parentPath == "/" ? "/\(name)" : "\(parentPath)/\(name)"
-                return Item(id: NSFileProviderItemIdentifier(p), name: name, dir: true, size: 0, mtime: Date())
+                return Item(id: NSFileProviderItemIdentifier(p), parent: parent, name: name, dir: true, size: 0, mtime: Date())
             }
             items += files.sorted { $0.0 < $1.0 }.map { path, e in
-                Item(id: NSFileProviderItemIdentifier(path), name: (path as NSString).lastPathComponent, dir: false, size: e["size"] as? Int64 ?? 0, mtime: Date(timeIntervalSince1970: (e["mtime"] as? Double ?? 0) / 1000))
+                let size = (e["size"] as? NSNumber)?.int64Value ?? 0
+                let ms = (e["mtime"] as? NSNumber)?.doubleValue ?? 0
+                return Item(id: NSFileProviderItemIdentifier(path), parent: parent, name: (path as NSString).lastPathComponent, dir: false, size: size, mtime: Date(timeIntervalSince1970: ms / 1000))
             }
             observer.didEnumerate(items)
             observer.finishEnumerating(upTo: nil)
@@ -134,24 +149,25 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
     }
 
     final class Item: NSObject, NSFileProviderItem {
-        var itemIdentifier: NSFileProviderItemIdentifier
-        var parentItemIdentifier: NSFileProviderItemIdentifier
-        var filename: String
-        var contentType: UTType
-        var documentSize: NSNumber?
-        var contentModificationDate: Date?
-        init(id: NSFileProviderItemIdentifier, name: String, dir: Bool, size: Int64, mtime: Date) {
+        let itemIdentifier: NSFileProviderItemIdentifier
+        let parentItemIdentifier: NSFileProviderItemIdentifier
+        let filename: String
+        let contentType: UTType
+        let documentSize: NSNumber?
+        let contentModificationDate: Date?
+        let itemVersion: NSFileProviderItemVersion
+        let capabilities: NSFileProviderItemCapabilities
+        init(id: NSFileProviderItemIdentifier, parent: NSFileProviderItemIdentifier, name: String, dir: Bool, size: Int64, mtime: Date) {
             itemIdentifier = id
-            filename = name
+            parentItemIdentifier = parent
+            filename = name.isEmpty ? "item" : name
             contentType = dir ? .folder : .data
             documentSize = dir ? nil : NSNumber(value: size)
             contentModificationDate = mtime
-            if id == .rootContainer { parentItemIdentifier = .rootContainer }
-            else {
-                let path = id.rawValue
-                let parent = (path as NSString).deletingLastPathComponent
-                parentItemIdentifier = parent == "/" || parent.isEmpty ? .rootContainer : NSFileProviderItemIdentifier(parent)
-            }
+            itemVersion = NSFileProviderItemVersion(contentVersion: Data([1]), metadataVersion: Data([1]))
+            capabilities = dir
+                ? [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems]
+                : [.allowsReading, .allowsDeleting]
             super.init()
         }
     }
