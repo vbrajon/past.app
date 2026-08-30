@@ -174,7 +174,7 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
   }
 
   function newSession(cred: string): string {
-    const payload = `${cred}\n${Date.now() + 3600_000}`
+    const payload = `${cred}\n${Date.now() + 30 * 86400_000}`
     const mac = createHmac("sha256", capSecret).update(payload).digest("base64url")
     return `${b64u.enc(te.encode(payload))}.${mac}`
   }
@@ -253,7 +253,10 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
         if (url.pathname.startsWith("/o/")) return await objectFetch(req, url)
         switch (`${req.method} ${url.pathname}`) {
           case "GET /.well-known/apple-app-site-association":
-            return Response.json({ webcredentials: { apps: ["WM79663592.com.vbrajon.drive"] } })
+          case "HEAD /.well-known/apple-app-site-association":
+          case "GET /apple-app-site-association":
+          case "HEAD /apple-app-site-association":
+            return Response.json({ webcredentials: { apps: ["WM79663592.com.vbrajon.drive"] } }, { headers: { "cache-control": "max-age=300" } })
           case "GET /.well-known/assetlinks.json":
             return Response.json([{
               relation: ["delegate_permission/common.handle_all_urls", "delegate_permission/common.get_login_creds"],

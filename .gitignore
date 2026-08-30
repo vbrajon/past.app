@@ -9,6 +9,8 @@ ios/Drive/Info.plist
 node_modules/
 .wrangler/
 dev.vars
+.env
+.env.local
 
 # tmp
 flow
