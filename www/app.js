@@ -23,8 +23,11 @@ const state = {
 }
 
 let pending = null
+let unlocking = false
+let nativeMiss = false
 const $app = document.getElementById("app")
 const painted = { shell: "", app: "", path: "", pal: null, query: "", entries: null }
+window.addEventListener("drive-lock", () => dispatch({ type: "session", session: "locked" }))
 
 function fromPath() {
   const p = location.pathname.replace(/\/$/, "") || "/"
@@ -220,7 +223,11 @@ function paletteHits(query, entries) {
     files.push({ id, path, name, size: e.size })
     if (files.length >= 8) break
   }
-  const cmds = [{ name: "Upload" }].filter((x) => !q || x.name.toLowerCase().includes(q))
+  const cmds = [
+    { name: "Upload", act: "upload" },
+    { name: "Add passkey", act: "enroll" },
+    { name: "Recovery code", act: "recovery" },
+  ].filter((x) => !q || x.name.toLowerCase().includes(q))
   return { go, files, cmds }
 }
 
@@ -295,7 +302,8 @@ function paintLock() {
     ${code ? `<input class="field" type="password" autocomplete="off" placeholder="xxxx-xxxx-…" value="${esc(state.code)}" />
       <button class="go" data-act="recover">Unlock</button>
       <button class="alt" data-act="back-lock">Back</button>`
-    : `<button class="go" data-act="unlock">Unlock</button>`}
+    : `<button class="go" data-act="unlock">Unlock</button>
+      <button class="alt" data-act="code">Recovery code</button>`}
   </div>`
   const field = $app.querySelector("input.field")
   if (field) {
@@ -488,7 +496,7 @@ function paintPalette(overlay) {
     ${h.files.length ? `<div class="grp">Files</div>` : ""}
     ${h.files.map((f) => `<button class="hit" data-act="open-file" data-id="${esc(f.id)}" data-name="${esc(f.name)}"><span>${esc(f.path)}</span><span class="k">${pretty(f.size)}</span></button>`).join("")}
     ${h.cmds.length ? `<div class="grp">Commands</div>` : ""}
-    ${h.cmds.map((c) => `<button class="hit" data-act="upload"><span>${esc(c.name)}</span></button>`).join("")}`
+    ${h.cmds.map((c) => `<button class="hit" data-act="${esc(c.act)}"><span>${esc(c.name)}</span></button>`).join("")}`
   if (painted.pal && overlay.querySelector(".palette")) {
     const box = overlay.querySelector(".palette")
     const q = box.querySelector(".q")
@@ -726,6 +734,19 @@ $app.addEventListener("click", (e) => {
   const act = t.dataset.act
   if (act === "unlock") { doUnlock(); return }
   if (act === "recover") { doRecover(); return }
+  if (act === "recovery") {
+    dispatch({ type: "palette", open: false })
+    drive.revoke("recovery").catch(() => {}).then(() => drive.makeRecovery()).then((code) => alert(code)).catch((e) => alert(e.message))
+    return
+  }
+  if (act === "enroll") {
+    dispatch({ type: "palette", open: false })
+    drive.enroll(navigator.platform || "device")
+      .then(() => { state.creds++; render() })
+      .catch((e) => { if (!cancelled(e)) alert(e.message) })
+    return
+  }
+  if (act === "code") { dispatch({ type: "session", session: "code", err: "" }); return }
   if (act === "back-lock") { pending = null; state.code = ""; dispatch({ type: "session", session: "locked", err: "" }); return }
   if (act === "up") { dispatch({ type: "up" }); return }
   if (act === "search") { dispatch({ type: "palette", open: true }); return }
@@ -767,56 +788,78 @@ setInterval(() => (pendingThumbs.size) && sweep(), 500)
 
 // --- session ---
 
-async function doUnlock() {
+async function doUnlock(auto = false) {
+  if (unlocking) return
+  unlocking = true
   dispatch({ type: "err", err: "" })
   pending = null
-  if (!state.canPasskey) {
-    dispatch({ type: "session", session: "code" })
-    return
-  }
-  if (state.creds) {
-    try {
-      await drive.unlock()
-      await finishUnlock()
-      return
-    } catch (e) {
-      if (cancelled(e)) return
-      if (e?.needRecovery && e.cred) {
-        pending = { cred: e.cred, prf: drive.wrapSecret(e.cred, e.prf), existing: true }
-        dispatch({ type: "session", session: "code" })
-        return
-      }
-    }
-  }
   try {
-    const first = !state.creds && !HEALTH.recovery
-    const { cred, prf } = await drive.createCredential(first ? "create" : "enroll")
-    const secret = drive.wrapSecret(cred, prf)
-    if (first) {
-      await drive.registerWith(cred, secret, navigator.platform || "device")
-      state.creds++
-      await finishUnlock()
+    if (drive.hasFiles() && !nativeMiss) {
+      try {
+        if (await drive.nativeUnlock()) {
+          await finishUnlock()
+          return
+        }
+        nativeMiss = true
+      } catch (e) {
+        if (cancelled(e)) return
+        nativeMiss = true
+      }
+      if (auto) return
+    }
+    if (!state.canPasskey) {
+      if (!auto) dispatch({ type: "session", session: "code" })
       return
     }
-    pending = { cred, prf: secret, existing: false }
-    dispatch({ type: "session", session: "code" })
-  } catch (e) {
-    if (cancelled(e)) return
-    if (e?.name === "InvalidStateError") {
+    if (state.creds) {
       try {
         await drive.unlock()
         await finishUnlock()
         return
-      } catch (e2) {
-        if (cancelled(e2)) return
-        if (e2?.needRecovery && e2.cred) {
-          pending = { cred: e2.cred, prf: drive.wrapSecret(e2.cred, e2.prf), existing: true }
+      } catch (e) {
+        if (cancelled(e) || auto) return
+        if (e?.needRecovery && e.cred) {
+          pending = { cred: e.cred, prf: drive.wrapSecret(e.cred, e.prf), existing: true }
           dispatch({ type: "session", session: "code" })
           return
         }
+        dispatch({ type: "session", session: "code", err: e.message || "" })
+        return
       }
     }
-    dispatch({ type: "session", session: "code", err: /already set up/i.test(String(e?.message)) ? "" : (e.message || "") })
+    if (auto) return
+    try {
+      const first = !state.creds && !HEALTH.recovery
+      const { cred, prf } = await drive.createCredential(first ? "create" : "enroll")
+      const secret = drive.wrapSecret(cred, prf)
+      if (first) {
+        await drive.registerWith(cred, secret, navigator.platform || "device")
+        state.creds++
+        await finishUnlock()
+        return
+      }
+      pending = { cred, prf: secret, existing: false }
+      dispatch({ type: "session", session: "code" })
+    } catch (e) {
+      if (cancelled(e)) return
+      if (e?.name === "InvalidStateError") {
+        try {
+          await drive.unlock()
+          await finishUnlock()
+          return
+        } catch (e2) {
+          if (cancelled(e2)) return
+          if (e2?.needRecovery && e2.cred) {
+            pending = { cred: e2.cred, prf: drive.wrapSecret(e2.cred, e2.prf), existing: true }
+            dispatch({ type: "session", session: "code" })
+            return
+          }
+        }
+      }
+      dispatch({ type: "session", session: "code", err: /already set up/i.test(String(e?.message)) ? "" : (e.message || "") })
+    }
+  } finally {
+    unlocking = false
   }
 }
 
@@ -843,8 +886,10 @@ async function finishUnlock() {
   state.code = ""
   state.lockErr = ""
   state.session = "unlocked"
-  await boot()
+  state.busy = "Loading…"
   render()
+  try { await boot() }
+  finally { state.busy = ""; render() }
 }
 
 async function boot() {
@@ -917,4 +962,5 @@ if (bootCode) {
   render()
 } else {
   render()
+  if (drive.hasFiles()) queueMicrotask(() => { void doUnlock(true) })
 }

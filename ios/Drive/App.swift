@@ -25,9 +25,8 @@ let driveBg = UIColor { t in
 struct DriveApp: App {
     init() {
         let keep = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("drive"), displayName: "Drive")
-        NSFileProviderManager.remove(NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("disk"), displayName: "Drive")) { _ in
-            NSFileProviderManager.add(keep) { _ in }
-        }
+        NSFileProviderManager.remove(NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("disk"), displayName: "Drive")) { _ in }
+        NSFileProviderManager.add(keep) { _ in }
     }
     var body: some Scene {
         WindowGroup {
@@ -68,6 +67,10 @@ struct WebShell: UIViewRepresentable {
         view.backgroundColor = driveBg
         view.scrollView.backgroundColor = driveBg
         view.scrollView.contentInsetAdjustmentBehavior = .never
+        view.scrollView.minimumZoomScale = 1
+        view.scrollView.maximumZoomScale = 1
+        view.scrollView.bouncesZoom = false
+        view.scrollView.pinchGestureRecognizer?.isEnabled = false
         context.coordinator.webView = view
         view.load(URLRequest(url: url))
         return view
@@ -78,6 +81,7 @@ struct WebShell: UIViewRepresentable {
     final class Coordinator: NSObject, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
         weak var webView: WKWebView?
         private var cbId: String?
+        private var authController: ASAuthorizationController?
         let files = FilesHost()
 
         override init() {
@@ -87,6 +91,20 @@ struct WebShell: UIViewRepresentable {
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             webView.reload()
+        }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            showLoadError(webView, error)
+        }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            showLoadError(webView, error)
+        }
+        private func showLoadError(_ webView: WKWebView, _ error: Error) {
+            let ns = error as NSError
+            if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
+            if ns.code == 102 { return }
+            let msg = error.localizedDescription.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+            let html = "<meta name=viewport content='width=device-width,initial-scale=1'><body style='font:16px/1.4 -apple-system;padding:48px 24px;color:#1a1916;background:#efece6'><p>\(msg)</p><p><a href='\(DRIVE_URL.absoluteString)'>Retry</a></p>"
+            webView.loadHTMLString(html, baseURL: nil)
         }
 
         // webauthn bridge: {kind: "create"|"get", json: <WebAuthn options JSON>, id: <callback>}.
@@ -112,6 +130,10 @@ struct WebShell: UIViewRepresentable {
                   let body = message.body as? [String: String],
                   let kind = body["kind"], let json = body["json"], let id = body["id"],
                   let opts = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else { return }
+            let previous = authController
+            authController = nil
+            if cbId != nil { fail("canceled") }
+            previous?.cancel()
             cbId = id
             let rpId = (opts["rpId"] as? String) ?? ((opts["rp"] as? [String: Any])?["id"] as? String) ?? "localhost"
             let provider = ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: rpId)
@@ -143,6 +165,9 @@ struct WebShell: UIViewRepresentable {
             let controller = ASAuthorizationController(authorizationRequests: [request])
             controller.delegate = self
             controller.presentationContextProvider = self
+            authController = controller
+            // get: full sheet so an iCloud Passwords key (other device) is selectable.
+            // preferImmediatelyAvailableCredentials skips that and JS then hits create.
             controller.performRequests()
         }
 
@@ -267,6 +292,7 @@ struct WebShell: UIViewRepresentable {
         }
 
         func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
+            guard controller === authController else { return }
             var out: [String: Any] = ["type": "public-key"]
             if let reg = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialRegistration {
                 out["id"] = b64uEnc(reg.credentialID)
@@ -288,6 +314,7 @@ struct WebShell: UIViewRepresentable {
         }
 
         func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
+            guard controller === authController else { return }
             fail(error.localizedDescription)
         }
 

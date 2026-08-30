@@ -60,13 +60,20 @@ export const drive = {
     const headers = { ...(this.token ? { authorization: `Bearer ${this.token}` } : {}), ...(typeof opts.body === "string" ? { "content-type": "application/json" } : {}) }
     const r = await fetch(path, { ...opts, headers })
     const j = await r.json().catch(() => null)
-    if (!r.ok) throw Object.assign(new Error(`${path}: ${j?.error ?? r.status}`), { status: r.status })
+    if (!r.ok) {
+      if (r.status === 401 && this.token) {
+        this.lock()
+        try { window.dispatchEvent(new Event("drive-lock")) } catch {}
+      }
+      throw Object.assign(new Error(`${path}: ${j?.error ?? r.status}`), { status: r.status })
+    }
     return j
   },
   adoptStore(info) { if (info) this.storeInfo = info },
   save() {
     try { sessionStorage.driveSession = JSON.stringify({ token: this.token, mk: this.mk ? b64u.enc(this.mk) : null }) } catch {}
     this.cacheMk().catch(() => {})
+    this.nativeSessionSave()
   },
   lock() { this.token = this.mk = this.storeInfo = null; try { sessionStorage.removeItem("driveSession") } catch {} },
   // Resume this tab's session (reload without touching the passkey); validate the token with the authorizer.
@@ -333,9 +340,9 @@ export const drive = {
   // ---- store: S3 presign, /o/ (fs/webdav via bun), or shell WebDAV bridge ----
   async sign(method, path) { return (await this.api(`/sign?method=${method}&path=${encodeURIComponent(path)}`)).url },
   nativeStore() {
-    return this.storeInfo?.kind === "webdav" && !!(window.DriveShell?.store || window.webkit?.messageHandlers?.store)
+    return this.storeInfo?.kind === "webdav" && typeof window !== "undefined" && !!(window.DriveShell?.store || window.webkit?.messageHandlers?.store)
   },
-  hasFiles() { return !!(window.DriveShell?.filesOp || window.webkit?.messageHandlers?.files) },
+  hasFiles() { return typeof window !== "undefined" && !!(window.DriveShell?.filesOp || window.webkit?.messageHandlers?.files) },
   b64enc(body) {
     let s = ""
     for (let i = 0; i < body.length; i += 32768) s += String.fromCharCode(...body.subarray(i, i + 32768))
@@ -357,6 +364,29 @@ export const drive = {
       else if (window.webkit?.messageHandlers?.files) window.webkit.messageHandlers.files.postMessage({ op, json, id })
       else rej(new Error("no native files bridge"))
     })
+  },
+  nativeSessionSave() {
+    if (!this.hasFiles() || !this.mk) return
+    this.nativeCall("sessionSave", { mk: b64u.enc(this.mk), token: this.token, store: this.storeInfo }).catch(() => {})
+  },
+  async nativeUnlock() {
+    if (!this.hasFiles()) return false
+    let s
+    try { s = await this.nativeCall("sessionUnlock") }
+    catch (e) {
+      if (/no session|no biometrics|unknown op/i.test(String(e?.message || ""))) return false
+      throw e
+    }
+    if (!s?.mk) return false
+    this.token = s.token
+    this.mk = b64u.dec(s.mk)
+    this.adoptStore(s.store)
+    try {
+      await this.api("/creds")
+      if (!this.storeInfo) this.adoptStore(await this.api("/store"))
+      this.save()
+      return true
+    } catch { if (this.token === s.token) this.lock(); return false }
   },
   deviceId() {
     let id = localStorage.driveDeviceId
