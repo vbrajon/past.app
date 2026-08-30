@@ -256,6 +256,22 @@ test("web flow screenshots + layout contracts", async () => {
   ab("phone", ["screenshot", join(OUT, "phone-04-photos-seek.png")])
   shots.push({ name: "phone-04-photos-seek", file: "phone-04-photos-seek.png", note: "Phone rail seek" })
 
+  // cross-device: a second writer journals into /Notes; the open session converges without reload
+  ab("desk", ["open", `${base}/drive?code=${encodeURIComponent(code)}`])
+  ab("desk", ["wait", "--fn", "document.querySelector('.q-row')"])
+  evalJs("desk", `[...document.querySelectorAll(".q-row")].find(b => b.querySelector(".name")?.textContent==="Notes")?.click()`)
+  ab("desk", ["wait", "--fn", `[...document.querySelectorAll(".q-row .name")].some(el => el.textContent?.startsWith("item-"))`])
+  const xbytes = new TextEncoder().encode("hello from device B")
+  const xid = drive.randId()
+  await drive.put(`/o/${xid}`, xbytes)
+  await drive.journal({ op: "put", id: xid, path: "/Notes/from-other-device.txt", size: xbytes.length, mtime: Date.now() })
+  evalJs("desk", `document.dispatchEvent(new Event("visibilitychange"))`)
+  ab("desk", ["wait", "--fn", `[...document.querySelectorAll(".q-row .name")].some(el => el.textContent==="from-other-device.txt")`])
+  m = metrics("desk")
+  check("cross-device journal sync", !!m.rows?.includes("from-other-device.txt"), (m.rows ?? []).join(","))
+  ab("desk", ["screenshot", join(OUT, "desktop-09-sync.png")])
+  shots.push({ name: "desktop-09-sync", file: "desktop-09-sync.png", note: "Cross-device: another device's journal record appears live" })
+
 
   const passed = checks.filter((c) => c.ok).length
   const failed = checks.filter((c) => !c.ok).length
