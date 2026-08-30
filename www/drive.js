@@ -73,9 +73,8 @@ export const drive = {
   save() {
     try { sessionStorage.driveSession = JSON.stringify({ token: this.token, mk: this.mk ? b64u.enc(this.mk) : null }) } catch {}
     this.cacheMk().catch(() => {})
-    this.nativeSessionSave()
   },
-  lock() { this.token = this.mk = this.storeInfo = null; try { sessionStorage.removeItem("driveSession") } catch {} },
+  lock() { this.token = this.mk = this.storeInfo = null; this._viaNative = false; try { sessionStorage.removeItem("driveSession") } catch {} },
   // Resume this tab's session (reload without touching the passkey); validate the token with the authorizer.
   async restore() {
     let s = null
@@ -343,6 +342,23 @@ export const drive = {
     return this.storeInfo?.kind === "webdav" && typeof window !== "undefined" && !!(window.DriveShell?.store || window.webkit?.messageHandlers?.store)
   },
   hasFiles() { return typeof window !== "undefined" && !!(window.DriveShell?.filesOp || window.webkit?.messageHandlers?.files) },
+  hasPhotos() { return typeof window !== "undefined" && !!(window.DriveShell?.photosList || window.webkit?.messageHandlers?.photos) },
+  photosCall(op, payload) {
+    return new Promise((res, rej) => {
+      const id = String(++this._cbSeq)
+      this._cbs[id] = { res, rej }
+      window.__driveNativeDone = (cbId, okJson, err) => {
+        const c = this._cbs[cbId]
+        if (!c) return
+        delete this._cbs[cbId]
+        err ? c.rej(new Error(err)) : c.res(okJson == null || okJson === "" ? null : JSON.parse(okJson))
+      }
+      const json = JSON.stringify(payload ?? null)
+      if (window.DriveShell?.photosList) window.DriveShell[op](json, id)
+      else if (window.webkit?.messageHandlers?.photos) window.webkit.messageHandlers.photos.postMessage({ op, payload: json, id })
+      else rej(new Error("no native photos bridge"))
+    })
+  },
   b64enc(body) {
     let s = ""
     for (let i = 0; i < body.length; i += 32768) s += String.fromCharCode(...body.subarray(i, i + 32768))
@@ -365,9 +381,18 @@ export const drive = {
       else rej(new Error("no native files bridge"))
     })
   },
-  nativeSessionSave() {
-    if (!this.hasFiles() || !this.mk) return
-    this.nativeCall("sessionSave", { mk: b64u.enc(this.mk), token: this.token, store: this.storeInfo }).catch(() => {})
+  // Quick unlock: a machine recovery code per device ("device code"), never shown,
+  // kept biometry-bound in the shell keychain. Face ID trades it for a fresh 1h
+  // token via POST /recover. Revocable per device: DELETE /cred?id=code:device-<id>.
+  deviceCodeId() { return `code:device-${this.deviceId()}` },
+  async nativeProvision() {
+    if (!this.hasFiles() || !this.mk || this._viaNative) return
+    const label = `device-${this.deviceId()}`
+    await this.revoke(this.deviceCodeId()).catch((e) => { if (e?.status !== 404) throw e })
+    const code = await this.makeRecovery(label)
+    try { await this.nativeCall("sessionSave", { code }) }
+    catch (e) { await this.revoke(this.deviceCodeId()).catch(() => {}); throw e }
+    this._deviceCode = code
   },
   async nativeUnlock() {
     if (!this.hasFiles()) return false
@@ -377,16 +402,16 @@ export const drive = {
       if (/no session|no biometrics|unknown op/i.test(String(e?.message || ""))) return false
       throw e
     }
-    if (!s?.mk) return false
-    this.token = s.token
-    this.mk = b64u.dec(s.mk)
-    this.adoptStore(s.store)
+    if (!s?.code) return false
     try {
-      await this.api("/creds")
-      if (!this.storeInfo) this.adoptStore(await this.api("/store"))
-      this.save()
+      await this.recover(s.code)
+      this._viaNative = true
+      this._deviceCode = s.code
       return true
-    } catch { if (this.token === s.token) this.lock(); return false }
+    } catch (e) {
+      if (e?.status === 401) return false // device code revoked: fall back to passkey, then re-provision
+      throw e
+    }
   },
   deviceId() {
     let id = localStorage.driveDeviceId
@@ -503,6 +528,7 @@ export const drive = {
     await this.nativeCall("publishDisk", {
       mk: b64u.enc(this.mk), token: this.token, store: this.storeInfo,
       origin: location.origin, entries,
+      ...(this._deviceCode ? { code: this._deviceCode } : {}), // File Provider re-mints 1h tokens on 401
     })
   },
 

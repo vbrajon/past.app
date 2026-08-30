@@ -1,3 +1,4 @@
+import CryptoKit
 import FileProvider
 import UniformTypeIdentifiers
 import Foundation
@@ -185,17 +186,54 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
             return URL(string: base.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + path)!
         }
         let origin = ses["origin"] as? String ?? ""
-        let token = ses["token"] as? String ?? ""
-        var req = URLRequest(url: URL(string: "\(origin)/sign?method=\(method)&path=\(path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? path)")!)
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        var token = ses["token"] as? String ?? ""
+        for attempt in 0..<2 {
+            var req = URLRequest(url: URL(string: "\(origin)/sign?method=\(method)&path=\(path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? path)")!)
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            let (data, status) = request(req)
+            if status == 401, attempt == 0, let fresh = refreshToken(ses) { token = fresh; continue }
+            guard (200...299).contains(status),
+                  let url = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["url"] as? String
+            else { break }
+            return URL(string: url.hasPrefix("http") ? url : origin + url)!
+        }
+        throw NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.notAuthenticated.rawValue)
+    }
+
+    // Tokens live 1h: trade the published device code for a fresh one (POST /recover), persist it.
+    static func refreshToken(_ ses: [String: Any]) -> String? {
+        guard let origin = ses["origin"] as? String, let code = ses["code"] as? String, !origin.isEmpty else { return nil }
+        let material = Data(code.lowercased().filter(\.isHexDigit).utf8)
+        let proof = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: material), salt: Data(count: 32), info: Data("drive-recovery-proof".utf8), outputByteCount: 32)
+        var req = URLRequest(url: URL(string: "\(origin)/recover")!)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let proofB64 = proof.withUnsafeBytes { b64uEnc(Data($0)) }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["proof": proofB64])
+        let (data, status) = request(req)
+        guard (200...299).contains(status),
+              let token = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["token"] as? String else { return nil }
+        var s = DiskSession.load() ?? ses
+        s["token"] = token
+        DiskSession.save(s)
+        return token
+    }
+
+    static func request(_ req: URLRequest) -> (Data, Int) {
         let sem = DispatchSemaphore(value: 0)
-        var data: Data?
-        var err: Error?
-        URLSession.shared.dataTask(with: req) { d, _, e in data = d; err = e; sem.signal() }.resume()
+        var data = Data()
+        var status = 0
+        URLSession.shared.dataTask(with: req) { d, r, _ in
+            data = d ?? Data()
+            status = (r as? HTTPURLResponse)?.statusCode ?? 0
+            sem.signal()
+        }.resume()
         sem.wait()
-        if let err { throw err }
-        let url = (try JSONSerialization.jsonObject(with: data ?? Data()) as? [String: Any])?["url"] as? String ?? ""
-        return URL(string: url.hasPrefix("http") ? url : origin + url)!
+        return (data, status)
+    }
+
+    static func b64uEnc(_ d: Data) -> String {
+        d.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
 
     static func get(_ ses: [String: Any], path: String) throws -> Data {

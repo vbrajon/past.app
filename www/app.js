@@ -225,6 +225,8 @@ function paletteHits(query, entries) {
   }
   const cmds = [
     { name: "Upload", act: "upload" },
+    ...(drive.hasPhotos() ? [{ name: "Backup photos", act: "backup" }, { name: "Free up space", act: "freeup" }] : []),
+    ...(drive.hasFiles() ? [{ name: "Add sync folder", act: "sync-folder" }] : []),
     { name: "Add passkey", act: "enroll" },
     { name: "Recovery code", act: "recovery" },
   ].filter((x) => !q || x.name.toLowerCase().includes(q))
@@ -373,7 +375,7 @@ function paintChrome(hdr, home) {
       <span class="app">${title(state.app)}</span>
       <span class="place">${place}</span>
     </div>
-    <button class="ghost" data-act="search">${icon("search")}</button>`
+    <button class="ghost" data-act="search" aria-label="Search">${icon("search")}</button>`
 }
 
 function paintSwitcher(main) {
@@ -381,6 +383,9 @@ function paintSwitcher(main) {
     <div class="sw-mark">${slot(28)}</div>
     <button class="sw-row" data-act="go" data-app="files">Files</button>
     <button class="sw-row" data-act="go" data-app="photos">Photos</button>
+    ${drive.hasPhotos() ? `<button class="sw-row sw-sub" data-act="backup">Backup</button>
+    <button class="sw-row sw-sub" data-act="freeup">Free up</button>` : ""}
+    ${drive.hasFiles() ? `<button class="sw-row sw-sub" data-act="sync-folder">Sync folder</button>` : ""}
   </div>`
 }
 
@@ -753,6 +758,9 @@ $app.addEventListener("click", (e) => {
   if (act === "palette-off") { dispatch({ type: "palette", open: false }); return }
   if (act === "go") { dispatch({ type: "go", app: t.dataset.app, path: t.dataset.app === "files" ? "/" : undefined }); return }
   if (act === "upload") { dispatch({ type: "palette", open: false }); document.getElementById("pick").click(); return }
+  if (act === "backup") { doBackup(); return }
+  if (act === "freeup") { doFreeup(); return }
+  if (act === "sync-folder") { doAddFolder(); return }
   if (act === "open-file") { dispatch({ type: "palette", open: false }); openBlob(t.dataset.id, t.dataset.name); return }
   if (act === "photo") { openPhoto(t.dataset.id); return }
   if (t.classList.contains("crumb") && t.dataset.path) { dispatch({ type: "go", app: "files", path: t.dataset.path }); return }
@@ -890,6 +898,8 @@ async function finishUnlock() {
   render()
   try { await boot() }
   finally { state.busy = ""; render() }
+  // Not unlocked via Face ID: rotate this device's quick-unlock code (keychain), then republish with it.
+  drive.nativeProvision().then(() => drive.publishDisk?.(state.entries)).catch(() => {})
 }
 
 async function boot() {
@@ -902,6 +912,7 @@ async function boot() {
   } catch {}
   const res = await drive.loadDrive()
   state.entries = res.entries
+  driveVersion = res.version
   try { localStorage[cacheKey] = JSON.stringify({ entries: res.entries }) } catch {}
   drive.publishDisk?.(res.entries)?.catch(() => {})
   if (!res.hadIndex || res.delta >= 50) drive.compact(res.entries, res.version).catch(() => {})
@@ -915,20 +926,157 @@ async function upload(event) {
   for (const f of files) {
     dispatch({ type: "busy", text: `Encrypting ${++n}/${files.length}…` })
     try {
-      const id = drive.randId()
       const bytes = new Uint8Array(await f.arrayBuffer())
       const when = f.lastModified || Date.now()
       const path = IMAGE.test(f.name)
         ? `/photos/${new Date(when).getFullYear()}/${f.name}`
         : `${state.path === "/" ? "" : state.path.replace(/\/$/, "")}/${f.name}`
-      await drive.put(`/o/${id}`, bytes)
-      await drive.journal({ op: "put", id, path, size: bytes.length, mtime: when })
-      state.entries = { ...state.entries, [id]: { path, size: bytes.length, mtime: when } }
-      painted.entries = null
-      render()
+      const id = await saveObject(bytes, path, when)
+      adopt({ ...state.entries, [id]: { path, size: bytes.length, mtime: when } })
     } catch (e) { alert(`${f.name}: ${e.message}`); break }
   }
   dispatch({ type: "busy", text: "" })
+}
+
+// --- sync: poll the journal so every device converges; the app backs up photos and synced folders ---
+
+const SYNC_MS = 15000
+let driveVersion = null // journal keys sort by time; set by boot()
+let syncBusy = false
+let folderSyncAt = 0
+
+function photoPath(a) {
+  return `/photos/${new Date(a.mtime || Date.now()).getFullYear()}/${a.name}`
+}
+
+function byPath(entries) {
+  const m = new Map()
+  for (const [id, e] of Object.entries(entries)) m.set(e.path, { id, ...e })
+  return m
+}
+
+function adopt(entries) {
+  state.entries = entries
+  painted.entries = null
+  render()
+}
+
+async function saveObject(bytes, path, mtime) {
+  const id = drive.randId()
+  await drive.put(`/o/${id}`, bytes)
+  await drive.journal({ op: "put", id, path, size: bytes.length, mtime })
+  return id
+}
+
+// Other devices write the same journal; replaying the delta IS cross-device sync.
+async function refreshDrive() {
+  const delta = await drive.journalSince(driveVersion)
+  if (!delta.length) return
+  const entries = { ...state.entries }
+  for (const [k, rec] of delta) { drive.apply(entries, rec); driveVersion = k }
+  adopt(entries)
+  drive.publishDisk?.(entries)?.catch(() => {})
+}
+
+// Up-sync every picked folder: new or newer local files become drive objects at /<folder>/<relpath>.
+async function syncFolders() {
+  if (!drive.hasFiles()) return
+  const trees = (await drive.nativeCall("filesTrees").catch(() => null)) || []
+  for (const t of trees) {
+    const files = (await drive.nativeCall("filesList", { treeId: t.treeId }).catch(() => null)) || []
+    const have = byPath(state.entries)
+    for (const f of files) {
+      if (f.dir) continue
+      const path = `/${t.name}/${f.relpath}`
+      const cur = have.get(path)
+      if (cur && (cur.size === f.size || cur.mtime >= f.mtime)) continue
+      const r = await drive.nativeCall("filesRead", { id: f.id })
+      const bytes = drive.b64dec(typeof r === "string" ? r : r.body)
+      const mtime = f.mtime || Date.now()
+      const id = await saveObject(bytes, path, mtime)
+      if (cur) await drive.journal({ op: "rm", id: cur.id })
+      const entries = { ...state.entries, [id]: { path, size: bytes.length, mtime } }
+      if (cur) delete entries[cur.id]
+      adopt(entries)
+    }
+  }
+}
+
+async function syncTick(force = false) {
+  if (driveVersion == null || state.session !== "unlocked" || document.hidden || syncBusy || !drive.mk) return
+  syncBusy = true
+  try {
+    await refreshDrive()
+    if (force || Date.now() - folderSyncAt > 60_000) {
+      folderSyncAt = Date.now()
+      await syncFolders()
+    }
+  } catch {} finally { syncBusy = false }
+}
+setInterval(() => syncTick(), SYNC_MS)
+document.addEventListener("visibilitychange", () => { if (!document.hidden) syncTick() })
+
+async function doBackup() {
+  dispatch({ type: "palette", open: false })
+  await drive.nativeCall("bgStart", { title: "Backup in progress" }).catch(() => {})
+  try {
+    const list = (await drive.photosCall("photosList")) || []
+    const have = new Set(Object.values(state.entries).map((e) => e.path))
+    const todo = list.filter((a) => !have.has(photoPath(a)))
+    let n = 0
+    for (const a of todo) {
+      dispatch({ type: "busy", text: `Backing up ${++n}/${todo.length}…` })
+      const r = await drive.photosCall("photosRead", { id: a.id })
+      const bytes = drive.b64dec(typeof r === "string" ? r : r.body)
+      const mtime = a.mtime || Date.now()
+      const id = await saveObject(bytes, photoPath(a), mtime)
+      adopt({ ...state.entries, [id]: { path: photoPath(a), size: bytes.length, mtime } })
+    }
+    dispatch({ type: "busy", text: "" })
+    alert(todo.length ? `Backed up ${todo.length} items.` : "Everything is backed up.")
+  } catch (e) {
+    dispatch({ type: "busy", text: "" })
+    if (!cancelled(e)) alert(e.message)
+  } finally {
+    await drive.nativeCall("bgEnd").catch(() => {})
+  }
+}
+
+// Delete local media ONLY after the drive object is re-checked present (GET).
+async function doFreeup() {
+  dispatch({ type: "palette", open: false })
+  try {
+    const list = (await drive.photosCall("photosList")) || []
+    const have = byPath(state.entries)
+    const safe = []
+    let n = 0
+    for (const a of list) {
+      const cur = have.get(photoPath(a))
+      if (!cur) continue
+      dispatch({ type: "busy", text: `Verifying ${++n}…` })
+      if (await drive.exists(`/o/${cur.id}`).catch(() => false)) safe.push(a.id)
+    }
+    dispatch({ type: "busy", text: "" })
+    if (!safe.length) { alert("Nothing to free: no local item is verified on the drive."); return }
+    const r = await drive.photosCall("photosDelete", { ids: safe })
+    alert(`Freed ${r?.deleted ?? safe.length} items.`)
+  } catch (e) {
+    dispatch({ type: "busy", text: "" })
+    if (!cancelled(e)) alert(e.message)
+  }
+}
+
+async function doAddFolder() {
+  dispatch({ type: "palette", open: false })
+  try {
+    const t = await drive.nativeCall("filesPickTree")
+    dispatch({ type: "busy", text: `Syncing ${t.name}…` })
+    await syncTick(true)
+  } catch (e) {
+    if (!cancelled(e) && !/cancelled/i.test(String(e?.message))) alert(e.message)
+  } finally {
+    dispatch({ type: "busy", text: "" })
+  }
 }
 
 function stripCodeParam() {

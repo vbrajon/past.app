@@ -8,7 +8,6 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
     var emit: (String, String?, String?) -> Void = { _, _, _ in }
     private var pendingPick: String?
     private var bgTask = UIBackgroundTaskIdentifier.invalid
-    private var bio: LAContext?
     private let defaults = UserDefaults.standard
 
     func handle(op: String, json: String, cbId: String) {
@@ -69,10 +68,10 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
                 case "deviceId":
                     self.ok(cbId, ["id": self.deviceId()])
                 case "sessionSave":
-                    Self.sessionSave(p)
-                    self.ok(cbId, ["ok": true])
+                    let st = Self.sessionSave(p)
+                    if st == errSecSuccess { self.ok(cbId, ["ok": true]) } else { self.emit(cbId, nil, "keychain \(st)") }
                 case "sessionUnlock":
-                    DispatchQueue.main.async { self.sessionUnlock(cbId: cbId) }
+                    self.sessionUnlock(cbId: cbId) // blocks on Face ID via the keychain ACL; global queue
                 default:
                     self.emit(cbId, nil, "unknown op: \(op)")
                 }
@@ -189,58 +188,43 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
         return id
     }
 
+    // Quick unlock: only the device code lives here, sealed to the current biometry
+    // (Secure Enclave enforces Face ID at read; re-enrollment invalidates the item).
     private static let sessionService = "com.vbrajon.drive.session"
     private static func sessionQuery() -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: sessionService,
          kSecAttrAccount as String: "unlock"]
     }
-    private static func sessionSlice(_ json: [String: Any]) -> [String: Any] {
-        var out: [String: Any] = [:]
-        for k in ["mk", "token", "store"] { if let v = json[k] { out[k] = v } }
-        return out
-    }
-    private static func sessionSave(_ p: [String: Any]) {
-        let slice = sessionSlice(p)
-        guard let data = try? JSONSerialization.data(withJSONObject: slice) else { return }
+    private static func sessionSave(_ p: [String: Any]) -> OSStatus {
+        guard let code = p["code"] as? String,
+              let data = try? JSONSerialization.data(withJSONObject: ["code": code]) else { return errSecParam }
         var q = sessionQuery()
         SecItemDelete(q as CFDictionary)
+        guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .biometryCurrentSet, nil) else { return errSecNotAvailable }
         q[kSecValueData as String] = data
-        q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        SecItemAdd(q as CFDictionary, nil)
-    }
-    private static func sessionLoad() -> [String: Any]? {
-        var q = sessionQuery()
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
-              let data = out as? Data,
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        return sessionSlice(json)
+        q[kSecAttrAccessControl as String] = ac
+        return SecItemAdd(q as CFDictionary, nil)
     }
     private func sessionUnlock(cbId: String) {
-        let stored = Self.sessionLoad() ?? Self.sessionSlice(DiskSession.load() ?? [:])
-        guard stored["mk"] != nil else { emit(cbId, nil, "no session"); return }
         let ctx = LAContext()
-        bio = ctx
-        var err: NSError?
-        guard ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err) else {
-            bio = nil
-            emit(cbId, nil, "no biometrics")
-            return
-        }
-        ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "Unlock Drive") { ok, error in
-            DispatchQueue.main.async {
-                self.bio = nil
-                guard ok else {
-                    let code = (error as? LAError)?.code
-                    let cancel = code == .userCancel || code == .appCancel || code == .systemCancel || code == .userFallback
-                    self.emit(cbId, nil, cancel ? "canceled" : (error?.localizedDescription ?? "canceled"))
-                    return
-                }
-                self.ok(cbId, stored)
-            }
+        ctx.localizedReason = "Unlock Drive"
+        var q = Self.sessionQuery()
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        q[kSecUseAuthenticationContext as String] = ctx
+        var out: CFTypeRef?
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        switch status {
+        case errSecSuccess:
+            guard let data = out as? Data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let code = json["code"] as? String else { return emit(cbId, nil, "no session") }
+            ok(cbId, ["code": code])
+        case errSecItemNotFound: emit(cbId, nil, "no session")
+        case errSecUserCanceled, errSecAuthFailed: emit(cbId, nil, "canceled")
+        case errSecInteractionNotAllowed, errSecNotAvailable: emit(cbId, nil, "no biometrics")
+        default: emit(cbId, nil, "keychain \(status)")
         }
     }
 

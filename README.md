@@ -17,6 +17,8 @@ Pieces: authorizer (`server/index.ts`), client (`www/drive.js`), appstore (`www/
 - [x] store encryption
 - [x] https://drive.past.app/ - r2 + durable object
 - [x] https://box.past.app/ - storage box + durable object
+- [x] background sync — journal polling, every device converges (app + web)
+- [x] folder sync (mobile) — pick local folders, up-synced to /<folder>/<relpath>
 - [ ] photo metadata search (date, location, path/filename, description, OCR, tags)
 - [ ] photo vector search (similarity, text, people)
 - [ ] sharing
