@@ -878,6 +878,7 @@ async function doRecover() {
   dispatch({ type: "err", err: "" })
   try {
     await drive.recover(state.code)
+    if (!pending?.cred) offerEnroll = true
     if (pending?.cred) {
       if (pending.existing) await drive.sealCurrent(pending.cred, pending.prf)
       else {
@@ -887,6 +888,20 @@ async function doRecover() {
     }
     await finishUnlock()
   } catch (e) { dispatch({ type: "session", session: "code", err: e.message }) }
+}
+
+// Recovery-code unlock on a device without its own registered passkey: offer to enroll one now.
+let offerEnroll = false
+async function offerPasskey() {
+  try {
+    if (!state.canPasskey) return
+    const mine = localStorage.driveCredId
+    if (mine && (await drive.creds()).some((c) => c.id === mine)) return
+    if (!confirm("Add a passkey on this device?")) return
+    await drive.enroll(navigator.platform || "device")
+    state.creds++
+    render()
+  } catch (e) { if (!cancelled(e)) alert(e.message) }
 }
 
 async function finishUnlock() {
@@ -900,6 +915,7 @@ async function finishUnlock() {
   finally { state.busy = ""; render() }
   // Not unlocked via Face ID: rotate this device's quick-unlock code (keychain), then republish with it.
   drive.nativeProvision().then(() => drive.publishDisk?.(state.entries)).catch(() => {})
+  if (offerEnroll) { offerEnroll = false; void offerPasskey() }
 }
 
 async function boot() {
@@ -1098,6 +1114,7 @@ if (bootCode) {
     state.lockErr = ""
     state.code = ""
     await boot()
+    void offerPasskey()
   } catch (e) {
     stripCodeParam()
     state.session = "code"
