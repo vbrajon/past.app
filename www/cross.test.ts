@@ -135,10 +135,26 @@ async function startEnv() {
   children.push(authz, tls)
   const deadline = Date.now() + 15000
   while (Date.now() < deadline) {
-    try { if ((await fetch(`${ORIGIN}/health`)).ok) return { authz, tls } } catch {}
+    // Freshness check: a stale tls front from the previous scenario also answers on :443,
+    // so require the empty-store signature, not just a 200.
+    try {
+      const r = await fetch(`${ORIGIN}/health`)
+      const h = await r.json() as { creds: number; recovery: boolean }
+      if (r.ok && h.creds === 0 && !h.recovery) return { authz, tls }
+    } catch {}
     await Bun.sleep(150) // real processes booting; no clock to fake
   }
   throw new Error("env not healthy on :443")
+}
+async function stopEnv(env: { authz: { kill(): void }; tls: { kill(): void } }) {
+  env.authz.kill()
+  env.tls.kill()
+  const deadline = Date.now() + 10000
+  while (Date.now() < deadline) {
+    try { await fetch("https://127.0.0.1/health", { signal: AbortSignal.timeout(500) }) } catch { return }
+    await Bun.sleep(150) // waiting for :443 to actually close; next env must own it
+  }
+  throw new Error(":443 still occupied after teardown")
 }
 
 // ---- desktop: CDP virtual platform passkey (internal transport, UV, PRF) ----
@@ -178,7 +194,9 @@ async function attachWebauthn(session: string) {
   await send("Security.setIgnoreCertificateErrors", { ignore: true }, sessionId)
   await send("Page.enable", {}, sessionId)
   await send("Page.addScriptToEvaluateOnNewDocument", {
-    source: "if (window.PublicKeyCredential) PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = async () => true",
+    // Virtual authenticator reports as platform UV; accept the post-recovery passkey
+    // offer so the enroll-after-code flow runs unattended (headless dialogs never render).
+    source: "if (window.PublicKeyCredential) PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = async () => true; window.confirm = () => true",
   }, sessionId)
   await send("WebAuthn.enable", {}, sessionId)
   await send("WebAuthn.addVirtualAuthenticator", {
@@ -203,9 +221,10 @@ function pageAsync(session: string, slot: string, body: string, timeoutMs = 3000
 function simctl(...args: string[]) {
   Bun.spawnSync(["xcrun", "simctl", ...args], { stdout: "ignore", stderr: "ignore" })
 }
-function startFaceIdPump() {
-  if (!SIM_UI || pump) return
-  faceId("Enrolled", true)
+async function startFaceIdPump() {
+  if (pump) return
+  if (!(await ensureSimWindow())) return // locked/headless session: no Face ID control, A still runs
+  try { faceId("Enrolled", true) } catch {}
   pump = true
   void (async () => {
     while (pump) {
@@ -239,8 +258,9 @@ function uiTest(name: string, env: Record<string, string>) {
 
 test.if(ENABLED)("cross-device A: desktop creates, simulator joins with the code", async () => {
   ensureBuilt()
-  startFaceIdPump()
+  await startFaceIdPump()
   const env = await startEnv()
+  try {
   await attachWebauthn("crossA")
   ab("crossA", ["open", `${ORIGIN}/`])
   evalJs("crossA", "localStorage.clear(); sessionStorage.clear()")
@@ -261,14 +281,15 @@ test.if(ENABLED)("cross-device A: desktop creates, simulator joins with the code
 
   const joined = uiTest("testJoinWithCode", { DRIVE_CODE: code, DRIVE_FILE: "from-desktop.txt" })
   expect(joined.ok, `iOS join failed\n${joined.out.slice(-3000)}`).toBe(true)
-  env.authz.kill()
-  env.tls.kill()
+  } finally { await stopEnv(env) }
 }, 600_000)
 
 test.if(ENABLED && SIM_UI)("cross-device B: simulator creates, desktop joins with the code", async () => {
   ensureBuilt()
-  startFaceIdPump()
+  if (!(await ensureSimWindow())) throw new Error("Simulator UI unavailable (locked session?) — rerun with the session unlocked")
+  await startFaceIdPump()
   const env = await startEnv()
+  try {
   const codeOut = join(tmpdir(), `drive-cross-code-${Date.now()}.txt`)
   const created = uiTest("testCreateFirstDevice", { DRIVE_CODE_OUT: codeOut })
   expect(created.ok, `iOS create failed\n${created.out.slice(-3000)}`).toBe(true)
@@ -289,8 +310,14 @@ test.if(ENABLED && SIM_UI)("cross-device B: simulator creates, desktop joins wit
   ab("crossB", ["click", ".go"])
   ab("crossB", ["wait", "--fn", "document.querySelector('.sw-row')"], 20000)
 
-  // Desktop enrolls its own passkey against the sim-created drive, then unlocks with it.
-  pageAsync("crossB", "__enr", `await (await import("/drive.js")).drive.enroll("cross-desktop")`)
+  // Joining by code offers a passkey (confirm auto-accepted): the desktop enrolls its
+  // own virtual passkey unattended; wait for the server to see it, then unlock with it.
+  const deadline = Date.now() + 20000
+  while (Date.now() < deadline) {
+    const h = await (await fetch(`${ORIGIN}/health`)).json() as { creds: number }
+    if (h.creds >= 2) break
+    await Bun.sleep(300) // polling the authorizer while the page enrolls in background
+  }
   evalJs("crossB", "sessionStorage.clear()")
   ab("crossB", ["open", `${ORIGIN}/`])
   ab("crossB", ["wait", "[data-act=unlock]"])
@@ -299,6 +326,5 @@ test.if(ENABLED && SIM_UI)("cross-device B: simulator creates, desktop joins wit
   const health = await (await fetch(`${ORIGIN}/health`)).json() as { creds: number; recovery: boolean }
   expect(health.creds, "one passkey per device").toBe(2)
   expect(health.recovery, "recovery credential present").toBe(true)
-  env.authz.kill()
-  env.tls.kill()
+  } finally { await stopEnv(env) }
 }, 600_000)

@@ -23,6 +23,11 @@ final class CrossDevice: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 20), "recovery field missing")
         field.tap()
         field.typeText(code + "\n")
+        // Joining by code offers to enroll a passkey (UIAlert is accessibility-modal:
+        // dismiss it first, or the switcher below stays invisible to queries). Decline —
+        // deterministic with or without enrolled biometrics.
+        let offer = app.alerts.firstMatch
+        if offer.waitForExistence(timeout: 15) { offer.buttons["Annuler"].tap() }
         let files = web.buttons["Files"]
         XCTAssertTrue(files.waitForExistence(timeout: 60), "drive missing after code")
         files.tap()
@@ -58,10 +63,11 @@ final class CrossDevice: XCTestCase {
             XCTFail("Face ID not enrolled: Simulator ▸ Features ▸ Face ID ▸ Enrolled (needs an unlocked session)")
             return
         }
+        // Cold env: the developer-mode AASA fetch can delay the sheet by ~15s.
         let addBtn = sb.buttons["Add Passkey"]
-        if addBtn.waitForExistence(timeout: 8) { addBtn.tap() }
+        if addBtn.waitForExistence(timeout: 40) { addBtn.tap() }
         let cont = sb.buttons["Continue"]
-        if cont.waitForExistence(timeout: 3) { cont.tap() }
+        if cont.waitForExistence(timeout: 5) { cont.tap() }
         let filesBtn = web.buttons["Files"]
         XCTAssertTrue(filesBtn.waitForExistence(timeout: 60), "drive missing after create")
         filesBtn.tap() // palette's Search button lives in the app header
