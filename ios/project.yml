@@ -22,6 +22,7 @@ targets:
       properties:
         UILaunchScreen: {}
         NSPhotoLibraryUsageDescription: Encrypted backup of your photos to your drive, and verified local space freeing.
+        NSFaceIDUsageDescription: Unlock your drive.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         UIBackgroundModes: [processing, fetch]

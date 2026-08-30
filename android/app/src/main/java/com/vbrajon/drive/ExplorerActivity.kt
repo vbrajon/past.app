@@ -67,7 +67,7 @@ class ExplorerActivity : Activity() {
         @JavascriptInterface
         fun webauthnGet(requestJson: String, cbId: String) {
             credMan.getCredentialAsync(this@ExplorerActivity,
-                GetCredentialRequest(listOf(GetPublicKeyCredentialOption(requestJson))),
+                GetCredentialRequest(listOf(GetPublicKeyCredentialOption(requestJson)), preferImmediatelyAvailableCredentials = true),
                 CancellationSignal(), mainExecutor,
                 object : CredentialManagerCallback<GetCredentialResponse, GetCredentialException> {
                     override fun onResult(result: GetCredentialResponse) {
@@ -231,6 +231,9 @@ class ExplorerActivity : Activity() {
         web = WebView(this)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
+        web.settings.setSupportZoom(false)
+        web.settings.builtInZoomControls = false
+        web.settings.displayZoomControls = false
         web.settings.userAgentString += " DriveShell"
         web.addJavascriptInterface(bridge, "DriveShell")
         web.webViewClient = WebViewClient()

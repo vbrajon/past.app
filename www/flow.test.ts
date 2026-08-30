@@ -158,18 +158,30 @@ test("web flow screenshots + layout contracts", async () => {
   ab("desk", ["screenshot", join(OUT, "desktop-01-lock.png")])
   shots.push({ name: "desktop-01-lock", file: "desktop-01-lock.png", note: "Lock — mark, Drive, Unlock" })
 
-  ab("desk", ["click", ".go"])
+  evalJs("desk", `window.__drvCreate = false; if (navigator.credentials) navigator.credentials.create = async () => { window.__drvCreate = true; throw new Error("create must not run"); };`)
+  ab("desk", ["click", "[data-act=code]"])
   ab("desk", ["wait", "--fn", "document.querySelector('input.field')"])
   m = metrics("desk")
-  check("desktop code field after Unlock", !!m.field)
+  check("desktop code field after Recovery code", !!m.field)
   ab("desk", ["screenshot", join(OUT, "desktop-02-code.png")])
-  shots.push({ name: "desktop-02-code", file: "desktop-02-code.png", note: "Unlock without passkey → recovery field" })
+  shots.push({ name: "desktop-02-code", file: "desktop-02-code.png", note: "Recovery code field" })
 
   ab("desk", ["fill", "input.field", "ffff"])
   ab("desk", ["click", ".go"])
   ab("desk", ["wait", "--fn", "document.querySelector('.err')"])
   ab("desk", ["screenshot", join(OUT, "desktop-03-code-error.png")])
   shots.push({ name: "desktop-03-code-error", file: "desktop-03-code-error.png", note: "Bad code error" })
+
+  ab("desk", ["fill", "input.field", code])
+  ab("desk", ["click", ".go"])
+  ab("desk", ["wait", "--fn", "document.querySelector('.sw-row')"])
+  m = metrics("desk")
+  check("desktop recover via field click", !!(m.switcher && String(m.text).includes("Files")))
+  const created = evalJs("desk", "String(window.__drvCreate)")
+  check("desktop recover did not call credentials.create", String(created?.data?.result ?? created) === "false", JSON.stringify(created))
+  ab("desk", ["screenshot", join(OUT, "desktop-03b-recover-click.png")])
+  shots.push({ name: "desktop-03b-recover-click", file: "desktop-03b-recover-click.png", note: "Valid recovery via Recovery code + Unlock" })
+
 
   ab("desk", ["open", `${base}/?code=${encodeURIComponent(code)}`])
   ab("desk", ["wait", "--fn", "document.querySelector('.sw-row')"])
