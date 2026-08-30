@@ -5,6 +5,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { mkdir, readdir, rm, stat } from "node:fs/promises"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import { S3Client } from "bun"
+import { webdavStore } from "./webdav"
 
 export type Method = "GET" | "PUT" | "DELETE"
 export type Entry = { key: string; size: number; mtime: number }
@@ -132,101 +133,17 @@ function fsStore(): BlobStore {
     },
   }
 }
-
-function webdavStore(): BlobStore {
-  const url = process.env.WEBDAV_URL
-  const user = process.env.WEBDAV_USER
-  const pass = process.env.WEBDAV_PASS
-  if (!url || !user || !pass) throw new Error("WEBDAV_URL, WEBDAV_USER, WEBDAV_PASS required")
-  const base = url.replace(/\/$/, "")
-  const headers = { authorization: `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}` }
-  let inflight = 0
-  const wait: Array<() => void> = []
-  const gate = async <T>(fn: () => Promise<T>): Promise<T> => {
-    if (inflight >= 8) await new Promise<void>((r) => wait.push(r))
-    inflight++
-    try { return await fn() }
-    finally { inflight--; wait.shift()?.() }
-  }
-  const href = (key: string) => `${base}/${key.split("/").map(encodeURIComponent).join("/")}`
-  const mkcol = async (dir: string) => {
-    let acc = ""
-    for (const part of dir.split("/")) {
-      acc = acc ? `${acc}/${part}` : part
-      const r = await fetch(href(acc), { method: "MKCOL", headers })
-      await r.body?.cancel()
-    }
-  }
-  return {
-    kind: "webdav", label: base, info: { kind: "webdav", url: base, user, pass },
-    async get(key) {
-      return gate(async () => {
-        const r = await fetch(href(key), { headers })
-        if (r.status === 404) return new Response(null, { status: 404 })
-        return r
-      })
-    },
-    async put(key, body) {
-      await gate(async () => {
-        const slash = key.lastIndexOf("/")
-        if (slash > 0) await mkcol(key.slice(0, slash))
-        const r = await fetch(href(key), {
-          method: "PUT",
-          headers: { ...headers, "content-type": "application/octet-stream" },
-          body,
-          // @ts-expect-error duplex required for a streaming body
-          duplex: "half",
-        })
-        if (!r.ok) throw Object.assign(new Error(`webdav PUT ${key}: ${r.status}`), { status: r.status })
-        await r.body?.cancel()
-      })
-    },
-    async delete(key) {
-      await gate(async () => {
-        const r = await fetch(href(key), { method: "DELETE", headers })
-        if (!r.ok && r.status !== 404) throw Object.assign(new Error(`webdav DELETE ${key}: ${r.status}`), { status: r.status })
-      })
-    },
-    async list(prefix) {
-      return gate(async () => {
-        const target = prefix.replace(/\/$/, "")
-        const r = await fetch(target ? href(target) : base, {
-          method: "PROPFIND",
-          headers: { ...headers, depth: "infinity", "content-type": "application/xml" },
-          body: `<?xml version="1.0"?><propfind xmlns="DAV:"><prop><getcontentlength/><getlastmodified/><resourcetype/></prop></propfind>`,
-        })
-        if (r.status === 404) return []
-        if (!r.ok) throw Object.assign(new Error(`webdav PROPFIND: ${r.status}`), { status: r.status })
-        const xml = await r.text()
-        const out: Entry[] = []
-        const rootPath = new URL(base).pathname.replace(/^\//, "").replace(/\/$/, "")
-        for (const block of xml.split(/<[\w.-]*:?response[\s>]/i).slice(1)) {
-          if (/<[\w.-]*:?collection\b/i.test(block)) continue
-          const raw = block.match(/<[\w.-]*:?href[^>]*>([^<]+)/i)?.[1]
-          if (!raw) continue
-          let path = decodeURIComponent(raw.replace(/^https?:\/\/[^/]+/i, "").replace(/\/$/, ""))
-          if (path.startsWith("/")) path = path.slice(1)
-          if (rootPath && path.startsWith(rootPath + "/")) path = path.slice(rootPath.length + 1)
-          else if (rootPath && path === rootPath) continue
-          if (!path || path === target) continue
-          if (prefix && path !== target && !path.startsWith(prefix)) continue
-          out.push({
-            key: path,
-            size: Number(block.match(/<[\w.-]*:?getcontentlength[^>]*>([^<]+)/i)?.[1] ?? 0),
-            mtime: Date.parse(block.match(/<[\w.-]*:?getlastmodified[^>]*>([^<]+)/i)?.[1] ?? "") || 0,
-          })
-        }
-        return out
-      })
-    },
-  }
-}
-
 export function openStore(): BlobStore {
   const kind = (process.env.STORE ?? "s3").toLowerCase()
   if (kind === "s3") return s3Store()
   if (kind === "fs") return fsStore()
-  if (kind === "webdav") return webdavStore()
+  if (kind === "webdav") {
+    const url = process.env.WEBDAV_URL
+    const user = process.env.WEBDAV_USER
+    const pass = process.env.WEBDAV_PASS
+    if (!url || !user || !pass) throw new Error("WEBDAV_URL, WEBDAV_USER, WEBDAV_PASS required")
+    return webdavStore({ url, user, pass })
+  }
   throw new Error(`STORE=${kind} : s3 | fs | webdav`)
 }
 
