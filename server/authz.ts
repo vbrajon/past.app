@@ -173,8 +173,9 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
     await store.put(STATE_PATH, te.encode(JSON.stringify(creds)))
   }
 
+  // 1h. Devices mint fresh tokens from their biometry-gated device code (POST /recover).
   function newSession(cred: string): string {
-    const payload = `${cred}\n${Date.now() + 30 * 86400_000}`
+    const payload = `${cred}\n${Date.now() + 3600_000}`
     const mac = createHmac("sha256", capSecret).update(payload).digest("base64url")
     return `${b64u.enc(te.encode(payload))}.${mac}`
   }
