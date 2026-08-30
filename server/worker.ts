@@ -1,12 +1,15 @@
 import { createAuthz, PAGE, pruneExpired, type AuthzKv } from "./authz"
-import { r2Store } from "./r2"
+import { webdavStore } from "./webdav"
 
 export type Env = {
-  R2: R2Bucket
   ASSETS: Fetcher
   AUTHZ: DurableObjectNamespace
-  ORIGINS: string
+  WEBDAV_URL?: string
+  WEBDAV_USER?: string
+  WEBDAV_PASS?: string
 }
+
+const DRIVE = "drive.past.app"
 
 export class Authz {
   private impl?: Promise<(req: Request) => Promise<Response>>
@@ -28,12 +31,18 @@ export class Authz {
     }
   }
   async fetch(req: Request) {
+    const host = new URL(req.url).hostname
     this.impl ??= createAuthz({
-      store: r2Store(this.env.R2),
-      origins: this.env.ORIGINS.split(",").map((s) => s.trim()),
+      store: webdavStore({
+        url: this.env.WEBDAV_URL ?? "",
+        user: this.env.WEBDAV_USER ?? "",
+        pass: this.env.WEBDAV_PASS ?? "",
+        info: { kind: "fs" },
+      }),
+      origins: [`https://${DRIVE}`],
       kv: this.kv,
       serveWww: async (pathname) => {
-        const url = new URL(pathname, "https://drive.past.app")
+        const url = new URL(pathname, `https://${host}`)
         if (PAGE[url.pathname]) url.pathname = "/index.html"
         const r = await this.env.ASSETS.fetch(new Request(url))
         return r.status === 404 ? null : r
@@ -50,6 +59,11 @@ export class Authz {
 
 export default {
   fetch(req: Request, env: Env) {
+    const url = new URL(req.url)
+    if (url.hostname === "box.past.app") {
+      url.hostname = DRIVE
+      return Response.redirect(url.toString(), 308)
+    }
     return env.AUTHZ.get(env.AUTHZ.idFromName("drive")).fetch(req)
   },
 }

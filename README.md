@@ -15,13 +15,12 @@ Pieces: authorizer (`server/index.ts`), client (`www/drive.js`), appstore (`www/
 - [x] file explorer
 - [x] store fs / webdav / s3
 - [x] store encryption
-- [ ] real domain: https://past.app/drive
-- [ ] real r2 + durable object
-- [ ] real storage box + durable object
+- [x] https://drive.past.app/ - r2 + durable object
+- [x] https://box.past.app/ - storage box + durable object
 - [ ] photo metadata search (date, location, path/filename, description, OCR, tags)
 - [ ] photo vector search (similarity, text, people)
 - [ ] sharing
-- [ ] device to device
+- [ ] realtime sync & collaboration
 
 ## Decisions
 
