@@ -267,7 +267,7 @@ test.if(ENABLED)("cross-device A: desktop creates, simulator joins with the code
   ab("crossA", ["open", `${ORIGIN}/`])
   ab("crossA", ["wait", "[data-act=unlock]"])
   ab("crossA", ["click", "[data-act=unlock]"])
-  ab("crossA", ["wait", "--fn", "document.querySelector('.sw-row')"], 20000)
+  ab("crossA", ["wait", "--fn", "!document.querySelector('.lock') && document.querySelector('.hdr')"], 20000)
 
   pageAsync("crossA", "__put", `
     const { drive } = await import("/drive.js") // page module registry: the live singleton with mk
@@ -308,7 +308,7 @@ test.if(ENABLED && SIM_UI)("cross-device B: simulator creates, desktop joins wit
   ab("crossB", ["wait", "input.field"])
   ab("crossB", ["fill", "input.field", code])
   ab("crossB", ["click", ".go"])
-  ab("crossB", ["wait", "--fn", "document.querySelector('.sw-row')"], 20000)
+  ab("crossB", ["wait", "--fn", "!document.querySelector('.lock') && document.querySelector('.hdr')"], 20000)
 
   // Joining by code offers a passkey (confirm auto-accepted): the desktop enrolls its
   // own virtual passkey unattended; wait for the server to see it, then unlock with it.
@@ -322,7 +322,7 @@ test.if(ENABLED && SIM_UI)("cross-device B: simulator creates, desktop joins wit
   ab("crossB", ["open", `${ORIGIN}/`])
   ab("crossB", ["wait", "[data-act=unlock]"])
   ab("crossB", ["click", "[data-act=unlock]"])
-  ab("crossB", ["wait", "--fn", "document.querySelector('.sw-row')"], 20000)
+  ab("crossB", ["wait", "--fn", "!document.querySelector('.lock') && document.querySelector('.hdr')"], 20000)
   const health = await (await fetch(`${ORIGIN}/health`)).json() as { creds: number; recovery: boolean }
   expect(health.creds, "one passkey per device").toBe(2)
   expect(health.recovery, "recovery credential present").toBe(true)

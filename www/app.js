@@ -2,11 +2,32 @@ import { drive } from "/drive.js"
 
 const IMAGE = /\.(jpe?g|png|gif|webp|heic|heif|tiff?|bmp)$/i
 const VIDEO = /\.(mov|mp4|m4v|avi)$/i
+const AUDIO = /\.(mp3|m4a|aac|wav|flac|ogg|opus)$/i
+const PDF = /\.pdf$/i
+const TEXT = /\.(txt|md|markdown|json|jsonc|js|mjs|ts|tsx|jsx|css|html|xml|svg|ya?ml|toml|ini|csv|tsv|log|sh|py|rb|go|rs|swift|kt|java|c|h|cc|cpp|hpp)$/i
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 const CHIP = 26
 const bootCode = new URLSearchParams(location.search).get("code")
-const HEALTH = await fetch("/health").then((r) => r.json()).catch(() => ({ creds: 0, recovery: false }))
+// Lazy: only the lock/unlock flow needs creds/recovery — never block first paint on it.
+const HEALTH = { creds: 0, recovery: false }
+const healthReady = fetch("/health").then((r) => r.json()).then((h) => {
+  Object.assign(HEALTH, h)
+  state.creds = HEALTH.creds ?? 0
+  if (state.session !== "unlocked") render()
+}).catch(() => {})
+
+// --- § glue: state, dispatch, render, app registry ---
+// Core owns state + chrome and only ITERATES `apps`; it never names an optional
+// section. An app registration may provide: title, paint(main), place() → header
+// text/html, chrome(hdr) → bool (took the header over), searchAct, act(act, el) →
+// bool (consumed), input(e), escape(), extra() → after every shell paint,
+// commands() → palette entries, palette(q) → palette html, fillPalette(overlay),
+// find(id) → photo record.
+const apps = {}
+// Optional-module slot: § seek-ui assigns it when www/seek.js loads. Everything
+// else guards with seek?. — deleting the file or the section degrades, never breaks.
+let seek = null
 
 const state = {
   session: "locked", // locked | unlocking | code | unlocked
@@ -14,9 +35,11 @@ const state = {
   code: bootCode || "",
   canPasskey: false,
   creds: HEALTH.creds ?? 0,
-  app: fromPath(),
+  app: "files", // resolved from the URL at § boot, once apps are registered
   path: "/",
+  sel: "", // selected file id — wide Files preview pane
   palette: false,
+  pq: null, // in-app header search: null = closed, string = open query
   query: "",
   busy: "",
   entries: {},
@@ -26,14 +49,12 @@ let pending = null
 let unlocking = false
 let nativeMiss = false
 const $app = document.getElementById("app")
-const painted = { shell: "", app: "", path: "", pal: null, query: "", entries: null }
+const painted = { shell: "", app: "", path: "", sel: "", pal: null, query: "", entries: null }
 window.addEventListener("drive-lock", () => dispatch({ type: "session", session: "locked" }))
 
 function fromPath() {
-  const p = location.pathname.replace(/\/$/, "") || "/"
-  if (p === "/photos") return "photos"
-  if (p === "/drive") return "files"
-  return "switcher"
+  const seg = (location.pathname.replace(/\/$/, "") || "/").slice(1)
+  return apps[seg] ? seg : "files"
 }
 
 function wide() {
@@ -50,25 +71,32 @@ function cancelled(e) {
   return n === "NotAllowedError" || n === "AbortError" || /not allowed|abort|cancel|denied/i.test(m)
 }
 
-// --- dispatch ---
-
 function dispatch(a) {
   switch (a.type) {
     case "go":
       if (a.app) state.app = a.app
       if (a.path != null) state.path = a.path
+      state.sel = ""
       state.palette = false
+      state.pq = null
       break
     case "up":
       if (state.app === "files" && state.path !== "/") {
         const p = state.path.split("/").filter(Boolean)
         p.pop()
         state.path = p.length ? "/" + p.join("/") : "/"
-      } else {
-        state.app = "switcher"
+      } else if (state.app !== "files") {
+        state.app = "files"
         state.path = "/"
       }
+      state.sel = ""
       state.palette = false
+      break
+    case "sel":
+      state.sel = state.sel === a.id ? "" : (a.id || "")
+      break
+    case "pq":
+      state.pq = a.value
       break
     case "palette":
       state.palette = a.open ?? !state.palette
@@ -106,8 +134,6 @@ function dispatch(a) {
   render()
 }
 
-// --- derive ---
-
 function pretty(n) {
   if (n == null) return "—"
   if (n < 1024) return n + " B"
@@ -116,105 +142,35 @@ function pretty(n) {
   return (n / 1073741824).toFixed(1) + " GB"
 }
 
-function prefixOf(cwd) {
-  return cwd === "/" ? "/" : cwd.replace(/\/$/, "") + "/"
+function tint(id) {
+  let h = 2166136261
+  for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 16777619)
+  return (h >>> 0) % 8
 }
 
-function rowsAt(cwd, entries) {
-  const prefix = prefixOf(cwd)
-  const dirs = new Map()
-  const files = []
-  for (const [id, e] of Object.entries(entries)) {
-    const path = e.path || ""
-    const rest = cwd === "/"
-      ? path.replace(/^\//, "")
-      : path.startsWith(prefix) && path !== cwd ? path.slice(prefix.length) : ""
-    if (!rest) continue
-    const i = rest.indexOf("/")
-    if (i < 0) files.push({ ...e, id, name: rest, dir: false })
-    else dirs.set(rest.slice(0, i), (dirs.get(rest.slice(0, i)) || 0) + 1)
-  }
-  const dirRows = [...dirs.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([name, n]) => ({
-    name, dir: true, n, path: (cwd === "/" ? "" : cwd.replace(/\/$/, "")) + "/" + name,
-  }))
-  files.sort((a, b) => a.name.localeCompare(b.name))
-  return [...dirRows, ...files]
+// Triforce mark — placeholder logo for now.
+function slot(n = 56) {
+  return `<svg width="${n}" height="${n}" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3 16.5 12 7.5 12zM7.5 12 12 21 3 21zM16.5 12 21 21 12 21z"/></svg>`
 }
 
-function cols(path, entries, isWide) {
-  const segs = path.split("/").filter(Boolean)
-  if (!isWide || !segs.length) return [{ path, rows: rowsAt(path, entries) }]
-  const out = [{ path: "/", rows: rowsAt("/", entries) }]
-  let acc = ""
-  for (const s of segs) {
-    acc += "/" + s
-    out.push({ path: acc, rows: rowsAt(acc, entries) })
-  }
-  return out
+const ICONS = {
+  photos: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.2" y="3.2" width="7.8" height="7.8" rx="1.6"/><rect x="13" y="3.2" width="7.8" height="7.8" rx="1.6"/><rect x="3.2" y="13" width="7.8" height="7.8" rx="1.6"/><circle cx="16.9" cy="16.9" r="3.9"/></svg>`,
+  notes: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="5.5" y="3" width="13" height="18" rx="2"/><path d="M8.5 8.5h7M8.5 12h7M8.5 15.5h4.5"/></svg>`,
+  music: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M6 16V9M10 16V5.5M14 16V8M18 16V6.5"/></svg>`,
+  videos: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="5.5" width="17" height="13" rx="2.2"/><path d="M10 9.2v5.6l5-2.8z" fill="currentColor" stroke="none"/></svg>`,
+  file: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M7 3.5h7.5L19 8v12.5H7z"/><path d="M14.5 3.5V8H19"/></svg>`,
+  folder: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3.5 7a2 2 0 0 1 2-2h3.6a2 2 0 0 1 1.6.8l.9 1.2h6.9a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>`,
+  search: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.2"/><path d="M15.2 15.2 20 20"/></svg>`,
+  back: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5 7 12l7.5 7"/></svg>`,
 }
 
-function crumbs(path) {
-  const segs = path.split("/").filter(Boolean)
-  const parts = [{ name: "Drive", path: "/" }]
-  let acc = ""
-  for (const s of segs) {
-    acc += "/" + s
-    parts.push({ name: s.replace(/^./, (c) => c.toUpperCase()), path: acc })
-  }
-  return parts
-}
-
-function isOnPath(path, cwd) {
-  if (!path || !cwd) return false
-  return cwd === path || cwd.startsWith(path + "/")
-}
-
-function photoMonths(entries) {
-  const by = {}
-  const yearCounts = {}
-  for (const [id, e] of Object.entries(entries)) {
-    const path = e.path || ""
-    const name = path.split("/").pop() || ""
-    const image = IMAGE.test(name)
-    const video = VIDEO.test(name)
-    if (!image && !video) continue
-    const seg = path.match(/^\/photos\/(\d{4})\//)
-    const d = new Date(e.mtime || 0)
-    const year = seg ? seg[1] : String(d.getFullYear())
-    const m = (name.match(/^\d{4}-(\d{2})-\d{2}/) ? Number(RegExp.$1) : d.getMonth() + 1) || 1
-    ;(by[year] ||= {})[m] ||= []
-    by[year][m].push({ id, path, size: e.size, mtime: e.mtime, name, image, video })
-    yearCounts[year] = (yearCounts[year] || 0) + 1
-  }
-  const years = Object.keys(by).sort((a, b) => b - a)
-  const months = []
-  for (const year of years) {
-    for (const m of Object.keys(by[year]).map(Number).sort((a, b) => b - a)) {
-      months.push({ year, m, label: `${MONTHS_SHORT[m - 1]} ${year}`, items: by[year][m] })
-    }
-  }
-  const total = Object.values(yearCounts).reduce((a, b) => a + b, 0)
-  return { by, years, months, yearCounts, total }
-}
-
-let photoCache = null
-function photos() {
-  if (photoCache && photoCache.entries === state.entries) return photoCache
-  const value = photoMonths(state.entries)
-  value.entries = state.entries
-  value.monthByLabel = new Map(value.months.map((mo) => [mo.label, mo]))
-  value.byId = new Map()
-  for (const mo of value.months) for (const p of mo.items) value.byId.set(p.id, p)
-  photoCache = value
-  return value
-}
+function icon(name) { return ICONS[name] || ICONS.file }
 
 function paletteHits(query, entries) {
   const q = query.trim().toLowerCase()
-  const go = [
-    { name: "Files", app: "files" },
-    { name: "Photos", app: "photos" },
-  ].filter((x) => !q || x.name.toLowerCase().includes(q))
+  const go = Object.entries(apps)
+    .map(([name, a]) => ({ name: a.title, app: name }))
+    .filter((x) => !q || x.name.toLowerCase().includes(q))
   const files = []
   for (const [id, e] of Object.entries(entries)) {
     const path = e.path || ""
@@ -229,60 +185,10 @@ function paletteHits(query, entries) {
     ...(drive.hasFiles() ? [{ name: "Add sync folder", act: "sync-folder" }] : []),
     { name: "Add passkey", act: "enroll" },
     { name: "Recovery code", act: "recovery" },
+    ...Object.values(apps).flatMap((a) => a.commands?.() ?? []),
   ].filter((x) => !q || x.name.toLowerCase().includes(q))
   return { go, files, cmds }
 }
-
-function tint(id) {
-  let h = 2166136261
-  for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 16777619)
-  return (h >>> 0) % 8
-}
-
-// --- html ---
-
-function slot(n = 56) {
-  return `<svg width="${n}" height="${n}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="2.75" y="2.75" width="18.5" height="18.5" rx="5"/><rect x="6.5" y="10.2" width="11" height="3.6" rx="1.8" fill="currentColor" stroke="none"/></svg>`
-}
-
-const ICONS = {
-  photos: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.2" y="3.2" width="7.8" height="7.8" rx="1.6"/><rect x="13" y="3.2" width="7.8" height="7.8" rx="1.6"/><rect x="3.2" y="13" width="7.8" height="7.8" rx="1.6"/><circle cx="16.9" cy="16.9" r="3.9"/></svg>`,
-  notes: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="5.5" y="3" width="13" height="18" rx="2"/><path d="M8.5 8.5h7M8.5 12h7M8.5 15.5h4.5"/></svg>`,
-  music: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M6 16V9M10 16V5.5M14 16V8M18 16V6.5"/></svg>`,
-  videos: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="5.5" width="17" height="13" rx="2.2"/><path d="M10 9.2v5.6l5-2.8z" fill="currentColor" stroke="none"/></svg>`,
-  file: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M7 3.5h7.5L19 8v12.5H7z"/><path d="M14.5 3.5V8H19"/></svg>`,
-  search: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.2"/><path d="M15.2 15.2 20 20"/></svg>`,
-  back: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5 7 12l7.5 7"/></svg>`,
-}
-
-function icon(name) { return ICONS[name] || ICONS.file }
-function glyph(r) {
-  if (!r.dir) return icon("file")
-  const n = r.name.toLowerCase()
-  if (n === "photos") return icon("photos")
-  if (n === "notes") return icon("notes")
-  if (n === "music") return icon("music")
-  if (n === "videos" || n === "video") return icon("videos")
-  return slot(18)
-}
-
-function rowHTML(r, on) {
-  const name = r.dir ? r.name.replace(/^./, (c) => c.toUpperCase()) : r.name
-  const meta = r.dir ? String(r.n).replace(/\B(?=(\d{3})+(?!\d))/g, ",") : pretty(r.size)
-  return `<button class="q-row${on ? " on" : ""}" data-dir="${r.dir ? "1" : "0"}" data-path="${esc(r.path || "")}" data-id="${esc(r.id || "")}" data-name="${esc(r.name)}" data-n="${r.n || 0}" data-size="${r.size || 0}">
-    ${glyph(r)}
-    <div class="body"><div class="name">${esc(name)}</div><div class="meta">${esc(meta)}</div></div>
-    <div class="${r.dir ? "chev" : "chev off"}">›</div>
-  </button>`
-}
-
-function title(app) {
-  if (app === "photos") return "Photos"
-  if (app === "files") return "Files"
-  return "Drive"
-}
-
-// --- render ---
 
 function render() {
   if (state.session !== "unlocked") {
@@ -315,8 +221,7 @@ function paintLock() {
 }
 
 function paintShell() {
-  const home = state.app === "switcher"
-  $app.className = "root" + (home ? " sw-home" : "")
+  $app.className = "root"
   if (painted.shell !== "main") {
     painted.shell = "main"
     painted.app = ""
@@ -331,163 +236,30 @@ function paintShell() {
   if (state.busy) { busy.hidden = false; busy.textContent = state.busy }
   else busy.hidden = true
 
-  paintChrome($app.querySelector(".hdr"), home)
+  paintChrome($app.querySelector(".hdr"))
   const main = $app.querySelector("#main")
-  const navKey = state.app + ":" + (state.app === "files" ? state.path : "") + ":" + (state.entries === painted.entries ? "1" : "0")
-  if (painted.app !== state.app || (state.app === "files" && painted.path !== state.path) || painted.entries !== state.entries) {
+  if (painted.app !== state.app || (state.app === "files" && (painted.path !== state.path || painted.sel !== state.sel)) || painted.entries !== state.entries) {
     painted.app = state.app
     painted.path = state.path
+    painted.sel = state.sel
     painted.entries = state.entries
-    if (state.app === "switcher") paintSwitcher(main)
-    else if (state.app === "files") paintFiles(main)
-    else if (state.app === "photos") paintPhotos(main)
+    ;(apps[state.app]?.paint ?? paintFiles)(main)
   }
   paintPalette($app.querySelector("#overlay"))
+  for (const a of Object.values(apps)) a.extra?.()
 }
 
-function paintChrome(hdr, home) {
-  if (home) { hdr.innerHTML = ""; return }
-  const back = state.app === "files" && state.path !== "/"
-  let place = ""
-  if (state.app === "photos") {
-    const ph = photos()
-    place = ph.months[0] ? `${MONTHS[ph.months[0].m - 1]} ${ph.months[0].year}` : ""
-    const scroller = document.getElementById("scroller")
-    const chip = document.querySelector(".chip-date")
-    if (chip?.textContent && !chip.dataset.hover) {
-      const [short, year] = chip.textContent.split(" ")
-      const m = MONTHS_SHORT.indexOf(short) + 1
-      if (m) place = `${MONTHS[m - 1]} ${year}`
-    }
-    if (scroller && !chip) { /* first paint */ }
-  } else {
-    const parts = crumbs(state.path)
-    place = parts.map((p, i) => {
-      if (i === 0 && parts.length === 1) return esc(p.name)
-      const sep = i ? `<span class="sep">›</span>` : ""
-      if (i < parts.length - 1) return `${sep}<button class="crumb" data-path="${esc(p.path)}">${esc(p.name)}</button>`
-      return `${sep}<span>${esc(p.name)}</span>`
-    }).join("")
-  }
+function paintChrome(hdr) {
+  if (apps[state.app]?.chrome?.(hdr)) return
+  const back = state.app !== "files" || state.path !== "/"
+  const place = apps[state.app]?.place?.() ?? ""
   hdr.innerHTML = `
     <button class="ghost" data-act="up">${back ? icon("back") : slot(20)}</button>
     <div class="ttl">
-      <span class="app">${title(state.app)}</span>
+      <span class="app">${esc(apps[state.app]?.title ?? "Drive")}</span>
       <span class="place">${place}</span>
     </div>
-    <button class="ghost" data-act="search" aria-label="Search">${icon("search")}</button>`
-}
-
-function paintSwitcher(main) {
-  main.innerHTML = `<div class="sw">
-    <div class="sw-mark">${slot(28)}</div>
-    <button class="sw-row" data-act="go" data-app="files">Files</button>
-    <button class="sw-row" data-act="go" data-app="photos">Photos</button>
-    ${drive.hasPhotos() ? `<button class="sw-row sw-sub" data-act="backup">Backup</button>
-    <button class="sw-row sw-sub" data-act="freeup">Free up</button>` : ""}
-    ${drive.hasFiles() ? `<button class="sw-row sw-sub" data-act="sync-folder">Sync folder</button>` : ""}
-  </div>`
-}
-
-function paintFiles(main) {
-  const isWide = wide()
-  const cs = cols(state.path, state.entries, isWide)
-  const miller = isWide && cs.length > 1
-  main.innerHTML = `<div class="view"><div class="${miller ? "split" : ""}" id="files-split">
-    ${miller
-      ? cs.map((c) => `<div class="pane">${c.rows.map((r) => rowHTML(r, r.dir && isOnPath(r.path, state.path))).join("")}</div>`).join("")
-      : cs[0].rows.map((r) => rowHTML(r, false)).join("")}
-  </div></div>`
-  const split = main.querySelector("#files-split")
-  if (miller && split) split.scrollLeft = split.scrollWidth
-}
-
-function tileHTML(p) {
-  const img = !p.image ? "" : p.url
-    ? `<img data-pid="${esc(p.id)}" src="${p.url}" alt="">`
-    : `<img data-pid="${esc(p.id)}" alt="">`
-  return `<div class="th t${tint(p.id)}" data-act="photo" data-id="${esc(p.id)}">${img}</div>`
-}
-
-function photoCols() { return wide() ? 5 : 3 }
-
-function monthHeight(n, tile, cols) {
-  const gap = 2
-  const rows = Math.max(1, Math.ceil(n / cols))
-  return rows * tile + (rows - 1) * gap
-}
-
-function fillPhotoWindow() {
-  const scroller = document.getElementById("scroller")
-  if (!scroller) return
-  const ph = photos()
-  const cols = photoCols()
-  const cw = scroller.clientWidth
-  if (!cw) return
-  const gap = 2
-  const tile = (cw - gap * (cols - 1)) / cols
-  const pad = scroller.clientHeight * 1.5
-  const top = scroller.scrollTop - pad
-  const bot = scroller.scrollTop + scroller.clientHeight + pad
-  let y = 0
-  for (const section of scroller.children) {
-    const n = Number(section.dataset.n) || 0
-    const h = monthHeight(n, tile, cols)
-    if (section.style.height !== h + "px") section.style.height = h + "px"
-    const show = y + h >= top && y <= bot
-    if (show) {
-      if (section.dataset.on !== "1") {
-        const mo = ph.monthByLabel.get(section.dataset.label)
-        if (mo) {
-          section.firstElementChild.innerHTML = mo.items.map(tileHTML).join("")
-          section.dataset.on = "1"
-        }
-      }
-    } else if (section.dataset.on === "1") {
-      section.firstElementChild.innerHTML = ""
-      section.dataset.on = "0"
-    }
-    y += h
-  }
-}
-
-function paintPhotos(main) {
-  const ph = photos()
-  const y0 = ph.years[0] || ""
-  main.innerHTML = `<div class="photos">
-    <div class="view" id="scroller">${ph.months.map((mo) => `<div data-label="${esc(mo.label)}" data-n="${mo.items.length}">
-      <div class="mosaic p"></div>
-    </div>`).join("")}</div>
-    <div class="rail" id="rail">${ph.years.map((yr) => `<div class="rail-y${yr === y0 ? " on" : ""}" style="flex:${ph.yearCounts[yr] || 1}"><span>${railLabel(yr, ph)}</span></div>`).join("")}</div>
-    <div class="chip-date" style="top:${CHIP}px">${ph.months[0] ? esc(ph.months[0].label) : ""}</div>
-    <div class="chip-mark" style="top:${CHIP - 2}px"></div>
-  </div>`
-  const scroller = main.querySelector("#scroller")
-  scroller.addEventListener("scroll", () => onPhotoScroll(scroller), { passive: true })
-  const rail = main.querySelector("#rail")
-  const onRail = (e) => {
-    const row = e.target.closest?.(".rail-y")
-    if (row && !(e.clientY > 0)) {
-      seekYear([...rail.querySelectorAll(".rail-y")].indexOf(row), 0.5)
-      return
-    }
-    seek(e)
-  }
-  rail.addEventListener("pointerdown", (e) => { rail.setPointerCapture?.(e.pointerId); seek(e) })
-  rail.addEventListener("mousedown", onRail)
-  rail.addEventListener("click", onRail)
-  rail.addEventListener("pointermove", (e) => { hoverRail(e); if (e.buttons) seek(e) })
-  rail.addEventListener("pointerenter", hoverRail)
-  rail.addEventListener("pointerleave", (e) => {
-    const chip = main.querySelector(".chip-date")
-    if (e.pointerType === "mouse") {
-      if (chip) delete chip.dataset.hover
-      onPhotoScroll(scroller)
-    } else {
-      setTimeout(() => { if (chip) delete chip.dataset.hover; onPhotoScroll(scroller) }, 700)
-    }
-  })
-  requestAnimationFrame(() => { fillPhotoWindow(); onPhotoScroll(scroller) })
+    <button class="ghost" data-act="${apps[state.app]?.searchAct || "search"}" aria-label="Search">${icon("search")}</button>`
 }
 
 function paintPalette(overlay) {
@@ -498,6 +270,7 @@ function paintPalette(overlay) {
   const h = paletteHits(state.query, state.entries)
   const hits = `${h.go.length ? `<div class="grp">Go to</div>` : ""}
     ${h.go.map((x, i) => `<button class="${i === 0 && !state.query ? "hit on" : "hit"}" data-act="go" data-app="${x.app}"><span>${esc(x.name)}</span></button>`).join("")}
+    ${Object.values(apps).map((a) => a.palette?.(state.query.trim()) ?? "").join("")}
     ${h.files.length ? `<div class="grp">Files</div>` : ""}
     ${h.files.map((f) => `<button class="hit" data-act="open-file" data-id="${esc(f.id)}" data-name="${esc(f.name)}"><span>${esc(f.path)}</span><span class="k">${pretty(f.size)}</span></button>`).join("")}
     ${h.cmds.length ? `<div class="grp">Commands</div>` : ""}
@@ -507,10 +280,11 @@ function paintPalette(overlay) {
     const q = box.querySelector(".q")
     const keep = q === document.activeElement
     const pos = q?.selectionStart
-    const rest = box.querySelectorAll(".grp, .hit")
+    const rest = box.querySelectorAll(".grp, .hit, .ph-grid")
     rest.forEach((n) => n.remove())
     box.insertAdjacentHTML("beforeend", hits)
     if (keep && q) { q.focus(); if (pos != null) q.setSelectionRange(pos, pos) }
+    for (const a of Object.values(apps)) a.fillPalette?.(overlay)
     painted.query = state.query
     return
   }
@@ -522,284 +296,17 @@ function paintPalette(overlay) {
       ${hits}
     </div>`
   overlay.querySelector(".q")?.focus()
+  for (const a of Object.values(apps)) a.fillPalette?.(overlay)
 }
 
-function railLabel(year, ph) {
-  const h = ((ph.yearCounts[year] || 0) / (ph.total || 1)) * ((document.getElementById("rail")?.clientHeight || innerHeight) - CHIP)
-  return h > 15 || year === ph.years[0] || year === ph.years.at(-1) ? year : ""
-}
-
-function railRows() {
-  return [...document.querySelectorAll("#rail .rail-y")]
-}
-
-function railPoint(y) {
-  const { years } = photos()
-  const rows = railRows()
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i].getBoundingClientRect()
-    if (y < r.top) return { year: years[i], m: 12, within: 0 }
-    if (y < r.bottom) {
-      const slice = Math.min(11.999, ((y - r.top) / Math.max(1, r.height)) * 12)
-      return { year: years[i], m: 12 - Math.floor(slice), within: slice % 1 }
-    }
-  }
-  return { year: years.at(-1), m: 1, within: 1 }
-}
-
-function railY(year, m, within) {
-  const { years } = photos()
-  const i = years.indexOf(year)
-  if (i < 0) return CHIP
-  const r = railRows()[i]?.getBoundingClientRect()
-  if (!r) return CHIP
-  return r.top + ((12 - m + within) / 12) * r.height
-}
-
-function seekYear(i, frac) {
-  const { years } = photos()
-  const year = years[i]
-  const el = document.getElementById("scroller")
-  if (!year || !el) return
-  const sections = [...el.querySelectorAll(`[data-label$=" ${year}"]`)]
-  if (!sections.length) return
-  const start = sections[0].offsetTop
-  const end = sections.at(-1).offsetTop + sections.at(-1).offsetHeight
-  el.scrollTop = Math.max(0, start + frac * (end - start) - 80)
-}
-
-function seek(event) {
-  event.preventDefault?.()
-  const el = document.getElementById("scroller")
-  const { years, by } = photos()
-  const rows = railRows()
-  if (!el || !rows.length) return
-  if (event.clientY < rows[0].getBoundingClientRect().top) return
-  const { year, m, within } = railPoint(event.clientY)
-  const months = Object.keys(by[year] || {}).map(Number)
-  const exact = months.includes(m)
-  const target = exact ? m : Math.max(...months.filter((x) => x < m), -1)
-  let section
-  if (target > 0) section = el.querySelector(`[data-label="${MONTHS_SHORT[target - 1]} ${year}"]`)
-  else {
-    const next = years[years.indexOf(year) + 1]
-    section = next ? el.querySelector(`[data-label$=" ${next}"]`) : null
-  }
-  if (!section) return
-  el.scrollTop = Math.max(0, section.offsetTop + (exact ? within * section.offsetHeight : 0) - 80)
-}
-
-function hoverRail(event) {
-  const { year, m } = railPoint(event.clientY)
-  if (!year) return
-  const rail = document.getElementById("rail")
-  const top = rail?.getBoundingClientRect().top || 0
-  const y = Math.max(CHIP, Math.min(event.clientY - top, rail?.clientHeight || innerHeight))
-  const chip = document.querySelector(".chip-date")
-  const mark = document.querySelector(".chip-mark")
-  if (chip) {
-    chip.dataset.hover = "1"
-    chip.textContent = `${MONTHS_SHORT[m - 1]} ${year}`
-    chip.style.top = y + "px"
-  }
-  if (mark) mark.style.top = (y - 2) + "px"
-}
-
-function onPhotoScroll(el) {
-  fillPhotoWindow()
-  const marker = el.scrollTop + 80
-  let label = ""
-  let progress = 0
-  for (const section of el.querySelectorAll("[data-label]")) {
-    if (section.offsetTop <= marker) {
-      label = section.dataset.label
-      progress = Math.min(1, (marker - section.offsetTop) / Math.max(1, section.offsetHeight))
-    }
-  }
-  const chip = document.querySelector(".chip-date")
-  const mark = document.querySelector(".chip-mark")
-  const hdrPlace = document.querySelector(".hdr .place")
-  if (label) {
-    const [short, year] = label.split(" ")
-    const m = MONTHS_SHORT.indexOf(short) + 1
-    if (m) {
-      if (hdrPlace && !chip?.dataset.hover) hdrPlace.textContent = `${MONTHS[m - 1]} ${year}`
-      const y = railY(year, m, progress)
-      const rail = document.getElementById("rail")
-      const top = rail?.getBoundingClientRect().top || 0
-      const pill = Math.max(CHIP, y - top)
-      if (chip && !chip.dataset.hover) {
-        chip.textContent = label
-        chip.style.top = pill + "px"
-      }
-      if (mark && !chip?.dataset.hover) mark.style.top = (pill - 2) + "px"
-      for (const n of document.querySelectorAll("#rail .rail-y")) {
-        n.classList.toggle("on", n.textContent.trim() === year || n.querySelector("span")?.textContent === year)
-      }
-    }
-  }
-  sweepSoon()
-}
-
-// --- thumbs ---
-
-const pendingThumbs = new Set()
-let sweepTimer = null
-const thumbQ = []
-let thumbActive = 0
-function sweepSoon() { clearTimeout(sweepTimer); sweepTimer = setTimeout(sweep, 50) }
-function sweep() {
-  const el = document.getElementById("scroller")
-  if (!el) return
-  for (const img of el.querySelectorAll("img[data-pid]")) {
-    if (img.getAttribute("src") || img._p) continue
-    const p = findPhoto(img.dataset.pid)
-    if (!p) continue
-    img._p = p
-    pendingThumbs.add(img)
-  }
-  for (const img of [...pendingThumbs]) {
-    if (!img.isConnected) { pendingThumbs.delete(img); continue }
-    const r = img.getBoundingClientRect()
-    if (r.bottom > -600 && r.top < innerHeight + 600) {
-      pendingThumbs.delete(img)
-      enqueueThumb(img, img._p)
-    }
-  }
-}
-function enqueueThumb(el, p) {
-  if (!p || p.url || p._q) return
-  p._q = true
-  thumbQ.push([el, p])
-  pumpThumbs()
-}
-function pumpThumbs() {
-  while (thumbActive < 3 && thumbQ.length) {
-    const [el, p] = thumbQ.shift()
-    thumbActive++
-    loadThumb(el, p).catch(() => { p._q = false }).finally(() => { thumbActive--; pumpThumbs() })
-  }
-}
-async function loadThumb(el, p) {
-  let bytes
-  try { bytes = await drive.get(`/t/${p.id}`) }
-  catch (e) {
-    if (e.status !== 404) throw e
-    const t = await shrink(new Blob([await drive.get(`/o/${p.id}`)]), 512)
-    bytes = new Uint8Array(await t.arrayBuffer())
-    drive.put(`/t/${p.id}`, bytes).catch(() => {})
-  }
-  p.url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
-  if (el.isConnected) el.src = p.url
-}
-async function shrink(blob, max) {
-  const bmp = await createImageBitmap(blob)
-  const s = Math.min(1, max / Math.max(bmp.width, bmp.height))
-  const canvas = new OffscreenCanvas(Math.round(bmp.width * s), Math.round(bmp.height * s))
-  canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height)
-  bmp.close()
-  return canvas.convertToBlob({ type: "image/jpeg", quality: 0.8 })
-}
-function findPhoto(id) {
-  return photos().byId.get(id)
-}
-
-async function openPhoto(id) {
-  const p = findPhoto(id)
-  if (!p || (!p.image && !p.video)) return
-  const overlay = document.createElement("div")
-  overlay.className = "lightbox"
-  const media = document.createElement(p.video ? "video" : "img")
-  if (p.video) { media.controls = true; media.autoplay = true }
-  overlay.appendChild(media)
-  overlay.onclick = (e) => e.target === overlay && overlay.remove()
-  document.body.appendChild(overlay)
-  if (p.url) media.src = p.url
-  try {
-    const bytes = await drive.get(`/o/${p.id}`)
-    media.src = URL.createObjectURL(new Blob([bytes], { type: p.video ? "video/mp4" : "image/jpeg" }))
-  } catch (e) { alert(e.message) }
-}
-
-async function openBlob(id, name) {
-  try {
-    const bytes = await drive.get(`/o/${id}`)
-    const a = document.createElement("a")
-    a.href = URL.createObjectURL(new Blob([bytes]))
-    a.download = name
-    a.click()
-  } catch (e) { alert(e.message) }
-}
-
-// --- events ---
-
-$app.addEventListener("click", (e) => {
-  const t = e.target.closest("[data-act], .q-row, .crumb, .go, .alt, .sw-row")
-  if (!t) return
-  const act = t.dataset.act
-  if (act === "unlock") { doUnlock(); return }
-  if (act === "recover") { doRecover(); return }
-  if (act === "recovery") {
-    dispatch({ type: "palette", open: false })
-    drive.revoke("recovery").catch(() => {}).then(() => drive.makeRecovery()).then((code) => alert(code)).catch((e) => alert(e.message))
-    return
-  }
-  if (act === "enroll") {
-    dispatch({ type: "palette", open: false })
-    drive.enroll(navigator.platform || "device")
-      .then(() => { state.creds++; render() })
-      .catch((e) => { if (!cancelled(e)) alert(e.message) })
-    return
-  }
-  if (act === "code") { dispatch({ type: "session", session: "code", err: "" }); return }
-  if (act === "back-lock") { pending = null; state.code = ""; dispatch({ type: "session", session: "locked", err: "" }); return }
-  if (act === "up") { dispatch({ type: "up" }); return }
-  if (act === "search") { dispatch({ type: "palette", open: true }); return }
-  if (act === "palette-off") { dispatch({ type: "palette", open: false }); return }
-  if (act === "go") { dispatch({ type: "go", app: t.dataset.app, path: t.dataset.app === "files" ? "/" : undefined }); return }
-  if (act === "upload") { dispatch({ type: "palette", open: false }); document.getElementById("pick").click(); return }
-  if (act === "backup") { doBackup(); return }
-  if (act === "freeup") { doFreeup(); return }
-  if (act === "sync-folder") { doAddFolder(); return }
-  if (act === "open-file") { dispatch({ type: "palette", open: false }); openBlob(t.dataset.id, t.dataset.name); return }
-  if (act === "photo") { openPhoto(t.dataset.id); return }
-  if (t.classList.contains("crumb") && t.dataset.path) { dispatch({ type: "go", app: "files", path: t.dataset.path }); return }
-  if (t.classList.contains("q-row")) {
-    if (t.dataset.dir === "1") dispatch({ type: "go", app: "files", path: t.dataset.path })
-    else openBlob(t.dataset.id, t.dataset.name)
-    return
-  }
-  if (t.classList.contains("sw-row") && t.dataset.app) {
-    dispatch({ type: "go", app: t.dataset.app, path: t.dataset.app === "files" ? "/" : undefined })
-  }
-})
-
-$app.addEventListener("input", (e) => {
-  if (e.target.classList.contains("field")) state.code = e.target.value
-  if (e.target.classList.contains("q")) dispatch({ type: "query", value: e.target.value })
-})
-
-$app.addEventListener("keydown", (e) => {
-  if (e.target.classList.contains("field") && e.key === "Enter") { e.preventDefault(); doRecover() }
-})
-
-window.addEventListener("keydown", (e) => {
-  if ((e.metaKey || e.ctrlKey) && e.key === "k") {
-    e.preventDefault()
-    if (state.session === "unlocked") dispatch({ type: "palette", open: !state.palette })
-  }
-  if (e.key === "Escape" && state.palette) dispatch({ type: "palette", open: false })
-})
-
-document.getElementById("pick").addEventListener("change", upload)
-setInterval(() => (pendingThumbs.size) && sweep(), 500)
-
-// --- session ---
+// --- § services: session, thumbs, sync, backup — shared by every app ---
 
 async function doUnlock(auto = false) {
   if (unlocking) return
   unlocking = true
   dispatch({ type: "err", err: "" })
+  await healthReady // create-vs-unlock branches on creds/recovery
+  await passkeyReady
   pending = null
   try {
     if (drive.hasFiles() && !nativeMiss) {
@@ -894,6 +401,7 @@ async function doRecover() {
 let offerEnroll = false
 async function offerPasskey() {
   try {
+    await passkeyReady
     if (!state.canPasskey) return
     const mine = localStorage.driveCredId
     if (mine && (await drive.creds()).some((c) => c.id === mine)) return
@@ -922,15 +430,19 @@ async function boot() {
   const fp = await drive.fingerprint()
   const cacheKey = `driveIndex:${fp}`
   for (const k of Object.keys(localStorage)) if (k.startsWith("driveIndex") && k !== cacheKey) localStorage.removeItem(k)
-  try {
-    const cached = JSON.parse(localStorage[cacheKey] || "null")
-    if (cached?.entries) state.entries = cached.entries
-  } catch {}
+  try { for (const k of await caches.keys()) if (k.startsWith("drv-thumbs-") && k !== `drv-thumbs-${fp}`) caches.delete(k) } catch {}
+  let cached = null
+  try { cached = JSON.parse(localStorage[cacheKey] || "null") } catch {}
+  if (cached?.entries) { state.entries = cached.entries; render(); performance.mark("boot:cache-paint") } // instant paint; store truth below
   const res = await drive.loadDrive()
-  state.entries = res.entries
   driveVersion = res.version
-  try { localStorage[cacheKey] = JSON.stringify({ entries: res.entries }) } catch {}
-  drive.publishDisk?.(res.entries)?.catch(() => {})
+  // Same version as the painted cache: keep object identity (thumb blob URLs live on).
+  if (!(cached?.entries && cached.version === res.version)) {
+    state.entries = res.entries
+    render()
+  }
+  try { localStorage[cacheKey] = JSON.stringify({ entries: res.entries, version: res.version }) } catch {}
+  drive.publishDisk?.(state.entries)?.catch(() => {})
   if (!res.hadIndex || res.delta >= 50) drive.compact(res.entries, res.version).catch(() => {})
 }
 
@@ -940,7 +452,7 @@ async function upload(event) {
   if (!files.length) return
   let n = 0
   for (const f of files) {
-    dispatch({ type: "busy", text: `Encrypting ${++n}/${files.length}…` })
+    dispatch({ type: "busy", text: `Encrypting ${++n}/${files.length}` })
     try {
       const bytes = new Uint8Array(await f.arrayBuffer())
       const when = f.lastModified || Date.now()
@@ -952,6 +464,117 @@ async function upload(event) {
     } catch (e) { alert(`${f.name}: ${e.message}`); break }
   }
   dispatch({ type: "busy", text: "" })
+}
+
+// Decrypted-thumb cache (Cache API), namespaced by MK fingerprint like the index
+// cache: disposable, plaintext-on-device after unlock — same doctrine as driveIndex.
+let thumbStore = null
+async function thumbCache() {
+  if (thumbStore !== null) return thumbStore
+  try { thumbStore = await caches.open(`drv-thumbs-${await drive.fingerprint()}`) }
+  catch { thumbStore = undefined }
+  return thumbStore
+}
+// Placeholder: ≤8px RGB packed [w, h, rgb…] → b64, ~70 chars carried by the journal
+// entry (op meta) — the whole library's blurry grid ships inside .index, zero requests.
+function phOf(bmp) {
+  const s = 8 / Math.max(bmp.width, bmp.height)
+  const w = Math.max(1, Math.round(bmp.width * s))
+  const h = Math.max(1, Math.round(bmp.height * s))
+  const c = new OffscreenCanvas(w, h)
+  const ctx = c.getContext("2d")
+  ctx.drawImage(bmp, 0, 0, w, h)
+  const d = ctx.getImageData(0, 0, w, h).data
+  const out = new Uint8Array(2 + w * h * 3)
+  out[0] = w
+  out[1] = h
+  for (let i = 0, o = 2; i < d.length; i += 4) { out[o++] = d[i]; out[o++] = d[i + 1]; out[o++] = d[i + 2] }
+  return drive.b64enc(out)
+}
+function phUrl(p) {
+  if (p.phU !== undefined) return p.phU
+  try {
+    const b = drive.b64dec(p.ph)
+    const w = b[0], h = b[1]
+    const c = document.createElement("canvas")
+    c.width = w
+    c.height = h
+    const img = new ImageData(w, h)
+    for (let i = 2, o = 0; o < img.data.length; i += 3) { img.data[o++] = b[i]; img.data[o++] = b[i + 1]; img.data[o++] = b[i + 2]; img.data[o++] = 255 }
+    c.getContext("2d").putImageData(img, 0, 0)
+    p.phU = c.toDataURL("image/png")
+  } catch { p.phU = "" }
+  return p.phU
+}
+// Stage ph patches locally, journal them in one batched { op: "meta", m } record —
+// thousands of backfilled placeholders cost a handful of journal files, not one each.
+let phPatch = {}
+let phTimer = null
+function stagePh(id, ph) {
+  const e = state.entries[id]
+  if (e && !e.ph) e.ph = ph
+  const p = apps.photos?.find?.(id)
+  if (p && !p.ph) p.ph = ph
+  phPatch[id] = { ph }
+  clearTimeout(phTimer)
+  phTimer = setTimeout(flushPh, 4000)
+  if (Object.keys(phPatch).length >= 64) flushPh()
+}
+async function flushPh() {
+  clearTimeout(phTimer)
+  const m = phPatch
+  phPatch = {}
+  if (!Object.keys(m).length) return
+  try { await drive.journal({ op: "meta", m }) } catch { Object.assign(phPatch, m) }
+}
+// Generate grid thumb (384px q0.7 ≈ Google-grid weight) + placeholder from the original.
+async function genThumb(id) {
+  const bmp = await createImageBitmap(new Blob([await drive.get(`/o/${id}`)]))
+  stagePh(id, phOf(bmp))
+  const t = await scaleBlob(bmp, 384, 0.7)
+  bmp.close()
+  const bytes = new Uint8Array(await t.arrayBuffer())
+  drive.put(`/t/${id}`, bytes).catch(() => {})
+  return bytes
+}
+let firstThumbAt = false
+// Cache/store thumb, or null when not minted yet — never falls back to the original.
+async function thumbOnlyBytes(p) {
+  const cache = await thumbCache()
+  const key = `/t/${p.id}`
+  const hit = cache && await cache.match(key).catch(() => null)
+  if (hit) return new Uint8Array(await hit.arrayBuffer())
+  let bytes
+  try { bytes = await drive.get(key) }
+  catch (e) {
+    if (e.status !== 404) throw e
+    return null
+  }
+  cache?.put(key, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
+  return bytes
+}
+async function thumbBytes(p) {
+  const got = await thumbOnlyBytes(p)
+  if (got) return got
+  const bytes = await genThumb(p.id)
+  const cache = await thumbCache()
+  cache?.put(`/t/${p.id}`, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
+  return bytes
+}
+async function loadThumb(el, p) {
+  const bytes = await thumbBytes(p)
+  p.url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
+  if (el.isConnected) {
+    el.onload = () => el.classList.add("on")
+    el.src = p.url
+  }
+  if (!firstThumbAt) { firstThumbAt = true; performance.mark("photos:first-thumb") }
+}
+async function scaleBlob(bmp, max, quality) {
+  const s = Math.min(1, max / Math.max(bmp.width, bmp.height))
+  const canvas = new OffscreenCanvas(Math.round(bmp.width * s), Math.round(bmp.height * s))
+  canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height)
+  return canvas.convertToBlob({ type: "image/jpeg", quality })
 }
 
 // --- sync: poll the journal so every device converges; the app backs up photos and synced folders ---
@@ -980,7 +603,40 @@ function adopt(entries) {
 async function saveObject(bytes, path, mtime) {
   const id = drive.randId()
   await drive.put(`/o/${id}`, bytes)
-  await drive.journal({ op: "put", id, path, size: bytes.length, mtime })
+  let ph
+  if (IMAGE.test(path)) {
+    // Thumb + placeholder at upload: kills the later 404 → full-download fallback.
+    try {
+      const bmp = await createImageBitmap(new Blob([bytes]))
+      ph = phOf(bmp)
+      const t = await scaleBlob(bmp, 384, 0.7)
+      bmp.close()
+      await drive.put(`/t/${id}`, new Uint8Array(await t.arrayBuffer()))
+    } catch { ph = undefined } // undecodable here (HEIC…): thumb stays lazy
+  }
+  await drive.journal({ op: "put", id, path, size: bytes.length, mtime, ...(ph ? { ph } : {}) })
+  return id
+}
+
+// Large media: seal straight from a native file in 64 KiB chunks; only ~4 MiB
+// buffers cross the bridge, so the WebView process never holds a whole video.
+const STREAM_MIN = 8 << 20
+function nativeReader(fileId) {
+  let buf = null, base = 0
+  return async (o, want) => {
+    if (!buf || o < base || o + want > base + buf.length) {
+      const r = await drive.nativeCall("filesRead", { id: fileId, offset: o, length: Math.max(want, 4 << 20) })
+      buf = drive.b64dec(typeof r === "string" ? r : r.body)
+      base = o
+    }
+    return buf.subarray(o - base, o - base + want)
+  }
+}
+
+async function saveStream(fileId, size, path, mtime) {
+  const id = drive.randId()
+  await drive.putReader(`/o/${id}`, size, nativeReader(fileId))
+  await drive.journal({ op: "put", id, path, size, mtime })
   return id
 }
 
@@ -1006,12 +662,16 @@ async function syncFolders() {
       const path = `/${t.name}/${f.relpath}`
       const cur = have.get(path)
       if (cur && (cur.size === f.size || cur.mtime >= f.mtime)) continue
-      const r = await drive.nativeCall("filesRead", { id: f.id })
-      const bytes = drive.b64dec(typeof r === "string" ? r : r.body)
       const mtime = f.mtime || Date.now()
-      const id = await saveObject(bytes, path, mtime)
+      let id
+      if (f.size > STREAM_MIN) {
+        id = await saveStream(f.id, f.size, path, mtime)
+      } else {
+        const r = await drive.nativeCall("filesRead", { id: f.id })
+        id = await saveObject(drive.b64dec(typeof r === "string" ? r : r.body), path, mtime)
+      }
       if (cur) await drive.journal({ op: "rm", id: cur.id })
-      const entries = { ...state.entries, [id]: { path, size: bytes.length, mtime } }
+      const entries = { ...state.entries, [id]: { path, size: f.size, mtime } }
       if (cur) delete entries[cur.id]
       adopt(entries)
     }
@@ -1032,28 +692,65 @@ async function syncTick(force = false) {
 setInterval(() => syncTick(), SYNC_MS)
 document.addEventListener("visibilitychange", () => { if (!document.hidden) syncTick() })
 
+let mediaBusy = false // one photo pipeline at a time: a second tap must not stack a run
 async function doBackup() {
   dispatch({ type: "palette", open: false })
+  if (mediaBusy) return
+  mediaBusy = true
   await drive.nativeCall("bgStart", { title: "Backup in progress" }).catch(() => {})
   try {
     const list = (await drive.photosCall("photosList")) || []
     const have = new Set(Object.values(state.entries).map((e) => e.path))
     const todo = list.filter((a) => !have.has(photoPath(a)))
-    let n = 0
-    for (const a of todo) {
-      dispatch({ type: "busy", text: `Backing up ${++n}/${todo.length}…` })
-      const r = await drive.photosCall("photosRead", { id: a.id })
-      const bytes = drive.b64dec(typeof r === "string" ? r : r.body)
+    // Weak-RTT networks: latency dominates, so keep 4 items in flight (journal
+    // writers never collide by design) and repaint in batches, not per photo.
+    const CONC = 4
+    let started = 0, done = 0
+    const failed = []
+    const batch = {}
+    const backupOne = async (a) => {
       const mtime = a.mtime || Date.now()
-      const id = await saveObject(bytes, photoPath(a), mtime)
-      adopt({ ...state.entries, [id]: { path: photoPath(a), size: bytes.length, mtime } })
+      const path = photoPath(a)
+      let id, size
+      const exp = drive.hasFiles() && (await drive.photosCall("photosExport", { id: a.id }).catch(() => null))
+      if (exp) {
+        try {
+          if (exp.size > STREAM_MIN) {
+            id = await saveStream(exp.path, exp.size, path, mtime)
+          } else {
+            const r = await drive.nativeCall("filesRead", { id: exp.path })
+            id = await saveObject(drive.b64dec(typeof r === "string" ? r : r.body), path, mtime)
+          }
+          size = exp.size
+        } finally { await drive.nativeCall("tempRm", { id: exp.id }).catch(() => {}) }
+      } else {
+        const r = await drive.photosCall("photosRead", { id: a.id })
+        const bytes = drive.b64dec(typeof r === "string" ? r : r.body)
+        size = bytes.length
+        id = await saveObject(bytes, path, mtime)
+      }
+      batch[id] = { path, size, mtime }
     }
+    await Promise.all(Array.from({ length: Math.min(CONC, todo.length) }, async () => {
+      while (started < todo.length) {
+        const a = todo[started++]
+        try { await backupOne(a) } catch (e) {
+          if (cancelled(e)) throw e
+          failed.push(`${a.name}: ${e.message}`) // flaky network: keep going, report at the end
+        }
+        dispatch({ type: "busy", text: `Backing up ${++done}/${todo.length}` })
+        if (done % 8 === 0) adopt({ ...state.entries, ...batch })
+      }
+    }))
+    adopt({ ...state.entries, ...batch })
     dispatch({ type: "busy", text: "" })
-    alert(todo.length ? `Backed up ${todo.length} items.` : "Everything is backed up.")
+    if (failed.length) alert(`Backed up ${todo.length - failed.length}/${todo.length}.\nFailed:\n${failed.slice(0, 5).join("\n")}${failed.length > 5 ? `\n…and ${failed.length - 5} more` : ""}`)
+    else alert(todo.length ? `Backed up ${todo.length} items.` : "Everything is backed up.")
   } catch (e) {
     dispatch({ type: "busy", text: "" })
     if (!cancelled(e)) alert(e.message)
   } finally {
+    mediaBusy = false
     await drive.nativeCall("bgEnd").catch(() => {})
   }
 }
@@ -1061,6 +758,8 @@ async function doBackup() {
 // Delete local media ONLY after the drive object is re-checked present (GET).
 async function doFreeup() {
   dispatch({ type: "palette", open: false })
+  if (mediaBusy) return
+  mediaBusy = true
   try {
     const list = (await drive.photosCall("photosList")) || []
     const have = byPath(state.entries)
@@ -1069,7 +768,7 @@ async function doFreeup() {
     for (const a of list) {
       const cur = have.get(photoPath(a))
       if (!cur) continue
-      dispatch({ type: "busy", text: `Verifying ${++n}…` })
+      dispatch({ type: "busy", text: `Verifying ${++n}/${list.length}` })
       if (await drive.exists(`/o/${cur.id}`).catch(() => false)) safe.push(a.id)
     }
     dispatch({ type: "busy", text: "" })
@@ -1079,7 +778,7 @@ async function doFreeup() {
   } catch (e) {
     dispatch({ type: "busy", text: "" })
     if (!cancelled(e)) alert(e.message)
-  }
+  } finally { mediaBusy = false }
 }
 
 async function doAddFolder() {
@@ -1102,10 +801,893 @@ function stripCodeParam() {
   history.replaceState({}, "", u.pathname + u.search + u.hash)
 }
 
-try {
-  state.canPasskey = !!drive.nativeKind() || (!!window.PublicKeyCredential && (await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()))
-} catch { state.canPasskey = false }
+// Lazy: isUVPAA is an OS call — only the lock flow needs it, never first paint.
+const passkeyReady = (async () => {
+  try {
+    state.canPasskey = !!drive.nativeKind() || (!!window.PublicKeyCredential && (await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()))
+  } catch { state.canPasskey = false }
+})()
 
+// --- § explorer: file browser + preview + viewer (core — the default app) ---
+
+function prefixOf(cwd) {
+  return cwd === "/" ? "/" : cwd.replace(/\/$/, "") + "/"
+}
+
+function rowsAt(cwd, entries) {
+  const prefix = prefixOf(cwd)
+  const dirs = new Map()
+  const files = []
+  for (const [id, e] of Object.entries(entries)) {
+    const path = e.path || ""
+    const rest = cwd === "/"
+      ? path.replace(/^\//, "")
+      : path.startsWith(prefix) && path !== cwd ? path.slice(prefix.length) : ""
+    if (!rest) continue
+    const i = rest.indexOf("/")
+    if (i < 0) files.push({ ...e, id, name: rest, dir: false })
+    else dirs.set(rest.slice(0, i), (dirs.get(rest.slice(0, i)) || 0) + 1)
+  }
+  const dirRows = [...dirs.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([name, n]) => ({
+    name, dir: true, n, path: (cwd === "/" ? "" : cwd.replace(/\/$/, "")) + "/" + name,
+  }))
+  files.sort((a, b) => a.name.localeCompare(b.name))
+  return [...dirRows, ...files]
+}
+
+function cols(path, entries, isWide) {
+  const segs = path.split("/").filter(Boolean)
+  if (!isWide || !segs.length) return [{ path, rows: rowsAt(path, entries) }]
+  const out = [{ path: "/", rows: rowsAt("/", entries) }]
+  let acc = ""
+  for (const s of segs) {
+    acc += "/" + s
+    out.push({ path: acc, rows: rowsAt(acc, entries) })
+  }
+  return out
+}
+
+function crumbs(path) {
+  const segs = path.split("/").filter(Boolean)
+  const parts = [{ name: "Drive", path: "/" }]
+  let acc = ""
+  for (const s of segs) {
+    acc += "/" + s
+    parts.push({ name: s.replace(/^./, (c) => c.toUpperCase()), path: acc })
+  }
+  return parts
+}
+
+function isOnPath(path, cwd) {
+  if (!path || !cwd) return false
+  return cwd === path || cwd.startsWith(path + "/")
+}
+
+function glyph(r) {
+  if (!r.dir) return icon("file")
+  const n = r.name.toLowerCase()
+  if (n === "photos") return icon("photos")
+  if (n === "notes") return icon("notes")
+  if (n === "music") return icon("music")
+  if (n === "videos" || n === "video") return icon("videos")
+  return icon("folder")
+}
+
+function rowHTML(r, on) {
+  const name = r.dir ? r.name.replace(/^./, (c) => c.toUpperCase()) : r.name
+  const meta = r.dir ? String(r.n).replace(/\B(?=(\d{3})+(?!\d))/g, ",") : pretty(r.size)
+  return `<button class="q-row${on ? " on" : ""}" data-dir="${r.dir ? "1" : "0"}" data-path="${esc(r.path || "")}" data-id="${esc(r.id || "")}" data-name="${esc(r.name)}" data-n="${r.n || 0}" data-size="${r.size || 0}">
+    ${glyph(r)}
+    <div class="body"><div class="name">${esc(name)}</div><div class="meta">${esc(meta)}</div></div>
+    <div class="${r.dir ? "chev" : "chev off"}">›</div>
+  </button>`
+}
+
+// --- file preview: pane on wide, overlay on phone; thumbs/ph reused, originals only on demand ---
+
+function kindOf(name) {
+  if (IMAGE.test(name)) return "image"
+  if (VIDEO.test(name)) return "video"
+  if (AUDIO.test(name)) return "audio"
+  if (PDF.test(name)) return "pdf"
+  if (TEXT.test(name)) return "text"
+  return "file"
+}
+
+function previewHTML(id, closable = false) {
+  const e = state.entries[id]
+  if (!e) return ""
+  const name = (e.path || "").split("/").pop() || ""
+  const kind = kindOf(name)
+  const when = e.mtime ? new Date(e.mtime).toLocaleDateString() : ""
+  // image/video open the full original in the lightbox; blur ph paints instantly, thumb crossfades in
+  const media = kind === "image"
+    ? `<div class="th t${tint(id)}" data-act="photo" data-id="${esc(id)}">${e.ph ? `<img class="blur" src="${phUrl(e)}" alt="">` : ""}<img data-fid="${esc(id)}" decoding="async" alt=""></div>`
+    : kind === "video"
+      ? `<div class="th t${tint(id)}" data-act="photo" data-id="${esc(id)}"><div class="pv-glyph">${icon("videos")}</div></div>`
+      : `<div class="th t${tint(id)}"><div class="pv-glyph">${glyph({ dir: false, name })}</div></div>`
+  return `<div class="pv" data-id="${esc(id)}">
+    <div class="pv-body">${media}</div>
+    <div class="pv-head">
+      <div class="body"><div class="pv-name">${esc(name)}</div><div class="pv-meta">${esc(pretty(e.size))}${when ? " · " + esc(when) : ""}</div></div>
+      <button class="go" data-act="download" data-id="${esc(id)}" data-name="${esc(name)}">Download</button>
+      ${closable ? `<button class="ghost" data-act="pv-close" aria-label="Close">✕</button>` : ""}
+    </div>
+  </div>`
+}
+
+// Fill the async part of a painted preview: thumb for images (cache-first, backfills
+// t/<id> via genThumb), original fetch for text/pdf/audio — only on explicit selection.
+async function fillPreview(root, id) {
+  const e = state.entries[id]
+  if (!root || !e) return
+  const name = (e.path || "").split("/").pop() || ""
+  const kind = kindOf(name)
+  try {
+    if (kind === "image") {
+      const bytes = await thumbBytes({ id })
+      const img = root.querySelector(`.pv[data-id="${CSS.escape(id)}"] img[data-fid]`)
+      if (!img?.isConnected) return
+      img.onload = () => img.classList.add("on")
+      img.src = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
+      return
+    }
+    if (kind === "video" || kind === "file") return
+    if (kind === "text" && (e.size ?? 0) > 262144) return // oversized text keeps the tint card
+    const bytes = await drive.get(`/o/${id}`)
+    const body = root.querySelector(`.pv[data-id="${CSS.escape(id)}"] .pv-body`)
+    if (!body?.isConnected) return
+    if (kind === "text") body.innerHTML = `<pre class="pv-text">${esc(new TextDecoder().decode(bytes))}</pre>`
+    else if (kind === "pdf") body.innerHTML = `<iframe class="pv-frame" src="${URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }))}"></iframe>`
+    else body.innerHTML = `<audio controls src="${URL.createObjectURL(new Blob([bytes]))}"></audio>`
+  } catch {}
+}
+
+function paintFiles(main) {
+  const isWide = wide()
+  const cs = cols(state.path, state.entries, isWide)
+  const sel = isWide && state.entries[state.sel] ? state.sel : ""
+  const split = isWide && (cs.length > 1 || sel)
+  const prev = [...main.querySelectorAll("#files-split .pane")].map((p) => p.scrollTop)
+  const panes = cs.map((c) => c.rows.map((r) => rowHTML(r, r.dir ? isOnPath(r.path, state.path) : r.id === sel)).join(""))
+  main.innerHTML = `<div class="view"><div class="${split ? "split" : ""}" id="files-split">
+    ${split
+      ? panes.map((p) => `<div class="pane">${p}</div>`).join("") + (sel ? `<div class="pane pv-pane">${previewHTML(sel)}</div>` : "")
+      : panes[0]}
+  </div></div>`
+  const el = main.querySelector("#files-split")
+  if (split && el) {
+    el.querySelectorAll(".pane").forEach((p, i) => { if (prev[i]) p.scrollTop = prev[i] })
+    el.scrollLeft = el.scrollWidth
+  }
+  if (sel) fillPreview(el, sel)
+}
+
+// Lightbox for any image/video entry (kind derived from the path; the photos
+// section only contributes the warm thumb URL when it is present).
+async function openPhoto(id) {
+  const e = state.entries[id]
+  const name = (e?.path || "").split("/").pop() || ""
+  const video = VIDEO.test(name)
+  if (!e || (!IMAGE.test(name) && !video)) return
+  const overlay = document.createElement("div")
+  overlay.className = "lightbox"
+  const media = document.createElement(video ? "video" : "img")
+  if (video) { media.controls = true; media.autoplay = true }
+  overlay.appendChild(media)
+  overlay.onclick = (ev) => ev.target === overlay && overlay.remove()
+  const back = document.createElement("button")
+  back.className = "ghost lb-back"
+  back.setAttribute("aria-label", "Back")
+  back.innerHTML = icon("back")
+  back.onclick = () => overlay.remove()
+  overlay.appendChild(back)
+  document.body.appendChild(overlay)
+  const warm = apps.photos?.find?.(id)
+  if (warm?.url) media.src = warm.url
+  try {
+    const bytes = await drive.get(`/o/${id}`)
+    if (!video) media.onerror = async () => {
+      // HEIC/TIFF originals Chrome cannot decode: keep the 384px JPEG thumb view.
+      media.onerror = null
+      if (warm?.url) { media.src = warm.url; return }
+      try { media.src = URL.createObjectURL(new Blob([await drive.get(`/t/${id}`)], { type: "image/jpeg" })) } catch {}
+    }
+    media.src = URL.createObjectURL(new Blob([bytes], { type: video ? "video/mp4" : "image/jpeg" }))
+  } catch (err) { alert(err.message) }
+}
+
+async function openBlob(id, name) {
+  try {
+    const bytes = await drive.get(`/o/${id}`)
+    const a = document.createElement("a")
+    a.href = URL.createObjectURL(new Blob([bytes]))
+    a.download = name
+    a.click()
+  } catch (e) { alert(e.message) }
+}
+
+// Wide: select into the preview pane (re-click toggles). Phone: full-screen overlay.
+function openFile(id) {
+  if (wide()) { dispatch({ type: "sel", id }); return }
+  const overlay = document.createElement("div")
+  overlay.className = "lightbox"
+  overlay.innerHTML = previewHTML(id, true)
+  overlay.addEventListener("click", (e) => {
+    const t = e.target.closest("[data-act]")
+    if (!t) { if (e.target === overlay) overlay.remove(); return }
+    if (t.dataset.act === "pv-close") overlay.remove()
+    else if (t.dataset.act === "download") openBlob(t.dataset.id, t.dataset.name)
+    else if (t.dataset.act === "photo") { overlay.remove(); openPhoto(t.dataset.id) }
+  })
+  document.body.appendChild(overlay)
+  fillPreview(overlay, id)
+}
+
+apps.files = {
+  title: "Files",
+  paint: paintFiles,
+  place() {
+    const parts = crumbs(state.path)
+    return parts.map((p, i) => {
+      if (i === 0 && parts.length === 1) return esc(p.name)
+      const sep = i ? `<span class="sep">›</span>` : ""
+      if (i < parts.length - 1) return `${sep}<button class="crumb" data-path="${esc(p.path)}">${esc(p.name)}</button>`
+      return `${sep}<span>${esc(p.name)}</span>`
+    }).join("")
+  },
+  escape() { if (state.sel) dispatch({ type: "sel", id: "" }) },
+}
+
+// ------------------------------------------------------------------
+// Everything below is OPTIONAL. Each § block registers into `apps`;
+// delete a block (or www/seek.js) and the app above still boots —
+// core never references a symbol defined below this line.
+// ------------------------------------------------------------------
+
+// --- § photos: gallery, rail, virtual grid, photo search (meta + seek) ---
+
+function photoMonths(entries) {
+  const by = {}
+  const yearCounts = {}
+  for (const [id, e] of Object.entries(entries)) {
+    const path = e.path || ""
+    const name = path.split("/").pop() || ""
+    const image = IMAGE.test(name)
+    const video = VIDEO.test(name)
+    if (!image && !video) continue
+    const seg = path.match(/^\/photos\/(\d{4})\//)
+    const t = e.t // EXIF taken (ms) — truth; path year + filename date are heuristics for the rest
+    const d = new Date(t || e.mtime || 0)
+    const year = t ? String(d.getFullYear()) : seg ? seg[1] : String(d.getFullYear())
+    const m = (t ? d.getMonth() + 1 : name.match(/^\d{4}-(\d{2})-\d{2}/) ? Number(RegExp.$1) : d.getMonth() + 1) || 1
+    ;(by[year] ||= {})[m] ||= []
+    by[year][m].push({ id, path, size: e.size, mtime: e.mtime, t, cam: e.cam, ph: e.ph, name, image, video })
+    yearCounts[year] = (yearCounts[year] || 0) + 1
+  }
+  const years = Object.keys(by).sort((a, b) => b - a)
+  const months = []
+  for (const year of years) {
+    for (const m of Object.keys(by[year]).map(Number).sort((a, b) => b - a)) {
+      by[year][m].sort((a, b) => (b.t || b.mtime || 0) - (a.t || a.mtime || 0))
+      months.push({ year, m, label: `${MONTHS_SHORT[m - 1]} ${year}`, items: by[year][m] })
+    }
+  }
+  const total = Object.values(yearCounts).reduce((a, b) => a + b, 0)
+  return { by, years, months, yearCounts, total }
+}
+
+let photoCache = null
+function photos() {
+  if (photoCache && photoCache.entries === state.entries) return photoCache
+  const value = photoMonths(state.entries)
+  value.entries = state.entries
+  value.monthByLabel = new Map(value.months.map((mo) => [mo.label, mo]))
+  value.byId = new Map()
+  for (const mo of value.months) for (const p of mo.items) value.byId.set(p.id, p)
+  photoCache = value
+  return value
+}
+
+function findPhoto(id) {
+  return photos().byId.get(id)
+}
+
+function tileHTML(p) {
+  if (!p.image) return `<div class="th t${tint(p.id)}" data-act="photo" data-id="${esc(p.id)}"></div>`
+  const blur = !p.url && p.ph ? `<img class="blur" src="${phUrl(p)}" alt="">` : ""
+  const img = p.url
+    ? `<img data-pid="${esc(p.id)}" src="${p.url}" decoding="async" class="on" alt="">`
+    : `<img data-pid="${esc(p.id)}" decoding="async" alt="">`
+  return `<div class="th t${tint(p.id)}" data-act="photo" data-id="${esc(p.id)}">${blur}${img}</div>`
+}
+
+function photoCols() { return wide() ? 5 : 3 }
+
+function monthHeight(n, tile, cols) {
+  const gap = 2
+  const rows = Math.max(1, Math.ceil(n / cols))
+  return rows * tile + (rows - 1) * gap
+}
+
+function fillPhotoWindow() {
+  const scroller = document.getElementById("scroller")
+  if (!scroller) return
+  const ph = photos()
+  const cols = photoCols()
+  const cw = scroller.clientWidth
+  if (!cw) return
+  const gap = 2
+  const tile = (cw - gap * (cols - 1)) / cols
+  const pad = scroller.clientHeight * 1.5
+  const top = scroller.scrollTop - pad
+  const bot = scroller.scrollTop + scroller.clientHeight + pad
+  let y = 0
+  for (const section of scroller.children) {
+    const n = Number(section.dataset.n) || 0
+    const h = monthHeight(n, tile, cols)
+    if (section.style.height !== h + "px") section.style.height = h + "px"
+    const show = y + h >= top && y <= bot
+    if (show) {
+      if (section.dataset.on !== "1") {
+        const mo = ph.monthByLabel.get(section.dataset.label)
+        if (mo) {
+          section.firstElementChild.innerHTML = mo.items.map(tileHTML).join("")
+          section.dataset.on = "1"
+        }
+      }
+    } else if (section.dataset.on === "1") {
+      section.firstElementChild.innerHTML = ""
+      section.dataset.on = "0"
+    }
+    y += h
+  }
+}
+
+function paintPhotos(main) {
+  const ph = photos()
+  const y0 = ph.years[0] || ""
+  main.innerHTML = `<div class="photos">
+    <div class="view" id="scroller">${ph.months.map((mo) => `<div data-label="${esc(mo.label)}" data-n="${mo.items.length}">
+      <div class="mosaic p"></div>
+    </div>`).join("")}</div>
+    <div class="rail" id="rail">${ph.years.map((yr) => `<div class="rail-y${yr === y0 ? " on" : ""}" style="flex:${ph.yearCounts[yr] || 1}"><span>${railLabel(yr, ph)}</span></div>`).join("")}</div>
+    <div class="chip-date" style="top:${CHIP}px">${ph.months[0] ? esc(ph.months[0].label) : ""}</div>
+    <div class="chip-mark" style="top:${CHIP - 2}px"></div>
+  </div>`
+  const scroller = main.querySelector("#scroller")
+  scroller.addEventListener("scroll", () => onPhotoScroll(scroller), { passive: true })
+  const rail = main.querySelector("#rail")
+  const onRail = (e) => {
+    const row = e.target.closest?.(".rail-y")
+    if (row && !(e.clientY > 0)) {
+      seekYear([...rail.querySelectorAll(".rail-y")].indexOf(row), 0.5)
+      return
+    }
+    railSeek(e)
+  }
+  rail.addEventListener("pointerdown", (e) => { rail.setPointerCapture?.(e.pointerId); railSeek(e) })
+  rail.addEventListener("mousedown", onRail)
+  rail.addEventListener("click", onRail)
+  rail.addEventListener("pointermove", (e) => { hoverRail(e); if (e.buttons) railSeek(e) })
+  rail.addEventListener("pointerenter", hoverRail)
+  rail.addEventListener("pointerleave", (e) => {
+    const chip = main.querySelector(".chip-date")
+    if (e.pointerType === "mouse") {
+      if (chip) delete chip.dataset.hover
+      onPhotoScroll(scroller)
+    } else {
+      setTimeout(() => { if (chip) delete chip.dataset.hover; onPhotoScroll(scroller) }, 700)
+    }
+  })
+  requestAnimationFrame(() => { fillPhotoWindow(); onPhotoScroll(scroller) })
+  performance.mark("photos:grid")
+  setTimeout(backfillThumbs, 5000)
+  setTimeout(() => apps.photos.kick?.(), 8000)
+  // Desktop: the full text stack takes ~3.5 s to warm (tokenizer parse, 172 MB
+  // session, shader compile) — opening the gallery is intent enough to start.
+  // Shells stay lazy (RAM) and warm at search-bar open instead.
+  if (seek?.enabled() && !drive.nativeKind()) setTimeout(() => seek.warmText?.(), 1500)
+}
+
+function railLabel(year, ph) {
+  const h = ((ph.yearCounts[year] || 0) / (ph.total || 1)) * ((document.getElementById("rail")?.clientHeight || innerHeight) - CHIP)
+  return h > 15 || year === ph.years[0] || year === ph.years.at(-1) ? year : ""
+}
+
+function railRows() {
+  return [...document.querySelectorAll("#rail .rail-y")]
+}
+
+function railPoint(y) {
+  const { years } = photos()
+  const rows = railRows()
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i].getBoundingClientRect()
+    if (y < r.top) return { year: years[i], m: 12, within: 0 }
+    if (y < r.bottom) {
+      const slice = Math.min(11.999, ((y - r.top) / Math.max(1, r.height)) * 12)
+      return { year: years[i], m: 12 - Math.floor(slice), within: slice % 1 }
+    }
+  }
+  return { year: years.at(-1), m: 1, within: 1 }
+}
+
+function railY(year, m, within) {
+  const { years } = photos()
+  const i = years.indexOf(year)
+  if (i < 0) return CHIP
+  const r = railRows()[i]?.getBoundingClientRect()
+  if (!r) return CHIP
+  return r.top + ((12 - m + within) / 12) * r.height
+}
+
+function seekYear(i, frac) {
+  const { years } = photos()
+  const year = years[i]
+  const el = document.getElementById("scroller")
+  if (!year || !el) return
+  const sections = [...el.querySelectorAll(`[data-label$=" ${year}"]`)]
+  if (!sections.length) return
+  const start = sections[0].offsetTop
+  const end = sections.at(-1).offsetTop + sections.at(-1).offsetHeight
+  el.scrollTop = Math.max(0, start + frac * (end - start) - 80)
+}
+
+function railSeek(event) {
+  event.preventDefault?.()
+  const el = document.getElementById("scroller")
+  const { years, by } = photos()
+  const rows = railRows()
+  if (!el || !rows.length) return
+  if (event.clientY < rows[0].getBoundingClientRect().top) return
+  const { year, m, within } = railPoint(event.clientY)
+  const months = Object.keys(by[year] || {}).map(Number)
+  const exact = months.includes(m)
+  const target = exact ? m : Math.max(...months.filter((x) => x < m), -1)
+  let section
+  if (target > 0) section = el.querySelector(`[data-label="${MONTHS_SHORT[target - 1]} ${year}"]`)
+  else {
+    const next = years[years.indexOf(year) + 1]
+    section = next ? el.querySelector(`[data-label$=" ${next}"]`) : null
+  }
+  if (!section) return
+  el.scrollTop = Math.max(0, section.offsetTop + (exact ? within * section.offsetHeight : 0) - 80)
+}
+
+function hoverRail(event) {
+  const { year, m } = railPoint(event.clientY)
+  if (!year) return
+  const rail = document.getElementById("rail")
+  const top = rail?.getBoundingClientRect().top || 0
+  const y = Math.max(CHIP, Math.min(event.clientY - top, rail?.clientHeight || innerHeight))
+  const chip = document.querySelector(".chip-date")
+  const mark = document.querySelector(".chip-mark")
+  if (chip) {
+    chip.dataset.hover = "1"
+    chip.textContent = `${MONTHS_SHORT[m - 1]} ${year}`
+    chip.style.top = y + "px"
+  }
+  if (mark) mark.style.top = (y - 2) + "px"
+}
+
+function onPhotoScroll(el) {
+  fillPhotoWindow()
+  const marker = el.scrollTop + 80
+  let label = ""
+  let progress = 0
+  for (const section of el.querySelectorAll("[data-label]")) {
+    if (section.offsetTop <= marker) {
+      label = section.dataset.label
+      progress = Math.min(1, (marker - section.offsetTop) / Math.max(1, section.offsetHeight))
+    }
+  }
+  const chip = document.querySelector(".chip-date")
+  const mark = document.querySelector(".chip-mark")
+  const hdrPlace = document.querySelector(".hdr .place")
+  if (label) {
+    const [short, year] = label.split(" ")
+    const m = MONTHS_SHORT.indexOf(short) + 1
+    if (m) {
+      if (hdrPlace && !chip?.dataset.hover) hdrPlace.textContent = `${MONTHS[m - 1]} ${year}`
+      const y = railY(year, m, progress)
+      const rail = document.getElementById("rail")
+      const top = rail?.getBoundingClientRect().top || 0
+      const pill = Math.max(CHIP, y - top)
+      if (chip && !chip.dataset.hover) {
+        chip.textContent = label
+        chip.style.top = pill + "px"
+      }
+      if (mark && !chip?.dataset.hover) mark.style.top = (pill - 2) + "px"
+      for (const n of document.querySelectorAll("#rail .rail-y")) {
+        n.classList.toggle("on", n.textContent.trim() === year || n.querySelector("span")?.textContent === year)
+      }
+    }
+  }
+  sweepSoon()
+}
+
+// Grid thumb loader: viewport-driven queue over the virtualized mosaic + seek pane.
+const pendingThumbs = new Set()
+let sweepTimer = null
+const thumbQ = []
+let thumbActive = 0
+function sweepSoon() { clearTimeout(sweepTimer); sweepTimer = setTimeout(sweep, 50) }
+function sweep() {
+  const roots = [document.getElementById("scroller"), document.getElementById("seekpane")].filter(Boolean)
+  if (!roots.length) return
+  for (const root of roots) for (const img of root.querySelectorAll("img[data-pid]")) {
+    if (img.getAttribute("src")) continue
+    const p = img._p || findPhoto(img.dataset.pid)
+    if (!p) continue
+    // Re-created tile (month re-rendered mid-load): the blob URL exists, apply it.
+    if (p.url) { img.classList.add("on"); img.src = p.url; continue }
+    img._p = p
+    pendingThumbs.add(img)
+  }
+  for (const img of [...pendingThumbs]) {
+    if (!img.isConnected) { pendingThumbs.delete(img); continue }
+    const r = img.getBoundingClientRect()
+    if (r.bottom > -600 && r.top < innerHeight + 600) {
+      pendingThumbs.delete(img)
+      enqueueThumb(img, img._p)
+    }
+  }
+}
+function enqueueThumb(el, p) {
+  if (!p || p.url || p._q) return
+  p._q = true
+  thumbQ.push([el, p])
+  pumpThumbs()
+}
+function pumpThumbs() {
+  while (thumbActive < 8 && thumbQ.length) {
+    const [el, p] = thumbQ.shift()
+    thumbActive++
+    loadThumb(el, p).catch(() => { p._q = false }).finally(() => { thumbActive--; pumpThumbs() })
+  }
+}
+setInterval(() => (pendingThumbs.size) && sweep(), 500)
+
+// Idle backfill: one /ls of t/ names the missing thumbs; regenerate them one at a
+// time (each PUT is permanent for every device — the 404 storm shrinks to zero).
+let backfillBusy = false
+async function backfillThumbs() {
+  if (backfillBusy) return
+  backfillBusy = true
+  try {
+    const have = new Set((await drive.ls("/t")).map((o) => o.path.slice(3)))
+    const missing = [...photos().byId.values()].filter((p) => p.image && !have.has(p.id))
+    let minted = 0
+    for (const p of missing) {
+      if (!drive.mk || document.hidden) return // re-kicked on next photos paint
+      try {
+        const bytes = await genThumb(p.id)
+        const cache = await thumbCache()
+        cache?.put(`/t/${p.id}`, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
+        // Fresh thumbs sit in the local cache: hand them to seek now instead
+        // of letting them wait for the 5-minute kick (cache-hit, no refetch).
+        if (++minted % 32 === 0) kickSeek()
+      } catch {}
+      await new Promise((r) => setTimeout(r, 1000))
+    }
+    if (minted) kickSeek()
+    // Second pass: thumbed photos without a placeholder — derive ph from the
+    // thumb (~30 KB, cache-first) instead of the multi-MB original.
+    for (const p of [...photos().byId.values()].filter((x) => x.image && !x.ph && have.has(x.id))) {
+      if (!drive.mk || document.hidden) return
+      try {
+        const bmp = await createImageBitmap(new Blob([await thumbBytes(p)]))
+        stagePh(p.id, phOf(bmp))
+        bmp.close()
+      } catch {}
+      await new Promise((r) => setTimeout(r, 250))
+    }
+    await flushPh()
+  } catch {} finally { backfillBusy = false }
+}
+
+// --- photos search: bar covers the header; every keystroke runs the search ---
+
+let photoSeek = { q: "", ids: [] }
+let pqTimer = null
+// Metadata predicates: "2013", "june 2013", "2013-06", "redmi", "redmi 2019" —
+// pure local filter on index fields (t, cam), instant, works without the model.
+// Unrecognized tokens hand the query to the vector search untouched.
+function metaHits(query) {
+  const ph = photos()
+  let year = null, month = null
+  const camToks = []
+  for (const tok of query.toLowerCase().split(/\s+/).filter(Boolean)) {
+    const ym = tok.match(/^((?:19|20)\d{2})(?:-(\d{1,2}))?$/)
+    if (ym) { year = ym[1]; if (ym[2] >= 1 && ym[2] <= 12) month = Number(ym[2]); continue }
+    const mi = tok.length >= 3 ? MONTHS.findIndex((m) => m.toLowerCase().startsWith(tok)) : -1
+    if (mi >= 0) { month = mi + 1; continue }
+    camToks.push(tok)
+  }
+  if (year == null && month == null && !camToks.length) return null
+  // Camera tokens must exist in the library, else it's a semantic query ("cat").
+  if (camToks.length) {
+    const cams = new Set()
+    for (const mo of ph.months) for (const p of mo.items) if (p.cam) cams.add(p.cam.toLowerCase())
+    if (!camToks.every((tok) => [...cams].some((c) => c.includes(tok)))) return null
+  }
+  const ids = []
+  for (const mo of ph.months) {
+    if (year != null && mo.year !== year) continue
+    if (month != null && mo.m !== month) continue
+    for (const p of mo.items) {
+      if (camToks.length && !camToks.every((tok) => (p.cam || "").toLowerCase().includes(tok))) continue
+      ids.push(p.id)
+      if (ids.length >= 150) return ids
+    }
+  }
+  return ids
+}
+function schedulePhotoSeek() {
+  const q = (state.pq || "").trim()
+  clearTimeout(pqTimer)
+  if (!q) return
+  const meta = metaHits(q)
+  if (meta) {
+    photoSeek = { q, ids: meta }
+    paintSeekPane()
+    return
+  }
+  if (!seek?.enabled()) return
+  // 100 ms: compute is ~91 ms warm (28 ms GPU embed + 62 ms scan). Queued
+  // prefixes are skipped before embedding; an in-flight forward (~28 ms)
+  // completes but its scan is skipped — a longer debounce would now dominate
+  // the perceived latency instead of protecting anything.
+  pqTimer = setTimeout(async () => {
+    try {
+      const ids = await seek.search(q, 60)
+      if (!ids || state.app !== "photos" || (state.pq || "").trim() !== q) return
+      photoSeek = { q, ids: ids.filter((id) => findPhoto(id)?.image) }
+      paintSeekPane()
+    } catch (e) {
+      if (state.app !== "photos" || (state.pq || "").trim() !== q) return
+      photoSeek = { q, ids: [], err: e?.message || "search failed" }
+      paintSeekPane()
+    }
+  }, 100)
+}
+// Photo click = similarity: pure hamming on the index, no model, instant — the
+// clicked photo always leads the hits; clicking it again opens it full screen.
+async function seekSimilar(id) {
+  const p = findPhoto(id)
+  const label = (p?.name || "similar").trim()
+  await seek.load().catch(() => {})
+  const ids = [id, ...seek.similar(id, 60).filter((x) => x !== id && findPhoto(x)?.image)]
+  photoSeek = { q: label, ids, sim: id, ...(seek.has(id) ? {} : { note: "This photo isn't indexed yet — it joins as indexing advances." }) }
+  dispatch({ type: "pq", value: label })
+  const inp = document.querySelector(".psearch .pq")
+  if (inp) { inp.value = label; inp.focus() }
+  paintSeekPane()
+}
+function paintSeekPane() {
+  const root = document.querySelector(".photos")
+  const q = state.app === "photos" && state.pq != null ? state.pq.trim() : ""
+  let pane = document.getElementById("seekpane")
+  if (!root || !q) { pane?.remove(); return }
+  if (!pane) {
+    pane = document.createElement("div")
+    pane.id = "seekpane"
+    pane.className = "view seekpane"
+    root.appendChild(pane)
+  }
+  const fresh = photoSeek.q === q
+  if (!seek?.enabled() && !fresh) {
+    pane.dataset.key = "off"
+    pane.innerHTML = seek
+      ? `<div class="seek-note"><button class="go" data-act="seek-on">Enable photo search</button><div>One-time model download; indexing runs on this device. Dates and cameras ("june 2013", "redmi") search instantly without it.</div></div>`
+      : `<div class="seek-note">No matches</div>` // seek layer absent: dates/cameras only
+    return
+  }
+  const key = `${q}:${fresh ? photoSeek.ids.length : "…"}:${photoSeek.sim || ""}:${photoSeek.err || ""}:${photoSeek.note || ""}:${seek?.state ?? ""}`
+  if (pane.dataset.key === key) return
+  pane.dataset.key = key
+  if (!fresh) {
+    // Keep the previous hits under the fingers while the next query embeds.
+    if (!pane.querySelector(".mosaic")) pane.innerHTML = `<div class="seek-note">${esc(seek?.state || "Searching…")}</div>`
+    return
+  }
+  if (photoSeek.err) {
+    pane.innerHTML = `<div class="seek-note">Search failed: ${esc(photoSeek.err)}<div>Retry with a keystroke.</div></div>`
+    return
+  }
+  if (photoSeek.note && !photoSeek.ids.length) {
+    pane.innerHTML = `<div class="seek-note">${esc(photoSeek.note)}<div>${esc(seek?.state || "")}</div></div>`
+    return
+  }
+  const empty = !seek ? "No matches"
+    : !seek.count() ? "Nothing indexed yet — open the app on a desktop to build the index"
+    : `No matches · ${seek.count()} indexed${/pending|waiting|indexing/.test(seek.state) ? ", still filling" : ""}`
+  pane.innerHTML = photoSeek.ids.length
+    ? `<div class="mosaic p">${photoSeek.ids.map((id) => tileHTML(findPhoto(id))).join("")}</div>`
+    : `<div class="seek-note">${esc(empty)}<div>${esc(seek?.state || "")}</div></div>`
+  sweepSoon()
+}
+
+apps.photos = {
+  title: "Photos",
+  searchAct: "photo-search",
+  paint: paintPhotos,
+  extra: paintSeekPane,
+  find: findPhoto,
+  place() {
+    const ph = photos()
+    let place = ph.months[0] ? `${MONTHS[ph.months[0].m - 1]} ${ph.months[0].year}` : ""
+    const chip = document.querySelector(".chip-date")
+    if (chip?.textContent && !chip.dataset.hover) {
+      const [short, year] = chip.textContent.split(" ")
+      const m = MONTHS_SHORT.indexOf(short) + 1
+      if (m) place = `${MONTHS[m - 1]} ${year}`
+    }
+    return place
+  },
+  chrome(hdr) {
+    if (state.pq == null) return false
+    if (!hdr.querySelector(".psearch")) {
+      hdr.innerHTML = `<div class="psearch">
+        <input class="pq" type="search" placeholder="Search photos" autocomplete="off" value="${esc(state.pq)}" />
+        <button class="ghost" data-act="photo-search-off" aria-label="Close">✕</button>
+      </div>`
+      hdr.querySelector(".pq")?.focus()
+    }
+    return true
+  },
+  act(act, t) {
+    if (act === "photo-search") { if (seek?.enabled()) seek.warmText?.(); dispatch({ type: "pq", value: "" }); return true }
+    if (act === "photo-search-off") { photoSeek = { q: "", ids: [] }; dispatch({ type: "pq", value: null }); return true }
+    if (act === "seek-on" && seek) { seek.enable(); apps.photos.kick?.(); schedulePhotoSeek(); render(); return true }
+    if (act === "photo" && state.app === "photos" && !state.palette && seek?.enabled()) {
+      if (state.pq != null && photoSeek.sim && t.dataset.id === photoSeek.sim) { openPhoto(t.dataset.id); return true }
+      seekSimilar(t.dataset.id)
+      return true
+    }
+    return false
+  },
+  input(e) {
+    if (!e.target.classList.contains("pq")) return
+    state.pq = e.target.value
+    schedulePhotoSeek()
+    paintSeekPane()
+  },
+  escape() {
+    if (state.pq == null) return
+    photoSeek = { q: "", ids: [] }
+    dispatch({ type: "pq", value: null })
+  },
+}
+
+// --- § seek-ui: semantic photo hits in the palette (encrypted index, on-device model) ---
+// Loads www/seek.js and decorates the photos app. Delete this block or the file:
+// the palette loses the Photos section, the search pane keeps dates/cameras.
+
+// Dynamic import ON PURPOSE: seek.js is a deletable layer — a static import
+// would crash the whole boot when the file is removed; this one just degrades.
+import("/seek.js").then((m) => {
+  seek = m.seek
+  if (!apps.photos) return
+  seek.onchange = () => {
+    if (state.palette) render()
+    if (!state.palette && state.pq != null) paintSeekPane()
+  }
+  apps.photos.palette = seekSection
+  apps.photos.fillPalette = fillSeekThumbs
+  apps.photos.kick = kickSeek
+  apps.photos.commands = () => (!seek.enabled() && photos().total ? [{ name: "Enable photo search", act: "seek-on" }] : [])
+  setInterval(kickSeek, 300_000) // pick up freshly minted thumbs; no-op while busy or hidden
+}).catch(() => {})
+
+let seekHits = { q: "", ids: [] }
+let seekTimer = null
+function seekSection(q) {
+  if (!seek.enabled() || !q) return ""
+  if (seekHits.q !== q) {
+    clearTimeout(seekTimer)
+    seekTimer = setTimeout(() => runSeek(q), 100) // aligned with the photos field: compute is ~91 ms warm
+  }
+  const fresh = seekHits.q === q
+  const note = fresh ? (seek.state || `${seek.count()} indexed`) : (seek.state || "…")
+  const tiles = fresh && seekHits.ids.length
+    ? `<div class="ph-grid">${seekHits.ids.map((id) => `<button class="pth" data-act="photo" data-id="${esc(id)}"><img data-sid="${esc(id)}" alt=""></button>`).join("")}</div>`
+    : ""
+  return `<div class="grp">Photos · ${esc(note)}</div>${tiles}`
+}
+async function runSeek(q) {
+  try {
+    const ids = await seek.search(q, 12)
+    if (!ids || !state.palette || state.query.trim() !== q) return
+    seekHits = { q, ids: ids.filter((id) => findPhoto(id)) }
+    render()
+  } catch { seekHits = { q, ids: [] } }
+}
+function fillSeekThumbs(overlay) {
+  for (const img of overlay.querySelectorAll("img[data-sid]")) {
+    if (img.getAttribute("src")) continue
+    const p = findPhoto(img.dataset.sid)
+    if (!p) continue
+    if (p.url) { img.classList.add("on"); img.src = p.url; continue }
+    loadThumb(img, p).catch(() => {})
+  }
+}
+function kickSeek() {
+  if (!drive.mk) return // sync self-gates: it adopts account-wide opt-in from existing chunks
+  seek.sync([...photos().byId.values()].filter((p) => p.image), (id) => thumbOnlyBytes(findPhoto(id))).catch(() => {})
+}
+
+// --- § boot: events + entry — last, so every section is registered ---
+
+$app.addEventListener("click", (e) => {
+  const t = e.target.closest("[data-act], .q-row, .crumb, .go, .alt")
+  if (!t) return
+  const act = t.dataset.act
+  if (act) for (const a of Object.values(apps)) if (a.act?.(act, t)) return
+  if (act === "unlock") { doUnlock(); return }
+  if (act === "recover") { doRecover(); return }
+  if (act === "recovery") {
+    dispatch({ type: "palette", open: false })
+    drive.revoke("recovery").catch(() => {}).then(() => drive.makeRecovery()).then((code) => alert(code)).catch((e) => alert(e.message))
+    return
+  }
+  if (act === "enroll") {
+    dispatch({ type: "palette", open: false })
+    drive.enroll(navigator.platform || "device")
+      .then(() => { state.creds++; render() })
+      .catch((e) => { if (!cancelled(e)) alert(e.message) })
+    return
+  }
+  if (act === "code") { dispatch({ type: "session", session: "code", err: "" }); return }
+  if (act === "back-lock") { pending = null; state.code = ""; dispatch({ type: "session", session: "locked", err: "" }); return }
+  if (act === "up") { dispatch({ type: "up" }); return }
+  if (act === "search") { if (seek?.enabled()) seek.warmText?.(); dispatch({ type: "palette", open: true }); return }
+  if (act === "palette-off") { dispatch({ type: "palette", open: false }); return }
+  if (act === "go") { dispatch({ type: "go", app: t.dataset.app, path: t.dataset.app === "files" ? "/" : undefined }); return }
+  if (act === "upload") { dispatch({ type: "palette", open: false }); document.getElementById("pick").click(); return }
+  if (act === "backup") { doBackup(); return }
+  if (act === "freeup") { doFreeup(); return }
+  if (act === "sync-folder") { doAddFolder(); return }
+  if (act === "open-file") { dispatch({ type: "palette", open: false }); openBlob(t.dataset.id, t.dataset.name); return }
+  if (act === "download") { openBlob(t.dataset.id, t.dataset.name); return }
+  if (act === "photo") { openPhoto(t.dataset.id); return }
+  if (t.classList.contains("crumb") && t.dataset.path) { dispatch({ type: "go", app: "files", path: t.dataset.path }); return }
+  if (t.classList.contains("q-row")) {
+    if (t.dataset.dir === "1") {
+      // A root folder named like a registered app opens that app (/photos → gallery).
+      const seg = (t.dataset.path || "").replace(/^\//, "")
+      dispatch(apps[seg] && seg !== "files" ? { type: "go", app: seg } : { type: "go", app: "files", path: t.dataset.path })
+    } else openFile(t.dataset.id)
+    return
+  }
+})
+
+$app.addEventListener("input", (e) => {
+  if (e.target.classList.contains("field")) state.code = e.target.value
+  if (e.target.classList.contains("q")) dispatch({ type: "query", value: e.target.value })
+  apps[state.app]?.input?.(e)
+})
+
+$app.addEventListener("keydown", (e) => {
+  if (e.target.classList.contains("field") && e.key === "Enter") { e.preventDefault(); doRecover() }
+})
+
+window.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === "k") {
+    e.preventDefault()
+    if (state.session === "unlocked") { if (!state.palette && seek?.enabled()) seek.warmText?.(); dispatch({ type: "palette", open: !state.palette }) }
+  }
+  if (e.key === "Escape" && state.palette) dispatch({ type: "palette", open: false })
+})
+
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !state.palette) apps[state.app]?.escape?.()
+})
+
+document.getElementById("pick").addEventListener("change", upload)
+
+state.app = fromPath()
 if (bootCode) {
   try {
     await drive.recover(bootCode)
@@ -1123,7 +1705,7 @@ if (bootCode) {
   render()
 } else if (await drive.restore()) {
   state.session = "unlocked"
-  await boot()
+  try { await boot() } catch {} // offline/expired: cached paint stands, 401 locks via drive-lock
   render()
 } else {
   render()

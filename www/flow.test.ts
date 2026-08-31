@@ -2,6 +2,8 @@ import { afterAll, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { createAuthz, PAGE } from "../server/authz"
+import { openStore } from "../server/store"
 import { drive } from "./drive.js"
 
 const ROOT = join(import.meta.dir, "..")
@@ -19,6 +21,7 @@ afterAll(() => {
 })
 
 function ab(session: string, args: string[]) {
+  if (args[0] === "screenshot" && process.env.FLOW_NO_SHOTS) return null // machine without working capture: contracts still run
   const proc = Bun.spawnSync(["agent-browser", "--session", session, "--json", ...args], {
     cwd: ROOT,
     stdout: "pipe",
@@ -58,7 +61,6 @@ const METRICS = `(() => {
     lock: !!document.querySelector(".lock"),
     field: !!document.querySelector("input.field"),
     palette: !!document.querySelector(".palette"),
-    switcher: !!document.querySelector(".sw-row"),
     scroll: document.getElementById("scroller")?.scrollTop ?? 0,
   }
 })()`
@@ -174,9 +176,9 @@ test("web flow screenshots + layout contracts", async () => {
 
   ab("desk", ["fill", "input.field", code])
   ab("desk", ["click", ".go"])
-  ab("desk", ["wait", "--fn", "document.querySelector('.sw-row')"])
+  ab("desk", ["wait", "--fn", "document.querySelector('.q-row')"])
   m = metrics("desk")
-  check("desktop recover via field click", !!(m.switcher && String(m.text).includes("Files")))
+  check("desktop recover boots into Files", !!(m.rows?.includes("Photos") && String(m.title) === "Files"), `${m.title}:${(m.rows ?? []).join(",")}`)
   const created = evalJs("desk", "String(window.__drvCreate)")
   check("desktop recover did not call credentials.create", String(created?.data?.result ?? created) === "false", JSON.stringify(created))
   ab("desk", ["screenshot", join(OUT, "desktop-03b-recover-click.png")])
@@ -184,27 +186,24 @@ test("web flow screenshots + layout contracts", async () => {
 
 
   ab("desk", ["open", `${base}/?code=${encodeURIComponent(code)}`])
-  ab("desk", ["wait", "--fn", "document.querySelector('.sw-row')"])
-  m = metrics("desk")
-  check("desktop switcher", !!(m.switcher && String(m.text).includes("Files") && String(m.text).includes("Photos")))
-  ab("desk", ["screenshot", join(OUT, "desktop-04-switcher.png")])
-  shots.push({ name: "desktop-04-switcher", file: "desktop-04-switcher.png", note: "Desktop home switcher" })
-
-  evalJs("desk", `[...document.querySelectorAll(".sw-row")].find(b => b.textContent.trim()==="Files")?.click()`)
   ab("desk", ["wait", "--fn", "document.querySelector('.q-row')"])
   m = metrics("desk")
-  check("desktop files roots", !!(m.rows?.includes("Archive") && m.rows?.includes("Photos")), (m.rows ?? []).join(","))
+  check("desktop boots into Files", !!(m.rows?.includes("Archive") && m.rows?.includes("Photos")), (m.rows ?? []).join(","))
   check("desktop files not doubled", (m.rows ?? []).filter((n: string) => n === "Archive").length === 1, (m.rows ?? []).join(","))
   check("desktop header bg dark", m.hdrBg === "rgb(12, 12, 11)", String(m.hdrBg))
-  ab("desk", ["screenshot", join(OUT, "desktop-05-files.png")])
-  shots.push({ name: "desktop-05-files", file: "desktop-05-files.png", note: "Files list at / — one column" })
+  ab("desk", ["screenshot", join(OUT, "desktop-04-files.png")])
+  shots.push({ name: "desktop-04-files", file: "desktop-04-files.png", note: "Boot lands in Files" })
+
+  ab("desk", ["click", "[data-act=up]"])
+  m = metrics("desk")
+  check("desktop up at root stays in Files", !!(m.rows?.includes("Archive") && String(m.title) === "Files"), `${m.title}:${(m.rows ?? []).join(",")}`)
 
   evalJs("desk", `[...document.querySelectorAll(".q-row")].find(b => b.querySelector(".name")?.textContent==="Photos")?.click()`)
-  ab("desk", ["wait", "--fn", `[...document.querySelectorAll(".q-row .name")].some(el => el.textContent==="2019"||el.textContent==="2024")`])
+  ab("desk", ["wait", "--fn", "document.querySelector('#scroller') && document.querySelector('.th')"])
   m = metrics("desk")
-  check("desktop files → Photos years", !!(m.rows?.some((n: string) => n === "2019" || n === "2024")), (m.rows ?? []).join(","))
+  check("desktop Photos folder opens gallery", String(m.title) === "Photos" && m.tiles > 10, `${m.title}:${m.tiles}`)
   ab("desk", ["screenshot", join(OUT, "desktop-06-files-photos.png")])
-  shots.push({ name: "desktop-06-files-photos", file: "desktop-06-files-photos.png", note: "Files / Photos years" })
+  shots.push({ name: "desktop-06-files-photos", file: "desktop-06-files-photos.png", note: "Files /photos → gallery redirect" })
 
   ab("desk", ["open", `${base}/photos?code=${encodeURIComponent(code)}`])
   ab("desk", ["wait", "--fn", "document.querySelector('.th') && document.querySelector('#rail')"])
@@ -222,6 +221,22 @@ test("web flow screenshots + layout contracts", async () => {
   ab("desk", ["screenshot", join(OUT, "desktop-07-photos-seek.png")])
   shots.push({ name: "desktop-07-photos-seek", file: "desktop-07-photos-seek.png", note: "Rail seek → 2019" })
 
+  // header search: bar covers the chrome; typing paints the seek pane (model opt-in, no download in CI)
+  ab("desk", ["click", "[data-act=photo-search]"])
+  ab("desk", ["wait", "--fn", "document.querySelector('.psearch .pq')"])
+  const cover = evalJs("desk", `JSON.stringify((() => { const h = document.querySelector(".hdr").getBoundingClientRect(); const s = document.querySelector(".psearch").getBoundingClientRect(); return { ok: Math.abs(s.top - h.top) < 2 && Math.abs(s.bottom - h.bottom) < 2, focused: document.activeElement?.className === "pq" } })())`)
+  const coverV = JSON.parse(String(cover?.data?.result ?? cover?.result ?? cover))
+  check("photos search covers header", !!coverV.ok, JSON.stringify(coverV))
+  check("photos search input focused", !!coverV.focused)
+  ab("desk", ["fill", ".psearch .pq", "beach"])
+  ab("desk", ["wait", "--fn", "document.querySelector('#seekpane')"])
+  m = metrics("desk")
+  check("photos search pane offers opt-in", String(m.text).includes("Enable photo search"), String(m.text).slice(0, 120))
+  ab("desk", ["screenshot", join(OUT, "desktop-07b-photos-search.png")])
+  shots.push({ name: "desktop-07b-photos-search", file: "desktop-07b-photos-search.png", note: "Header search + seek pane" })
+  evalJs("desk", `window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))`)
+  ab("desk", ["wait", "--fn", "!document.querySelector('.psearch')"])
+
 
   evalJs("desk", `window.dispatchEvent(new KeyboardEvent("keydown",{key:"k",metaKey:true,bubbles:true}))`)
   ab("desk", ["wait", "--fn", "document.querySelector('.palette')"])
@@ -232,16 +247,25 @@ test("web flow screenshots + layout contracts", async () => {
 
   ab("phone", ["set", "viewport", "390", "844"])
   ab("phone", ["open", `${base}/?code=${encodeURIComponent(code)}`])
-  ab("phone", ["wait", "--fn", "document.querySelector('.sw-row')"])
-  m = metrics("phone")
-  check("phone switcher", !!(m.switcher && String(m.text).includes("Files") && String(m.text).includes("Photos")))
-  ab("phone", ["screenshot", join(OUT, "phone-01-switcher.png")])
-  shots.push({ name: "phone-01-switcher", file: "phone-01-switcher.png", note: "Phone home switcher" })
-
-  evalJs("phone", `[...document.querySelectorAll(".sw-row")].find(b => b.textContent.trim()==="Files")?.click()`)
   ab("phone", ["wait", "--fn", "document.querySelector('.q-row')"])
+  m = metrics("phone")
+  check("phone boots into Files", !!m.rows?.includes("Photos"), (m.rows ?? []).join(","))
+
   ab("phone", ["screenshot", join(OUT, "phone-02-files.png")])
   shots.push({ name: "phone-02-files", file: "phone-02-files.png", note: "Phone Files list" })
+
+  // phone file preview: tapping a file opens the full-screen overlay card, ✕ closes
+  evalJs("phone", `[...document.querySelectorAll(".q-row")].find(b => b.querySelector(".name")?.textContent==="Notes")?.click()`)
+  ab("phone", ["wait", "--fn", `[...document.querySelectorAll(".q-row .name")].some(el => el.textContent==="item-01")`])
+  evalJs("phone", `[...document.querySelectorAll(".q-row")].find(b => b.querySelector(".name")?.textContent==="item-01")?.click()`)
+  ab("phone", ["wait", "--fn", "document.querySelector('.lightbox .pv')"])
+  const ppv = evalJs("phone", `JSON.stringify({ name: document.querySelector(".pv-name")?.textContent ?? "", dl: !!document.querySelector(".pv-head [data-act=download]") })`)
+  const ppvV = JSON.parse(String(ppv?.data?.result ?? ppv?.result ?? ppv))
+  check("phone file preview overlay", ppvV.name === "item-01" && ppvV.dl, JSON.stringify(ppvV))
+  ab("phone", ["screenshot", join(OUT, "phone-02b-preview.png")])
+  shots.push({ name: "phone-02b-preview", file: "phone-02b-preview.png", note: "Phone file preview overlay — card + Download" })
+  evalJs("phone", `document.querySelector("[data-act=pv-close]")?.click()`)
+  ab("phone", ["wait", "--fn", "!document.querySelector('.lightbox')"])
 
   ab("phone", ["open", `${base}/photos?code=${encodeURIComponent(code)}`])
   ab("phone", ["wait", "--fn", "document.querySelector('.th') && document.querySelector('#rail')"])
@@ -255,6 +279,12 @@ test("web flow screenshots + layout contracts", async () => {
   check("phone rail seek", m.scroll > 500, String(m.scroll))
   ab("phone", ["screenshot", join(OUT, "phone-04-photos-seek.png")])
   shots.push({ name: "phone-04-photos-seek", file: "phone-04-photos-seek.png", note: "Phone rail seek" })
+
+  // photos header carries a back icon; up returns to Files
+  ab("phone", ["click", "[data-act=up]"])
+  ab("phone", ["wait", "--fn", "document.querySelector('.q-row')"])
+  m = metrics("phone")
+  check("phone photos back → Files", String(m.title) === "Files", String(m.title))
 
   // cross-device: a second writer journals into /Notes; the open session converges without reload
   ab("desk", ["open", `${base}/drive?code=${encodeURIComponent(code)}`])
@@ -271,6 +301,20 @@ test("web flow screenshots + layout contracts", async () => {
   check("cross-device journal sync", !!m.rows?.includes("from-other-device.txt"), (m.rows ?? []).join(","))
   ab("desk", ["screenshot", join(OUT, "desktop-09-sync.png")])
   shots.push({ name: "desktop-09-sync", file: "desktop-09-sync.png", note: "Cross-device: another device's journal record appears live" })
+
+  // file preview pane: selecting the synced file decrypts and shows its text; Escape clears
+  evalJs("desk", `[...document.querySelectorAll(".q-row")].find(b => b.querySelector(".name")?.textContent==="from-other-device.txt")?.click()`)
+  ab("desk", ["wait", "--fn", "document.querySelector('.pv-text')"])
+  const pv = evalJs("desk", `JSON.stringify({ text: document.querySelector(".pv-text")?.textContent ?? "", name: document.querySelector(".pv-name")?.textContent ?? "", on: !!document.querySelector(".q-row.on"), dl: !!document.querySelector(".pv-head [data-act=download]") })`)
+  const pvV = JSON.parse(String(pv?.data?.result ?? pv?.result ?? pv))
+  check("file preview shows decrypted text", pvV.text === "hello from device B", JSON.stringify(pvV))
+  check("file preview header + selection", pvV.name === "from-other-device.txt" && pvV.dl && pvV.on, JSON.stringify(pvV))
+  ab("desk", ["screenshot", join(OUT, "desktop-10-preview.png")])
+  shots.push({ name: "desktop-10-preview", file: "desktop-10-preview.png", note: "Files preview pane — synced text decrypted in place" })
+  evalJs("desk", `[...document.querySelectorAll(".q-row")].find(b => b.querySelector(".name")?.textContent==="item-01")?.click()`)
+  ab("desk", ["wait", "--fn", "document.querySelector('.pv .th') && !document.querySelector('.pv-text')"])
+  evalJs("desk", `window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))`)
+  ab("desk", ["wait", "--fn", "!document.querySelector('.pv')"])
 
 
   const passed = checks.filter((c) => c.ok).length
@@ -300,4 +344,63 @@ ${checks.map((c) => `<tr><td class="${c.ok ? "ok" : "bad"}">${c.ok ? "PASS" : "F
 ${shots.map((s) => `<figure><img src="${s.file}" alt="${s.name}"><figcaption><b>${s.name}</b> — ${s.note}</figcaption></figure>`).join("\n")}
 </div>`)
   for (const c of checks) expect(c.ok, `${c.name}${c.detail ? ": " + c.detail : ""}`).toBe(true)
+}, 120_000)
+
+// Layer deletability: seek.js is an optional layer — remove it and the core app
+// (files, gallery, metadata search, palette) still boots and works. Same seeded
+// store; a subprocess authorizer serves www with seek.js 404ing (spawnSync blocks
+// this process's event loop, so the server cannot live in-process).
+test("core boots without seek.js", async () => {
+  const port2 = port + 41
+  const origin2 = `http://127.0.0.1:${port2}`
+  const script = join(driveRoot, "no-seek-server.ts")
+  writeFileSync(script, `
+import { createAuthz, PAGE } from ${JSON.stringify(join(ROOT, "server/authz.ts"))}
+import { openStore } from ${JSON.stringify(join(ROOT, "server/store.ts"))}
+const WWW = ${JSON.stringify(join(ROOT, "www"))}
+const serveWww = async (pathname: string) => {
+  const rel = PAGE[pathname] ? "index.html" : decodeURIComponent(pathname.slice(1))
+  if (!rel || rel.includes("..") || rel.startsWith("/") || rel === "seek.js") return null // seek.js = the deleted layer
+  const file = Bun.file(WWW + "/" + rel)
+  if (!(await file.exists())) return null
+  return new Response(file, { headers: { "content-type": rel.endsWith(".html") ? "text/html; charset=utf-8" : "text/javascript; charset=utf-8" } })
+}
+Bun.serve({ port: Number(process.env.PORT), fetch: await createAuthz({ store: openStore(), origins: [process.env.ORIGIN!], serveWww }) })
+`)
+  const proc2 = Bun.spawn([process.execPath, script], {
+    cwd: ROOT,
+    env: { ...process.env, STORE: "fs", DRIVE_ROOT: driveRoot, PORT: String(port2), ORIGIN: origin2, TLS_CERT: "", TLS_KEY: "" },
+    stdout: "ignore",
+    stderr: "ignore",
+    stdin: "ignore",
+  })
+  children.push(proc2)
+  {
+    const health = (async () => {
+      while (true) {
+        try { if ((await fetch(`${origin2}/health`)).ok) return } catch {}
+      }
+    })()
+    const died = proc2.exited.then((c: number) => { throw new Error(`no-seek authz exited ${c} before health`) })
+    await Promise.race([health, died])
+  }
+  ab("desk", ["open", `${origin2}/photos?code=${encodeURIComponent(code)}`])
+  ab("desk", ["wait", "--fn", "document.querySelector('.th') && document.querySelector('#rail')"])
+  let m = metrics("desk")
+  expect(m.tiles).toBeGreaterThan(10) // gallery paints without the seek layer
+  // Header search still answers via metadata predicates (metaHits), and never
+  // offers the model opt-in: the seek layer is absent, not merely disabled.
+  ab("desk", ["click", "[data-act=photo-search]"])
+  ab("desk", ["wait", "--fn", "document.querySelector('.psearch .pq')"])
+  ab("desk", ["fill", ".psearch .pq", "2019"])
+  ab("desk", ["wait", "--fn", "document.querySelector('#seekpane .mosaic .th')"])
+  m = metrics("desk")
+  expect(String(m.text)).not.toContain("Enable photo search")
+  evalJs("desk", `window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))`)
+  ab("desk", ["wait", "--fn", "!document.querySelector('.psearch')"])
+  evalJs("desk", `window.dispatchEvent(new KeyboardEvent("keydown",{key:"k",metaKey:true,bubbles:true}))`)
+  ab("desk", ["wait", "--fn", "document.querySelector('.palette')"])
+  m = metrics("desk")
+  expect(m.palette).toBe(true)
+  expect(String(m.text)).not.toContain("Enable photo search")
 }, 60_000)
