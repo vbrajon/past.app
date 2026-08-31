@@ -396,13 +396,31 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
             const urlOut = store.sign ? store.sign(method as Method, key, https) : mintCap(method as Method, key)
             return Response.json({ url: urlOut })
           }
+          // Batch presign: one round trip for a screenful of thumbs (the gallery
+          // coalesces concurrent sign() calls). Same validation as GET /sign per item.
+          case "POST /sign": {
+            session(req)
+            const body = await req.json() as { items?: { method?: string; path?: string }[] }
+            const items = Array.isArray(body?.items) ? body.items : []
+            if (!items.length || items.length > 512) throw err(400, "1..512 items")
+            const https = req.headers.get("x-forwarded-proto") === "https"
+            const urls = items.map((it) => {
+              const method = it?.method ?? "GET"
+              if (method !== "GET" && method !== "PUT" && method !== "DELETE") throw err(400, "bad method")
+              const key = checkPath(it?.path ?? null).slice(1)
+              return store.sign ? store.sign(method as Method, key, https) : mintCap(method as Method, key)
+            })
+            return Response.json({ urls })
+          }
           case "GET /ls": {
             session(req)
             const p = q("prefix") ?? "/"
             const prefix = p === "/" ? "" : `${checkPath(p).slice(1)}/`
+            const after = q("after") // journal delta: only keys strictly beyond this path
             const out: { path: string; size: number; mtime: number }[] = []
             for (const o of await store.list(prefix)) {
               if (o.key.split("/").some((s) => s.startsWith("."))) continue
+              if (after && `/${o.key}` <= after) continue
               out.push({ path: `/${o.key}`, size: o.size, mtime: o.mtime })
             }
             return Response.json(out)
