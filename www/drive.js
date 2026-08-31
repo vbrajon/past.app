@@ -14,6 +14,13 @@ if (typeof localStorage === "undefined") {
 
 // Authorizer client: passkey (PRF) → master key → DRV1 + store.
 // S3: presigned URLs. fs: same-origin /o/. webdav: shell bridge (Mac off) or /o/.
+//
+// Substrate sections (§), coupled ONLY through token/mk/storeInfo:
+//   § session, § passkey ceremonies, § recovery — produce token + mk
+//   § store — sign/xfer/ls/get/put, native bridges     (needs token, storeInfo)
+//   § journal + index — append-only truth + compaction (needs store + DRV1)
+//   § DRV1 — pure E2EE, reads only mk; the wire format is reimplemented by
+//     DriveCrypto.swift / DriveCrypto.kt / tools/meta-push.ts — keep in sync.
 
 const b64u = {
   enc: (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, ""),
@@ -75,21 +82,28 @@ export const drive = {
     this.cacheMk().catch(() => {})
   },
   lock() { this.token = this.mk = this.storeInfo = null; this._viaNative = false; try { sessionStorage.removeItem("driveSession") } catch {} },
-  // Resume this tab's session (reload without touching the passkey); validate the token with the authorizer.
+  // Resume this tab's session (reload without touching the passkey).
+  // Web: optimistic — adopt the cached session and paint from local caches now;
+  // any stale token 401s on first store call and locks (drive-lock). Shells keep
+  // blocking validation: /store steers their WebDAV bridge before first transfer.
   async restore() {
     let s = null
     try { s = JSON.parse(sessionStorage.driveSession || "null") } catch {}
     if (!s?.mk) return false
     this.token = s.token
     this.mk = b64u.dec(s.mk)
-    try {
-      await this.api("/creds")
-      this.adoptStore(await this.api("/store"))
-      return true
+    if (this.nativeKind()) {
+      try {
+        await this.api("/creds")
+        this.adoptStore(await this.api("/store"))
+        return true
+      }
+      // Lock only if the bad token is still current: a concurrent unlock
+      // (user clicked during validation) must not be wiped.
+      catch { if (this.token === s.token) this.lock(); return false }
     }
-    // Lock only if the bad token is still current: a concurrent unlock
-    // (user clicked during validation) must not be wiped.
-    catch { if (this.token === s.token) this.lock(); return false }
+    ;(async () => { try { this.adoptStore(await this.api("/store")) } catch {} })()
+    return true
   },
   async fingerprint() { return this.mk ? hex((await crypto.subtle.digest("SHA-256", this.mk)).slice(0, 8)) : null },
 
@@ -337,7 +351,35 @@ export const drive = {
   },
 
   // ---- store: S3 presign, /o/ (fs/webdav via bun), or shell WebDAV bridge ----
-  async sign(method, path) { return (await this.api(`/sign?method=${method}&path=${encodeURIComponent(path)}`)).url },
+  // Coalesce concurrent sign() calls into one POST /sign round trip (a screenful of
+  // thumbs signs in 1 RTT instead of N). Singles keep GET; unknown POST route (older
+  // authorizer) falls back to per-item GETs.
+  sign(method, path) {
+    return new Promise((resolve, reject) => {
+      const q = this._signQ ??= { items: [], jobs: [] }
+      q.items.push({ method, path })
+      q.jobs.push({ resolve, reject })
+      if (q.items.length === 1) setTimeout(() => this._signFlush(), 0)
+      else if (q.items.length >= 256) this._signFlush()
+    })
+  },
+  async _signOne(method, path) { return (await this.api(`/sign?method=${method}&path=${encodeURIComponent(path)}`)).url },
+  async _signFlush() {
+    const q = this._signQ
+    if (!q) return
+    this._signQ = null
+    try {
+      if (q.items.length === 1) {
+        q.jobs[0].resolve(await this._signOne(q.items[0].method, q.items[0].path))
+        return
+      }
+      const { urls } = await this.api("/sign", { method: "POST", body: JSON.stringify({ items: q.items }) })
+      q.jobs.forEach((j, i) => j.resolve(urls[i]))
+    } catch (e) {
+      if (e?.status !== 404) { for (const j of q.jobs) j.reject(e); return }
+      q.jobs.forEach((j, i) => this._signOne(q.items[i].method, q.items[i].path).then(j.resolve, j.reject))
+    }
+  },
   nativeStore() {
     return this.storeInfo?.kind === "webdav" && typeof window !== "undefined" && !!(window.DriveShell?.store || window.webkit?.messageHandlers?.store)
   },
@@ -445,12 +487,13 @@ export const drive = {
     }
     return fetch(await this.sign(method, path), { method, body })
   },
-  async ls(prefix = "/") {
+  async ls(prefix = "/", after = "") {
     if (this.nativeStore()) {
       const r = await this.xfer("LIST", prefix)
-      return r.entries ?? []
+      const entries = r.entries ?? []
+      return after ? entries.filter((o) => o.path > after) : entries
     }
-    return this.api(`/ls?prefix=${encodeURIComponent(prefix)}`)
+    return this.api(`/ls?prefix=${encodeURIComponent(prefix)}${after ? `&after=${encodeURIComponent(after)}` : ""}`)
   },
   async rawGet(path) {
     const r = await this.xfer("GET", path)
@@ -546,11 +589,25 @@ export const drive = {
   },
   apply(entries, rec) {
     if (rec.op === "rm") delete entries[rec.id]
-    else entries[rec.id] = { path: rec.path, size: rec.size, mtime: rec.mtime }
+    else if (rec.op === "meta") {
+      // Batched metadata merge: { op: "meta", m: { [id]: patch } }; null deletes a key.
+      for (const [id, patch] of Object.entries(rec.m || {})) {
+        const e = entries[id]
+        if (!e) continue
+        for (const [k, v] of Object.entries(patch)) { if (v == null) delete e[k]; else e[k] = v }
+      }
+    }
+    else {
+      // Filesystem semantics: a path is unique. A later put over the same path
+      // supersedes the older entry (ghost retry — client timeout, server success —
+      // journals a path twice; last wins, the orphaned object awaits gc).
+      for (const [k, e] of Object.entries(entries)) if (e.path === rec.path && k !== rec.id) delete entries[k]
+      entries[rec.id] = { path: rec.path, size: rec.size, mtime: rec.mtime, ...(rec.ph ? { ph: rec.ph } : {}) }
+    }
   },
   // Records after `version`, in order (bounded parallel GETs).
   async journalSince(version) {
-    const keys = (await this.ls("/j")).map((o) => o.path.slice(3)).filter((k) => k > version).sort()
+    const keys = (await this.ls("/j", version ? `/j/${version}` : "")).map((o) => o.path.slice(3)).filter((k) => k > version).sort()
     const out = []
     for (let i = 0; i < keys.length; i += 8) {
       out.push(...(await Promise.all(keys.slice(i, i + 8).map(async (k) => [k, json.dec(await this.get(`/j/${k}`))]))))
@@ -573,6 +630,13 @@ export const drive = {
     }
     const delta = await this.journalSince(version)
     for (const [k, rec] of delta) { this.apply(entries, rec); version = k }
+    // Heal duplicates compacted into .index before path uniqueness existed:
+    // insertion order = replay order, so the last id per path is the newest.
+    const seen = {}
+    for (const [id, e] of Object.entries(entries)) {
+      if (seen[e.path]) delete entries[seen[e.path]]
+      seen[e.path] = id
+    }
     return { entries, version, delta: delta.length, hadIndex }
   },
   // Lazy compaction: gzip before encrypt (we generate the index).
