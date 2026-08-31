@@ -55,4 +55,32 @@ enum DriveCrypto {
         }
         return out
     }
+
+    /// File → file seal, 64 KiB at a time: a whole video never sits in memory.
+    /// Returns the plain size. Same format as encrypt().
+    static func encryptFile(mk: Data, src: URL, dst: URL) throws -> Int {
+        let fileKey = SymmetricKey(size: .bits256)
+        let fileKeyRaw = fileKey.withUnsafeBytes { Data($0) }
+        let wrapNonce = AES.GCM.Nonce()
+        let wrapped = try AES.GCM.seal(fileKeyRaw, using: SymmetricKey(data: mk), nonce: wrapNonce)
+        var header = Data("DRV1".utf8)
+        header.append(Data(wrapNonce))
+        header.append(wrapped.ciphertext)
+        header.append(wrapped.tag)
+        let total = ((try? FileManager.default.attributesOfItem(atPath: src.path))?[.size] as? Int) ?? 0
+        FileManager.default.createFile(atPath: dst.path, contents: nil)
+        let out = try FileHandle(forWritingTo: dst)
+        defer { try? out.close() }
+        try out.write(contentsOf: header)
+        let inp = try FileHandle(forReadingFrom: src)
+        defer { try? inp.close() }
+        let n = max(1, Int(ceil(Double(total) / Double(chunk))))
+        for i in 0..<n {
+            let slice = inp.readData(ofLength: chunk)
+            let sealed = try AES.GCM.seal(slice, using: fileKey, nonce: AES.GCM.Nonce(data: nonce(UInt64(i), final: i == n - 1)))
+            try out.write(contentsOf: sealed.ciphertext)
+            try out.write(contentsOf: sealed.tag)
+        }
+        return total
+    }
 }
