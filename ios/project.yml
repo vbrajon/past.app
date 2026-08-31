@@ -26,6 +26,7 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         UIBackgroundModes: [processing, fetch]
+        BGTaskSchedulerPermittedIdentifiers: [com.vbrajon.drive.backup]
     dependencies:
       - sdk: FileProvider.framework
       - target: DriveFileProvider

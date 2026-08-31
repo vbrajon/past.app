@@ -23,16 +23,21 @@ let driveBg = UIColor { t in
 
 @main
 struct DriveApp: App {
+    @Environment(\.scenePhase) private var phase
     init() {
         let keep = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("drive"), displayName: "Drive")
         NSFileProviderManager.remove(NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("disk"), displayName: "Drive")) { _ in }
         NSFileProviderManager.add(keep) { _ in }
+        Backup.register()
     }
     var body: some Scene {
         WindowGroup {
             WebShell(url: DRIVE_URL)
                 .ignoresSafeArea(edges: .bottom)
                 .background(Color(uiColor: driveBg).ignoresSafeArea())
+        }
+        .onChange(of: phase) { _, now in
+            if now == .background { Backup.schedule() } // refresh the request each time we leave
         }
     }
 }
@@ -185,6 +190,7 @@ struct WebShell: UIViewRepresentable {
             else { return emitTo(cbId, ok: nil, err: "store: url") }
             var req = URLRequest(url: url)
             req.httpMethod = method == "LIST" ? "PROPFIND" : method
+            req.timeoutInterval = 3600 // upload timer only resets on received data; default 60 s kills slow PUTs
             let token = Data("\(user):\(pass)".utf8).base64EncodedString()
             req.setValue("Basic \(token)", forHTTPHeaderField: "Authorization")
             if method == "LIST" {
@@ -277,6 +283,21 @@ struct WebShell: UIViewRepresentable {
                             slice = buf.subdata(in: start..<end)
                         }
                         self.emitTo(cbId, ok: "\"\(slice.base64EncodedString())\"", err: nil)
+                    }
+                case "photosExport":
+                    // Stream the asset into a temp file; the page seals it via
+                    // filesRead offset/length — nothing large crosses the bridge.
+                    guard let id = payload?["id"] as? String,
+                          let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject,
+                          let res = PHAssetResource.assetResources(for: asset).first(where: { $0.type == .photo || $0.type == .video }) ?? PHAssetResource.assetResources(for: asset).first
+                    else { return self.emitTo(cbId, ok: nil, err: "media not found") }
+                    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("drv-ph-\(UUID().uuidString)")
+                    let wopts = PHAssetResourceRequestOptions()
+                    wopts.isNetworkAccessAllowed = true
+                    PHAssetResourceManager.default().writeData(for: res, toFile: tmp, options: wopts) { err in
+                        if let err { try? FileManager.default.removeItem(at: tmp); return self.emitTo(cbId, ok: nil, err: err.localizedDescription) }
+                        let size = ((try? FileManager.default.attributesOfItem(atPath: tmp.path))?[.size] as? Int) ?? 0
+                        self.emitTo(cbId, ok: "{\"id\":\"\(tmp.lastPathComponent)\",\"path\":\"\(tmp.path)\",\"size\":\(size)}", err: nil)
                     }
                 case "photosDelete":
                     guard let ids = payload?["ids"] as? [String] else { return self.emitTo(cbId, ok: nil, err: "ids required") }
