@@ -299,6 +299,7 @@ class ExplorerActivity : Activity() {
         setContentView(root)
         val photos = intent?.component?.className?.contains("Photos") == true
         web.loadUrl(base + if (photos) "/photos" else "/")
+        BackupJob.schedule(this)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

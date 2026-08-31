@@ -157,13 +157,13 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
         guard let s = p["url"] as? String, let dest = URL(string: s) else { throw err("url") }
         var req = URLRequest(url: dest)
         req.httpMethod = "PUT"
-        req.httpBody = try Data(contentsOf: file)
+        req.timeoutInterval = 3600 // large sealed uploads; default 60 s aborts them
         if let user = p["user"] as? String, let pass = p["pass"] as? String {
             req.setValue("Basic \(Data("\(user):\(pass)".utf8).base64EncodedString())", forHTTPHeaderField: "Authorization")
         }
         let sem = DispatchSemaphore(value: 0)
         var fail: Error?
-        URLSession.shared.dataTask(with: req) { _, resp, e in
+        URLSession.shared.uploadTask(with: req, fromFile: file) { _, resp, e in
             if let e { fail = e }
             else if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                 fail = NSError(domain: "drive", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "tempPut \(http.statusCode)"])
