@@ -94,7 +94,7 @@ Then: name + folder. Shipped Photos / Numbers / … are installed defaults, not 
 | Phone | 390×844 | Switcher is home. Island + home indicator. |
 | Large | 1024×720 | iPad = desktop v1. Same density, same chrome. |
 
-**Files.** Phone: list. Large: source + list (two columns). Not a 3-col Finder yet.
+**Files.** Phone: list; tap a file → full-screen preview card. Large: source + list; selecting a file opens a preview pane (images reuse grid thumbs + blur ph, text/PDF/audio decrypt on demand, rest is a tint card). Not a 3-col Finder yet.
 
 **Photos.** Mosaic + year rail. 3 cols phone, 5 cols large.
 
@@ -119,6 +119,7 @@ Live specimens in `design.html`. Classes match `www/index.html` / `www/app.js`.
 | Switcher | `.sw` `.sw-row` | Drive home on phone |
 | File row | `.q-row` | 56 px, meta under name, chevron reserved |
 | Files split | `.split` `.pane` | large only, 240 px source |
+| File preview | `.pv` `.pv-pane` | pane on large, `.lightbox` overlay on phone; footer name + Download |
 | Mosaic | `.mosaic.p` `.th` | 3 / 5 cols, 2 px gap, tint if no thumb |
 | Rail | `.rail` `.chip-date` | year labels; chip is the day |
 | Palette | `.palette` `.scrim` | Go to / Files / Commands |
