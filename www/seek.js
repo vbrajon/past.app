@@ -1,0 +1,632 @@
+// Seek — on-device semantic photo search. SigLIP2 runs in a Worker (WebGPU when
+// available, wasm fallback); the host never sees plaintext, so embedding happens
+// where the thumbs are decrypted: here. Each photo costs 96 bytes — a
+// sign-binarized 768-d embedding. Text queries stay float (float·sign ranking
+// keeps nearly all the recall at 1/16 the bytes); photo-to-photo is pure
+// hamming, no model needed. Vectors are a disposable cache derived from thumbs,
+// stored IN the drive like everything else: append-only encrypted chunks
+// (s/<ts>-<rand>, writers never collide), compacted to /.seek — same doctrine
+// as j/ + .index. Lose them, re-embed.
+import { drive } from "./drive.js"
+
+const MODEL = "onnx-community/siglip2-base-patch16-384-ONNX" // 384px: 576 patches — small objects and text weigh in
+const TF = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.2.0"
+export const DIM = 768
+export const VECS = 5 // global + 4 quadrant crops per photo: secondary objects get their own vector
+const QUANT = "i8" // per-vector-scaled int8: measured ±1 rank vs float; sign bits lost top-5 hits to rank ~60-90
+const FLUSH_N = 32 // vectors per s/ chunk: small enough that a crash loses little
+const COMPACT_N = 8 // fold chunks into /.seek beyond this
+
+// ---- vector core (pure) ----
+
+// Normalize, then int8 with one scale per vector: dequant ≈ unit vector, so
+// scale·(query · row) ≈ cosine. Sign-binarization was measured collapsing
+// top-5 hits to rank 60-90 on a document-heavy 7.8k library; int8 tracks
+// float within ±1 rank at 8x the bytes — still only ~6 MB for 8k photos.
+export function quantize8(vec) {
+  let n = 0
+  for (let j = 0; j < DIM; j++) n += vec[j] * vec[j]
+  n = Math.sqrt(n) || 1
+  let m = 0
+  for (let j = 0; j < DIM; j++) { const a = Math.abs(vec[j]) / n; if (a > m) m = a }
+  const s = (m || 1e-8) / 127
+  const row = new Int8Array(DIM)
+  for (let j = 0; j < DIM; j++) row[j] = Math.max(-127, Math.min(127, Math.round(vec[j] / n / s)))
+  return { row, s }
+}
+
+// Query stays float. Rows are flat (VECS per photo): the photo's score is the
+// MAX over its views — the crop that contains the object wins.
+export function floatScores(q, rows, scales, vpp = 1) {
+  const n = (rows.length / vpp) | 0
+  const out = new Float32Array(n).fill(-Infinity)
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r]
+    let d = 0
+    for (let j = 0; j < DIM; j++) d += q[j] * row[j]
+    const s = d * scales[r]
+    const g = (r / vpp) | 0
+    if (s > out[g]) out[g] = s
+  }
+  return out
+}
+
+// Several query vectors, one pass over the rows: per-photo max across
+// queries x views. One memory sweep instead of one per variant.
+export function floatScoresMulti(qs, rows, scales, vpp = 1) {
+  const n = (rows.length / vpp) | 0
+  const out = new Float32Array(n).fill(-Infinity)
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r]
+    const g = (r / vpp) | 0
+    for (let v = 0; v < qs.length; v++) {
+      const q = qs[v]
+      let d = 0
+      for (let j = 0; j < DIM; j++) d += q[j] * row[j]
+      const s = d * scales[r]
+      if (s > out[g]) out[g] = s
+    }
+  }
+  return out
+}
+
+// Photo-to-photo on the GLOBAL view (row 0 of each group): whole-image
+// likeness, not shared corners. int8·int8 dot, no model needed.
+export function similarScores(at, rows, scales, vpp = 1) {
+  const n = (rows.length / vpp) | 0
+  const a = rows[at * vpp]
+  const sa = scales[at * vpp]
+  const out = new Float32Array(n)
+  for (let p = 0; p < n; p++) {
+    const row = rows[p * vpp]
+    let d = 0
+    for (let j = 0; j < DIM; j++) d += a[j] * row[j]
+    out[p] = d * sa * scales[p * vpp]
+  }
+  return out
+}
+
+export function topk(scores, k, skip = -1) {
+  const ids = []
+  for (let i = 0; i < scores.length; i++) if (i !== skip) ids.push(i)
+  ids.sort((a, b) => scores[b] - scores[a])
+  return ids.slice(0, k)
+}
+
+export function packIndex({ version = "", ids, rows, scales }) {
+  const vpp = ids.length ? (rows.length / ids.length) | 0 : VECS
+  const flat = new Uint8Array(rows.length * DIM)
+  rows.forEach((r, i) => flat.set(new Uint8Array(r.buffer, r.byteOffset, DIM), i * DIM))
+  const sc = new Float32Array(scales.length)
+  scales.forEach((s, i) => { sc[i] = s })
+  return new TextEncoder().encode(JSON.stringify({
+    model: MODEL, dim: DIM, quant: QUANT, vpp, version, ids,
+    bits: drive.b64enc(flat), scales: drive.b64enc(new Uint8Array(sc.buffer)),
+  }))
+}
+
+// null on any mismatch: a foreign model's, quantization's, or view-count's
+// vectors are not merged, just re-embedded (regenerable cache doctrine).
+export function unpackIndex(bytes) {
+  let j
+  try { j = JSON.parse(new TextDecoder().decode(bytes)) } catch { return null }
+  if (j?.model !== MODEL || j?.dim !== DIM || j?.quant !== QUANT || j?.vpp !== VECS || !Array.isArray(j.ids)) return null
+  const flat = drive.b64dec(j.bits || "")
+  const sc = drive.b64dec(j.scales || "")
+  const nRows = j.ids.length * VECS
+  if (flat.length !== nRows * DIM || sc.length !== nRows * 4) return null
+  const scales = new Float32Array(sc.buffer, sc.byteOffset, nRows)
+  return {
+    version: j.version || "", ids: j.ids, scales: [...scales],
+    rows: Array.from({ length: nRows }, (_, i) => new Int8Array(flat.buffer, flat.byteOffset + i * DIM, DIM)),
+  }
+}
+
+async function gzip(bytes) {
+  const s = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))
+  return new Uint8Array(await new Response(s).arrayBuffer())
+}
+async function gunzip(bytes) {
+  const s = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))
+  return new Uint8Array(await new Response(s).arrayBuffer())
+}
+
+// ---- worker: model inference only — no keys, no store access ----
+
+const IN_WORKER = typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope
+if (IN_WORKER) {
+  const gpu = !!self.navigator?.gpu
+  let opt = { device: gpu ? "webgpu" : "wasm", dtype: gpu ? "q4f16" : "int8" }
+  let shell = false // set by the main thread's init message: shells never take the GPU text path
+  let lib = null
+  let vision = null
+  let split = null
+  const status = (note) => self.postMessage({ status: note })
+  // Cache reads fire one instant 100% event — showing "downloading 100%" for
+  // them is what made cached loads look like re-downloads. Only report files
+  // actually seen mid-flight.
+  const progress = (what) => {
+    let live = false
+    return (p) => {
+      if (p.status !== "progress" || p.total < 1e7) return
+      const pct = Math.round((p.loaded / p.total) * 100)
+      if (pct < 100) live = true
+      if (live) status(`${what} ${pct}%`)
+    }
+  }
+  // Model cache on OPFS: the Cache API silently rejects 300 MB bodies in
+  // WKWebView, which re-downloaded the tower on every query. OPFS has no
+  // per-entry cap and persists in the app container.
+  const opfs = {
+    async dir() { return (this._d ??= (async () => (await navigator.storage.getDirectory()).getDirectoryHandle("seek-models", { create: true }))()) },
+    key(k) { return encodeURIComponent(String(k?.url ?? k)) },
+    async match(k) {
+      // NEVER getFile(): the WKWebView sandbox denies the read extension File
+      // needs on OPFS entries (deny file-issue-extension), which silently
+      // voided the cache on iOS. Sync-handle reads copy in-process instead.
+      try {
+        const fh = await (await this.dir()).getFileHandle(this.key(k))
+        const h = await fh.createSyncAccessHandle()
+        try {
+          const buf = new Uint8Array(h.getSize())
+          if (!buf.length) return undefined
+          h.read(buf, { at: 0 })
+          return new Response(buf)
+        } finally { h.close() }
+      } catch { return undefined }
+    },
+    async put(k, res) {
+      const name = this.key(k)
+      try {
+        const fh = await (await this.dir()).getFileHandle(name, { create: true })
+        if (fh.createWritable) {
+          const w = await fh.createWritable()
+          await res.body.pipeTo(w)
+        } else { // Safari < 17.4: sync access handles only (worker-safe)
+          const buf = await res.arrayBuffer()
+          const h = await fh.createSyncAccessHandle()
+          h.truncate(0); h.write(new Uint8Array(buf)); h.flush(); h.close()
+        }
+      } catch { try { (await this.dir()).removeEntry(name) } catch {} } // partial writes must not poison the cache
+    },
+  }
+  const boot = async () => (lib ??= (async () => {
+    const m = await import(TF)
+    if (self.navigator?.storage?.getDirectory) {
+      m.env.useBrowserCache = false
+      m.env.useCustomCache = true
+      m.env.customCache = opfs
+    }
+    return m
+  })())
+  const getVision = async () => {
+    const { AutoProcessor, SiglipVisionModel } = await boot()
+    vision ??= Promise.all([
+      AutoProcessor.from_pretrained(MODEL),
+      SiglipVisionModel.from_pretrained(MODEL, { ...opt, progress_callback: progress("downloading photo model") }),
+    ]).catch((e) => { vision = null; throw e })
+    return vision
+  }
+  // Text tower, split (tools/seek-export.py): the 256k-vocab embedding matrix
+  // is a lookup table, not compute — it stays ON DISK (196 MB int8 in OPFS,
+  // ~64 row reads = ~50 KB per query) and only the 12 encoder layers (86 MB
+  // int8) enter ORT. The stock 283 MB tower peaked ~3x that in RAM and
+  // jetsam-killed WKWebView on every phone query.
+  const SPLIT = "https://pub-ea5c5853baac4740b97f5c0f92b575b3.r2.dev"
+  const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.29.0/dist/ort.webgpu.min.mjs"
+  const SEQ = 64
+  // Sync handles are exclusive per file across the whole origin: EVERY
+  // acquisition retries (another tab may hold it for a moment) and errors
+  // carry the filename.
+  const acquire = async (fh, name, tries = 40) => {
+    for (let i = 0; ; i++) {
+      try { return await fh.createSyncAccessHandle() }
+      catch (e) { if (i >= tries) throw new Error(`${name}: ${e.message}`); await new Promise((r) => setTimeout(r, 250)) }
+    }
+  }
+  // Streamed download straight into an OPFS sync handle (never buffers the
+  // whole file); returns an OPEN handle. Cached runs skip the network.
+  const fetchSplit = async (name, label) => {
+    const dir = await opfs.dir()
+    const key = opfs.key(`${SPLIT}/${name}`)
+    let fh = null
+    try { fh = await dir.getFileHandle(key) } catch {}
+    if (fh) {
+      const h = await acquire(fh, name)
+      if (h.getSize() > 0) return h
+      h.close()
+    }
+    const res = await fetch(`${SPLIT}/${name}`)
+    if (!res.ok || !res.body) throw new Error(`${name}: ${res.status}`)
+    const total = Number(res.headers.get("content-length")) || 0
+    fh = await dir.getFileHandle(key, { create: true })
+    const h = await acquire(fh, name)
+    if (h.getSize() > 0) return h // another tab finished the download while we fetched
+    try {
+      h.truncate(0)
+      let at = 0
+      const reader = res.body.getReader()
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        h.write(value, { at })
+        at += value.length
+        if (total && label) status(`${label} ${Math.round((at / total) * 100)}%`)
+      }
+      h.flush()
+      return h
+    } catch (e) {
+      h.close()
+      try { dir.removeEntry(key) } catch {}
+      throw e
+    }
+  }
+  const loadEnc = async (name, label) => {
+    const h = await fetchSplit(name, label)
+    const buf = new Uint8Array(h.getSize())
+    h.read(buf, { at: 0 })
+    h.close()
+    return buf
+  }
+  const getSplitText = async () => {
+    split ??= (async () => {
+      const { AutoTokenizer } = await boot()
+      const tok = await AutoTokenizer.from_pretrained(MODEL)
+      const ort = await import(ORT)
+      ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.29.0/dist/"
+      // Text encoder: fp16 on WebGPU (SDPA re-export, cos=1.0 vs f32) when the
+      // main thread vouched this is NOT a shell — navigator.gpu also exists on
+      // iPhones, where a 172 MB GPU graph is jetsam bait. int8 on wasm else.
+      let sess = null
+      if (gpu && !shell) {
+        try {
+          const enc = await loadEnc("seek-text-encoder-384-fp16.onnx", "downloading search model, once")
+          sess = await ort.InferenceSession.create(enc.buffer, { executionProviders: ["webgpu"] })
+        } catch { sess = null }
+      }
+      if (!sess) {
+        const enc = await loadEnc("seek-text-encoder-384-b3.onnx", "downloading search model, once")
+        sess = await ort.InferenceSession.create(enc.buffer, { executionProviders: ["wasm"], enableCpuMemArena: false })
+      }
+      const scH = await fetchSplit("tok-embed-scale-384.f32", "")
+      const scRaw = new Uint8Array(scH.getSize())
+      scH.read(scRaw, { at: 0 })
+      scH.close()
+      const scales = new Float32Array(scRaw.buffer)
+      const rowsH = await fetchSplit("tok-embed-384.i8", "downloading search data, once")
+      rowsH.close() // NEVER hold the handle: sync handles lock per-origin — a held one blanks every other tab
+      const rowsFh = await (await opfs.dir()).getFileHandle(opfs.key(`${SPLIT}/tok-embed-384.i8`))
+      // Superseded artifacts linger in OPFS (stock 283 MB tower, pre-b3
+      // static-batch encoder): reclaim them.
+      opfs.dir().then(async (d) => { for await (const name of d.keys()) if (/text_model_int8|seek-text-encoder-384\.onnx$/.test(name)) d.removeEntry(name).catch(() => {}) }).catch(() => {})
+      return { ort, tok, sess, scales, rowsFh }
+    })().catch((e) => { split = null; throw e })
+    return split
+  }
+  // All ensemble variants of one query in a SINGLE forward: batch-3 costs
+  // ~1.3x one inference instead of 3x, and a superseded prefix wastes at most
+  // one in-flight forward.
+  const embedText = async (texts) => {
+    const { ort, tok, sess, scales, rowsFh } = await getSplitText()
+    const nq = texts.length
+    const enc = tok(texts, { padding: "max_length", truncation: true, max_length: SEQ })
+    const ids = Array.from(enc.input_ids.data, Number) // [nq * SEQ]
+    // Open per query, close immediately: another tab may want the same file.
+    const rows = await acquire(rowsFh, "tok-embed-384.i8")
+    const data = new Float32Array(nq * SEQ * DIM)
+    try {
+      const rowBuf = new Uint8Array(DIM)
+      const rowI8 = new Int8Array(rowBuf.buffer)
+      for (let t = 0; t < nq * SEQ; t++) {
+        rows.read(rowBuf, { at: ids[t] * DIM })
+        const s = scales[ids[t]]
+        for (let j = 0; j < DIM; j++) data[t * DIM + j] = rowI8[j] * s
+      }
+    } finally { rows.close() }
+    const out = await sess.run({ embeds: new ort.Tensor("float32", data, [nq, SEQ, DIM]) })
+    return Float32Array.from(out.vec.data) // [nq * DIM]
+  }
+  const toF32 = (t) => {
+    try { t = t.to("float32") } catch {}
+    return Float32Array.from(t.data)
+  }
+  const embed = async (msg) => {
+    // Warm = vision only: text loads at the first query, and even then only
+    // the 86 MB encoder enters RAM — the embedding matrix stays on disk.
+    if (msg.op === "warm") { await getVision(); return null }
+    if (msg.op === "warmText") {
+      // Load tokenizer + encoder AND run a dummy forward at the real shape:
+      // WebGPU compiles its pipelines on first run — paying the ~1 s shader
+      // compile here, while the user reaches for the keyboard, is what turns
+      // the first search from ~5 s into ~100 ms.
+      const { ort, sess } = await getSplitText()
+      await sess.run({ embeds: new ort.Tensor("float32", new Float32Array(3 * SEQ * DIM), [3, SEQ, DIM]) })
+      return null
+    }
+    if (msg.op === "text") return embedText(msg.texts)
+    // One decode, five views: full frame + quadrants, batched in one forward.
+    // A card filling 15% of a selfie owns ~60% of one quadrant — findable.
+    const { RawImage } = await boot()
+    const [proc, model] = await getVision()
+    const bmp = await createImageBitmap(new Blob([msg.bytes]))
+    const hw = bmp.width / 2
+    const hh = bmp.height / 2
+    const views = [[0, 0, bmp.width, bmp.height], [0, 0, hw, hh], [hw, 0, hw, hh], [0, hh, hw, hh], [hw, hh, hw, hh]]
+    const imgs = views.map(([x, y, w, h]) => {
+      const c = new OffscreenCanvas(Math.max(1, Math.round(w)), Math.max(1, Math.round(h)))
+      const g = c.getContext("2d")
+      g.drawImage(bmp, x, y, w, h, 0, 0, c.width, c.height)
+      const d = g.getImageData(0, 0, c.width, c.height)
+      return new RawImage(d.data, c.width, c.height, 4)
+    })
+    bmp.close()
+    const inputs = await proc(imgs)
+    return toF32((await model(inputs)).pooler_output) // [VECS * DIM]
+  }
+  // Strictly serial: a model load or inference never overlaps another —
+  // concurrent sessions double the memory peak for zero throughput.
+  let chain = Promise.resolve()
+  self.onmessage = (e) => {
+    if (e.data.op === "init") { shell = !!e.data.shell; return } // fire-and-forget, no reply
+    chain = chain.then(async () => {
+      try {
+        let vec
+        try { vec = await embed(e.data) } catch (err) {
+          if (opt.device !== "webgpu" || e.data.op === "text") throw err
+          opt = { device: "wasm", dtype: "int8" } // webgpu init/infer failed once: cpu from here on
+          vision = null
+          vec = await embed(e.data)
+        }
+        if (vec) self.postMessage({ id: e.data.id, vec }, [vec.buffer])
+        else self.postMessage({ id: e.data.id })
+      } catch (err) {
+        self.postMessage({ id: e.data.id, err: String(err?.message || err) })
+      }
+    })
+  }
+}
+
+// ---- main: index + backfill + search ----
+
+let idx = { ids: [], rows: [], scales: [], pos: new Map(), version: "" }
+let loadP = null
+let worker = null
+let seq = 0
+const jobs = new Map()
+let syncBusy = false
+
+// rows/scales: arrays of VECS entries per photo; idx stores them flat, pos
+// maps id -> photo ordinal (row base = ordinal * VECS).
+function adopt(id, rows, scales) {
+  const at = idx.pos.get(id)
+  if (at != null) {
+    for (let v = 0; v < VECS; v++) { idx.rows[at * VECS + v] = rows[v]; idx.scales[at * VECS + v] = scales[v] }
+    return
+  }
+  idx.pos.set(id, idx.ids.length)
+  idx.ids.push(id)
+  for (let v = 0; v < VECS; v++) { idx.rows.push(rows[v]); idx.scales.push(scales[v]) }
+}
+
+function w() {
+  if (!worker) {
+    worker = new Worker(import.meta.url, { type: "module" })
+    worker.postMessage({ op: "init", shell: !!drive.nativeKind() })
+    worker.onmessage = (e) => {
+      if (e.data.status) { seek.state = e.data.status; seek.onchange?.(); return }
+      const job = jobs.get(e.data.id)
+      if (!job) return
+      jobs.delete(e.data.id)
+      e.data.err ? job.reject(new Error(e.data.err)) : job.resolve(e.data.vec)
+    }
+  }
+  return worker
+}
+
+function embed(msg, transfer = []) {
+  return new Promise((resolve, reject) => {
+    const id = ++seq
+    jobs.set(id, { resolve, reject })
+    w().postMessage({ id, ...msg }, transfer)
+  })
+}
+
+async function loadIndex() {
+  try {
+    const got = unpackIndex(await gunzip(await drive.get("/.seek")))
+    if (got) { got.ids.forEach((id, i) => adopt(id, got.rows.slice(i * VECS, (i + 1) * VECS), got.scales.slice(i * VECS, (i + 1) * VECS))); idx.version = got.version }
+  } catch {}
+  await loadDelta()
+}
+
+// Fold s/ chunks newer than our version — called again on every sync kick, so a
+// phone converges live on the index a desktop is building.
+async function loadDelta() {
+  let keys = []
+  try { keys = (await drive.ls("/s")).map((o) => o.path.slice(3)).filter((k) => k > idx.version).sort() } catch {}
+  for (const k of keys) {
+    try {
+      const got = unpackIndex(await gunzip(await drive.get(`/s/${k}`)))
+      got?.ids.forEach((id, i) => adopt(id, got.rows.slice(i * VECS, (i + 1) * VECS), got.scales.slice(i * VECS, (i + 1) * VECS)))
+    } catch {}
+    idx.version = k
+  }
+  if (keys.length >= COMPACT_N) {
+    drive.put("/.seek", await gzip(packIndex({ version: idx.version, ids: idx.ids, rows: idx.rows, scales: idx.scales }))).catch(() => {})
+  }
+}
+
+// Latest-wins query embedding: slow typing fires one search per keystroke, and
+// each text inference costs seconds on wasm — embedding every prefix serially
+// piles minutes of work and OOMs phones. Superseded prefixes are skipped
+// before they ever run; embedded query sets are cached for backspace/retype.
+//
+// Ensembling: raw query + caption templates, all normalized, scores max-fused.
+// SigLIP is trained on captions — "a photo of X" reaches images a bare noun
+// misses, and the raw query keeps precise phrasings sharp.
+const TEMPLATES = [(q) => q, (q) => `a photo of ${q}`, (q) => `une photo avec ${q}`]
+const qCache = new Map()
+let qChain = Promise.resolve()
+let qLatest = ""
+function norm(v) {
+  let n = 0
+  for (let j = 0; j < DIM; j++) n += v[j] * v[j]
+  n = Math.sqrt(n) || 1
+  const out = new Float32Array(DIM)
+  for (let j = 0; j < DIM; j++) out[j] = v[j] / n
+  return out
+}
+async function embedQuery(q) {
+  qLatest = q
+  if (!qCache.has(q)) {
+    const run = qChain.then(async () => {
+      if (qLatest !== q || qCache.has(q)) return // superseded while queued: never embed
+      const flat = await embed({ op: "text", texts: TEMPLATES.map((t) => t(q)) })
+      const vecs = TEMPLATES.map((_, i) => norm(flat.subarray(i * DIM, (i + 1) * DIM)))
+      qCache.set(q, vecs)
+      if (qCache.size > 64) qCache.delete(qCache.keys().next().value)
+    })
+    qChain = run.catch(() => {})
+    await run
+  }
+  return qCache.get(q) ?? null
+}
+// PRF was measured and REJECTED: median rank improved but tail exploded
+// ("rib": 33 -> 4362 of 8047) — when the initial top-20 is off-target it locks
+// in the wrong cluster. Templates + crops alone: mean rank 11.8 on the bench.
+
+export const seek = {
+  state: "",
+  onchange: null,
+  enabled() { try { return localStorage.seek === "1" } catch { return false } },
+  enable() {
+    try { localStorage.seek = "1" } catch {}
+    // Shells never warm the vision tower: they don't embed (see sync).
+    if (!drive.nativeKind()) embed({ op: "warm" }).catch(() => {}) // start model downloads now, not at first query
+  },
+  // Call when the user OPENS a search surface: absorbs tokenizer parse,
+  // session creation, shader compilation AND the index load (~31 MB .seek)
+  // before the first keystroke — each alone costs ~2 s on the first query.
+  warmText() {
+    this.load().catch(() => {})
+    if (this._warmedText) return
+    this._warmedText = true
+    embed({ op: "warmText" }).catch(() => { this._warmedText = false })
+  },
+  count() { return idx.ids.length },
+  has(id) { return idx.pos.has(id) },
+  load() { return (loadP ??= loadIndex()) },
+
+  // null = superseded by a newer query: the caller drops the result. Checked
+  // BOTH before and after the embed — an in-flight forward (~28 ms) cannot be
+  // aborted, but its 62 ms main-thread scan can and must be skipped. A query
+  // superseded DURING the scan itself still finishes it (accepted: one scan).
+  async search(q, k = 12) {
+    await this.load()
+    if (!idx.ids.length) return []
+    const vecs = await embedQuery(q)
+    this.state = `${idx.ids.length} indexed`
+    if (!vecs || qLatest !== q) return null
+    const scores = floatScoresMulti(vecs, idx.rows, idx.scales, VECS)
+    return topk(scores, k).map((i) => idx.ids[i])
+  },
+
+  similar(id, k = 12) {
+    const at = idx.pos.get(id)
+    if (at == null) return []
+    return topk(similarScores(at, idx.rows, idx.scales, VECS), k, at).map((i) => idx.ids[i])
+  },
+
+  // Latency probe: ms spent per stage of the last search path.
+  async bench(q) {
+    await this.load()
+    let t = performance.now()
+    const vecs = await embedQuery(q + " ")
+    const embedMs = performance.now() - t
+    t = performance.now()
+    const scores = floatScoresMulti(vecs, idx.rows, idx.scales, VECS)
+    const scanMs = performance.now() - t
+    t = performance.now()
+    topk(scores, 60)
+    return { embedMs: Math.round(embedMs), scanMs: Math.round(scanMs), topkMs: Math.round(performance.now() - t) }
+  },
+
+  // Backfill: embed every photo the index misses, from decrypted grid thumbs
+  // (already 384px). getThumb returns null when the thumb isn't minted yet:
+  // skip — backfillThumbs creates it, a later sync picks it up. Never pull
+  // originals here: a fresh 8k-photo drive would mean the whole store.
+  // Chunks flush every FLUSH_N so progress survives a crash or a tab close.
+  async sync(list, getThumb) {
+    if (!drive.mk || syncBusy) return
+    syncBusy = true
+    try {
+      await this.load()
+      await loadDelta()
+      // Opt-in is account-wide evidence, not a per-device flag: chunks in the
+      // store mean some device enabled search. Adopt — a desktop that never
+      // clicked the palette command still builds the index a phone waits on.
+      if (!this.enabled()) {
+        if (!idx.ids.length) return
+        this.enable()
+      }
+      const todo = list.filter((p) => !idx.pos.has(p.id))
+      // Shells consume the index, they never build it: one WKWebView process
+      // cannot hold the vision tower + thumb decode loop and survive jetsam.
+      // A desktop session embeds; the delta above brings its chunks here.
+      if (drive.nativeKind()) {
+        this.state = todo.length ? `${idx.ids.length} indexed · ${todo.length} pending on desktop` : (idx.ids.length ? `${idx.ids.length} indexed` : "")
+        this.onchange?.()
+        return
+      }
+      let staged = []
+      const flush = async () => {
+        if (!staged.length) return
+        const chunk = staged
+        staged = []
+        const key = `${Date.now()}-${drive.randId().slice(0, 6)}`
+        await drive.put(`/s/${key}`, await gzip(packIndex({ ids: chunk.map((c) => c.id), rows: chunk.flatMap((c) => c.rows), scales: chunk.flatMap((c) => c.scales) })))
+        idx.version = idx.version > key ? idx.version : key
+      }
+      let n = 0
+      let errs = 0
+      let skipped = 0
+      // The store round-trip dominates (~100 ms vs ~30 ms of GPU): keep a few
+      // thumb fetches in flight ahead of the embedder — ~4x the throughput.
+      const PREFETCH = 6
+      const inflight = new Map()
+      const prime = (i) => {
+        if (i < todo.length && !inflight.has(i)) inflight.set(i, getThumb(todo[i].id).catch(() => undefined))
+      }
+      for (let i = 0; i < todo.length; i++) {
+        if (!drive.mk || document.hidden) break
+        for (let j = i; j < i + PREFETCH; j++) prime(j)
+        const bytes = await inflight.get(i)
+        inflight.delete(i)
+        try {
+          if (!bytes) { skipped++; continue }
+          const vec = await embed({ op: "image", bytes: bytes.buffer }, [bytes.buffer])
+          const group = []
+          for (let v = 0; v < VECS; v++) group.push(quantize8(vec.subarray(v * DIM, (v + 1) * DIM)))
+          adopt(todo[i].id, group.map((g) => g.row), group.map((g) => g.s))
+          staged.push({ id: todo[i].id, rows: group.map((g) => g.row), scales: group.map((g) => g.s) })
+          this.state = `indexing ${++n}/${todo.length}`
+          this.onchange?.()
+        } catch { if (++errs > 20) break }
+        if (staged.length >= FLUSH_N) await flush().catch(() => {})
+      }
+      await flush().catch(() => {})
+      this.state = skipped
+        ? `${idx.ids.length} indexed · ${skipped} waiting for thumbs`
+        : idx.ids.length ? `${idx.ids.length} indexed` : ""
+      this.onchange?.()
+    } finally { syncBusy = false }
+  },
+}
+
+// Index is account state: drop it with the session (same doctrine as driveIndex).
+if (!IN_WORKER && typeof window !== "undefined") {
+  window.addEventListener("drive-lock", () => {
+    idx = { ids: [], rows: [], scales: [], pos: new Map(), version: "" }
+    loadP = null
+  })
+}
