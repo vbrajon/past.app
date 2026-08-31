@@ -1,0 +1,657 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https: http://localhost:* http://127.0.0.1:*; img-src data:;">
+<title>Drive — setup</title>
+<!--
+  Standalone drive bootstrap. Open this file, point it at YOUR store, drop a Takeout.
+  Everything runs locally: master key and credentials live in this tab's memory only and
+  are never persisted; the page talks to no host except the store endpoint you enter.
+  The recovery envelope written to the store (.recovery) is AES-GCM ciphertext under a
+  key derived from the paper code — same format as the authorizer (drive.js makeRecovery),
+  so the slot can be imported later. Formats mirror ingest-drv1.ts / www/drive.js exactly.
+-->
+<style>
+  :root { color-scheme: light dark; --fg: #1c1c1e; --bg: #fff; --mut: #6e6e73; --line: #e3e3e6; --acc: #0a84ff; --ok: #30a14e; --err: #d13438; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #f2f2f7; --bg: #1c1c1e; --mut: #98989e; --line: #3a3a3c; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 -apple-system, system-ui, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 32px 20px 80px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--mut); margin: 0 0 28px; }
+  section { border: 1px solid var(--line); border-radius: 12px; padding: 18px; margin-bottom: 16px; }
+  section.off { opacity: .45; pointer-events: none; }
+  section h2 { font-size: 15px; margin: 0 0 12px; display: flex; align-items: center; gap: 8px; }
+  .step { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; background: var(--line); align-items: center; justify-content: center; font-size: 12px; }
+  .done .step { background: var(--ok); color: #fff; }
+  label { display: block; font-size: 12px; color: var(--mut); margin: 10px 0 3px; }
+  input[type=text], input[type=password], input[type=url] { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--fg); font: inherit; }
+  .row { display: flex; gap: 10px; } .row > div { flex: 1; }
+  button { font: inherit; border: 0; border-radius: 8px; padding: 8px 16px; cursor: pointer; background: var(--acc); color: #fff; margin-top: 12px; }
+  button.alt { background: transparent; color: var(--acc); }
+  button:disabled { opacity: .4; cursor: default; }
+  .tabs { display: flex; gap: 6px; } .tabs button { margin: 0; background: transparent; color: var(--fg); border: 1px solid var(--line); }
+  .tabs button.on { background: var(--acc); color: #fff; border-color: var(--acc); }
+  .hint { font-size: 12px; color: var(--mut); margin-top: 8px; }
+  .err { color: var(--err); font-size: 13px; margin-top: 10px; white-space: pre-wrap; }
+  .ok { color: var(--ok); font-size: 13px; margin-top: 10px; }
+  .code { font: 600 20px/1.4 ui-monospace, monospace; letter-spacing: 1px; text-align: center; padding: 14px; border: 1px dashed var(--line); border-radius: 10px; margin: 12px 0; user-select: all; }
+  .warn { font-size: 13px; color: var(--err); }
+  .drop { border: 2px dashed var(--line); border-radius: 12px; padding: 34px 16px; text-align: center; color: var(--mut); margin-top: 4px; }
+  .drop.over { border-color: var(--acc); color: var(--acc); }
+  .queue { font-size: 13px; margin-top: 10px; }
+  .queue li { margin: 2px 0; } .queue ul { margin: 6px 0 0; padding-left: 18px; }
+  progress { width: 100%; height: 8px; margin-top: 12px; }
+  .stats { font: 13px ui-monospace, monospace; color: var(--mut); margin-top: 8px; white-space: pre-wrap; }
+  .hidden { display: none; }
+</style>
+<main id="app">
+  <h1>Drive — setup</h1>
+  <p class="sub">Bootstrap an encrypted drive from a Google Takeout. Everything runs in this tab; nothing leaves it except toward your own store.</p>
+
+  <section id="s-store">
+    <h2><span class="step">1</span> Store</h2>
+    <div class="tabs">
+      <button data-kind="webdav" class="on">Hetzner Storage Box / WebDAV</button>
+      <button data-kind="s3">S3 / R2</button>
+    </div>
+    <div id="f-webdav">
+      <label>WebDAV URL</label><input type="url" id="dav-url" placeholder="https://u123456.your-storagebox.de" autocomplete="off">
+      <div class="row">
+        <div><label>User</label><input type="text" id="dav-user" placeholder="u123456-sub1" autocomplete="off"></div>
+        <div><label>Password</label><input type="password" id="dav-pass" autocomplete="off"></div>
+      </div>
+      <p class="hint">Hetzner: create a subaccount with WebDAV enabled and use its credentials. A Hetzner <em>API key</em> cannot work here — their API sends no CORS headers, so a browser page cannot call it. WebDAV credentials are enough.</p>
+    </div>
+    <div id="f-s3" class="hidden">
+      <label>Bucket URL (endpoint + bucket)</label><input type="url" id="s3-url" placeholder="https://accountid.r2.cloudflarestorage.com/drive" autocomplete="off">
+      <div class="row">
+        <div><label>Access key ID</label><input type="text" id="s3-key" autocomplete="off"></div>
+        <div><label>Secret</label><input type="password" id="s3-secret" autocomplete="off"></div>
+        <div style="flex:0 0 90px"><label>Region</label><input type="text" id="s3-region" value="auto" autocomplete="off"></div>
+      </div>
+      <p class="hint">The bucket must allow CORS from this page's origin (R2: Settings → CORS policy; allow methods GET, PUT and headers authorization, x-amz-*).</p>
+    </div>
+    <button id="connect">Connect</button>
+    <div id="store-msg"></div>
+  </section>
+
+  <section id="s-key" class="off">
+    <h2><span class="step">2</span> Master key &amp; recovery</h2>
+    <div id="key-fresh" class="hidden">
+      <p>This store is empty. A new master key will be generated in this tab. The <strong>only</strong> way back in is the recovery code below — it is shown once and never stored anywhere.</p>
+      <button id="gen">Generate master key + recovery code</button>
+      <div id="code-box" class="hidden">
+        <div class="code" id="code"></div>
+        <p class="warn">Write it on paper. Lose it before enrolling a passkey and the data is gone, on purpose.</p>
+        <label>Re-type the code to confirm you saved it (paste is disabled)</label>
+        <input type="text" id="code-confirm" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx-xxxx-xxxx-xxxx" autocomplete="off">
+        <button id="confirm" disabled>I saved it — write .recovery and continue</button>
+      </div>
+    </div>
+    <div id="key-existing" class="hidden">
+      <p>This store already holds a drive (<code>.recovery</code> found). Enter its recovery code to unlock and resume.</p>
+      <label>Recovery code</label>
+      <input type="password" id="code-unlock" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx-xxxx-xxxx-xxxx" autocomplete="off">
+      <button id="unlock">Unlock</button>
+    </div>
+    <div id="key-msg"></div>
+  </section>
+
+  <section id="s-src" class="off">
+    <h2><span class="step">3</span> Takeout</h2>
+    <div class="drop" id="drop">Drop your Takeout folder or its .zip parts here<br>
+      <button class="alt" id="pick-dir">Choose folder</button>
+      <button class="alt" id="pick-zip">Choose zip(s)</button>
+    </div>
+    <input type="file" id="in-dir" webkitdirectory class="hidden">
+    <input type="file" id="in-zip" accept=".zip" multiple class="hidden">
+    <div class="queue" id="queue"></div>
+    <p class="hint">Mapping: <code>Takeout/Google Photos → /photos</code> (metadata .json skipped), <code>Takeout/Drive → /gdrive</code>, anything else keeps its path. Files already present in the drive index (same path + size) are skipped, so re-dropping resumes.</p>
+  </section>
+
+  <section id="s-run" class="off">
+    <h2><span class="step">4</span> Ingest</h2>
+    <button id="start" disabled>Start</button>
+    <button id="retry" class="alt hidden">Retry failed</button>
+    <progress id="bar" value="0" max="1" class="hidden"></progress>
+    <div class="stats" id="stats"></div>
+    <div id="run-msg"></div>
+  </section>
+</main>
+<script type="module">
+// ============================== primitives ==============================
+const CHUNK = 65536
+const PARALLEL = 4
+const te = new TextEncoder(), td = new TextDecoder()
+const b64u = {
+  enc: (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, ""),
+  dec: (s) => Uint8Array.from(atob(s.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0)),
+}
+function concat(...parts) {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
+  let o = 0
+  for (const p of parts) { out.set(p, o); o += p.length }
+  return out
+}
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("")
+const rand = (n) => crypto.getRandomValues(new Uint8Array(n))
+async function gzip(bytes) { return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer()) }
+async function gunzip(bytes) { return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer()) }
+
+// ============================== DRV1 (mirror of drive.js / ingest-drv1.ts) ==============================
+const sealedLen = (n) => 64 + n + Math.max(1, Math.ceil(n / CHUNK) || 1) * 16
+function gcmNonce(i, final) {
+  const n = new Uint8Array(12)
+  new DataView(n.buffer).setBigUint64(0, BigInt(i), true)
+  n[11] = final ? 1 : 0
+  return n
+}
+async function beginSeal(mk) {
+  const fileKeyRaw = rand(32)
+  const mkKey = await crypto.subtle.importKey("raw", mk, "AES-GCM", false, ["encrypt"])
+  const wrapNonce = rand(12)
+  const wrapped = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: wrapNonce }, mkKey, fileKeyRaw))
+  const fk = await crypto.subtle.importKey("raw", fileKeyRaw, "AES-GCM", false, ["encrypt"])
+  return { fk, i: 0, header: concat(te.encode("DRV1"), wrapNonce, wrapped) }
+}
+async function sealChunk(ctx, plain, final) {
+  return new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: gcmNonce(ctx.i++, final) }, ctx.fk, plain))
+}
+async function encryptBytes(mk, plain) {
+  const ctx = await beginSeal(mk)
+  const n = Math.max(1, Math.ceil(plain.length / CHUNK) || 1)
+  const parts = [ctx.header]
+  for (let i = 0, o = 0; i < n; i++, o += CHUNK) parts.push(await sealChunk(ctx, plain.subarray(o, o + CHUNK), i === n - 1))
+  return concat(...parts)
+}
+async function decryptBytes(mk, buf) {
+  if (td.decode(buf.slice(0, 4)) !== "DRV1") throw new Error("not a DRV1 object")
+  const mkKey = await crypto.subtle.importKey("raw", mk, "AES-GCM", false, ["decrypt"])
+  const fileKeyRaw = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.slice(4, 16) }, mkKey, buf.slice(16, 64)))
+  const fk = await crypto.subtle.importKey("raw", fileKeyRaw, "AES-GCM", false, ["decrypt"])
+  const parts = []
+  for (let o = 64, i = 0; o < buf.length; i++) {
+    const size = Math.min(CHUNK + 16, buf.length - o)
+    const final = o + size >= buf.length
+    parts.push(new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: gcmNonce(i, final) }, fk, buf.slice(o, o + size))))
+    o += size
+  }
+  return concat(...parts)
+}
+
+// ============================== recovery envelope (mirror of drive.js) ==============================
+async function hkdfBits(secret, info) {
+  const k = await crypto.subtle.importKey("raw", secret, "HKDF", false, ["deriveBits"])
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(32), info: te.encode(info) }, k, 256))
+}
+async function wrapKeyFromPrf(material) {
+  const k = await crypto.subtle.importKey("raw", material, "HKDF", false, ["deriveKey"])
+  return crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(32), info: te.encode("drive-envelope") },
+    k, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"],
+  )
+}
+async function sealMK(mk, material) {
+  const wk = await wrapKeyFromPrf(material)
+  const iv = rand(12)
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, wk, mk))
+  return b64u.enc(concat(iv, ct))
+}
+async function openMK(envelope, material) {
+  const env = b64u.dec(envelope)
+  const wk = await wrapKeyFromPrf(material)
+  return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: env.slice(0, 12) }, wk, env.slice(12)))
+}
+function normalizeCode(s) {
+  const c = s.toLowerCase().replace(/[^0-9a-f]/g, "")
+  if (c.length !== 32) throw new Error("code: 32 hex characters expected")
+  return c
+}
+// .recovery: { v, envelope, proof, created } — proof matches what the authorizer stores, importable later.
+async function makeRecovery(mk) {
+  const code = hex(rand(16))
+  const material = te.encode(code)
+  return {
+    code: code.match(/.{4}/g).join("-"),
+    record: { v: 1, envelope: await sealMK(mk, material), proof: b64u.enc(await hkdfBits(material, "drive-recovery-proof")), created: Date.now() },
+  }
+}
+async function openRecovery(record, codeInput) {
+  const material = te.encode(normalizeCode(codeInput))
+  const proof = b64u.enc(await hkdfBits(material, "drive-recovery-proof"))
+  if (record.proof && record.proof !== proof) throw new Error("wrong recovery code")
+  return openMK(record.envelope, material)
+}
+
+// ============================== stores ==============================
+const enc3986 = (s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase())
+const keyPath = (key) => key.split("/").map(enc3986).join("/")
+
+function corsHint(kind) {
+  return kind === "webdav"
+    ? "Network error — most likely the server sends no CORS headers, so a browser page cannot reach it.\nHetzner Storage Boxes do not send CORS headers today. Options:\n  • run `bun ingest-drv1.ts` (direct WebDAV, no browser)\n  • front the box with a CORS-enabled proxy (caddy/nginx) or `rclone serve webdav --allow-origin '*'`\n  • use an S3/R2 bucket with a CORS policy instead"
+    : "Network error — check the bucket URL and its CORS policy (allow this origin, methods GET/PUT, headers authorization + x-amz-*)."
+}
+
+function webdavStore({ url, user, pass }) {
+  const base = url.replace(/\/$/, "")
+  const auth = { authorization: `Basic ${btoa(`${user}:${pass}`)}` }
+  const req = async (method, key, body) => {
+    try {
+      return await fetch(`${base}/${keyPath(key)}`, { method, headers: auth, body })
+    } catch { throw new Error(corsHint("webdav")) }
+  }
+  return {
+    kind: "webdav", label: base,
+    async prepare() { for (const dir of ["o", "j"]) { const r = await req("MKCOL", dir); await r.body?.cancel() } },
+    async get(key) {
+      const r = await req("GET", key)
+      if (r.status === 404) { await r.body?.cancel(); return null }
+      if (r.status === 401 || r.status === 403) throw new Error(`auth failed (${r.status}) — check user/password`)
+      if (!r.ok) throw new Error(`GET ${key}: ${r.status}`)
+      return new Uint8Array(await r.arrayBuffer())
+    },
+    async put(key, body) {
+      const r = await req("PUT", key, body)
+      await r.body?.cancel()
+      if (!r.ok) throw new Error(`PUT ${key}: ${r.status}`)
+    },
+  }
+}
+
+// SigV4, UNSIGNED-PAYLOAD (no double read of multi-GB bodies). Keys here are URI-safe (o/<hex>, .index…).
+async function hmac(key, msg) {
+  const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"])
+  return new Uint8Array(await crypto.subtle.sign("HMAC", k, typeof msg === "string" ? te.encode(msg) : msg))
+}
+const sha256hex = async (s) => hex(await crypto.subtle.digest("SHA-256", typeof s === "string" ? te.encode(s) : s))
+async function sigV4({ method, url, region, accessKey, secret, service = "s3", payloadHash = "UNSIGNED-PAYLOAD", headers = {}, now = new Date() }) {
+  const amz = now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "")
+  const day = amz.slice(0, 8)
+  const h = { host: url.host, ...(service === "s3" ? { "x-amz-content-sha256": payloadHash } : {}), "x-amz-date": amz, ...Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v).trim()])) }
+  const names = Object.keys(h).sort()
+  const canonQuery = [...url.searchParams.entries()].map(([k, v]) => [enc3986(k), enc3986(v)]).sort((a, b) => (a[0] < b[0] ? -1 : 1)).map((p) => p.join("=")).join("&")
+  const canonical = [method, url.pathname || "/", canonQuery, names.map((n) => `${n}:${h[n]}\n`).join(""), names.join(";"), payloadHash].join("\n")
+  const scope = `${day}/${region}/${service}/aws4_request`
+  const sts = ["AWS4-HMAC-SHA256", amz, scope, await sha256hex(canonical)].join("\n")
+  let k = te.encode(`AWS4${secret}`)
+  for (const part of [day, region, service, "aws4_request"]) k = await hmac(k, part)
+  const sig = hex(await hmac(k, sts))
+  delete h.host
+  h.authorization = `AWS4-HMAC-SHA256 Credential=${accessKey}/${scope}, SignedHeaders=${names.join(";")}, Signature=${sig}`
+  return h
+}
+function s3Store({ url, region, accessKey, secret }) {
+  const base = url.replace(/\/$/, "")
+  const req = async (method, key, body) => {
+    const u = new URL(`${base}/${keyPath(key)}`)
+    const headers = await sigV4({ method, url: u, region, accessKey, secret })
+    try {
+      return await fetch(u, { method, headers, body })
+    } catch { throw new Error(corsHint("s3")) }
+  }
+  return {
+    kind: "s3", label: base,
+    async prepare() {},
+    async get(key) {
+      const r = await req("GET", key)
+      if (r.status === 404) { await r.body?.cancel(); return null }
+      if (r.status === 401 || r.status === 403) throw new Error(`auth failed (${r.status}) — check keys (a 403 can also mean a missing object without list permission)`)
+      if (!r.ok) throw new Error(`GET ${key}: ${r.status}`)
+      return new Uint8Array(await r.arrayBuffer())
+    },
+    async put(key, body) {
+      const r = await req("PUT", key, body)
+      await r.body?.cancel()
+      if (!r.ok) throw new Error(`PUT ${key}: ${r.status}`)
+    },
+  }
+}
+
+// ============================== zip (central directory + ZIP64, native inflate) ==============================
+function dosTime(d, t) {
+  return new Date(1980 + ((d >> 9) & 0x7f), Math.max(0, ((d >> 5) & 0xf) - 1), Math.max(1, d & 0x1f), (t >> 11) & 0x1f, (t >> 5) & 0x3f, (t & 0x1f) * 2).getTime()
+}
+async function zipList(file) {
+  const tailLen = Math.min(file.size, 65536 + 22)
+  const tailOff = file.size - tailLen
+  const tail = new Uint8Array(await file.slice(tailOff).arrayBuffer())
+  let e = -1
+  for (let i = tail.length - 22; i >= 0; i--) {
+    if (tail[i] === 0x50 && tail[i + 1] === 0x4b && tail[i + 2] === 0x05 && tail[i + 3] === 0x06) { e = i; break }
+  }
+  if (e < 0) throw new Error(`${file.name}: not a zip (no end-of-central-directory)`)
+  const dv = new DataView(tail.buffer)
+  let count = dv.getUint16(e + 10, true)
+  let cdSize = dv.getUint32(e + 12, true)
+  let cdOff = dv.getUint32(e + 16, true)
+  if (count === 0xffff || cdSize === 0xffffffff || cdOff === 0xffffffff) { // ZIP64 (Takeout parts > 4 GiB)
+    const locOff = tailOff + e - 20
+    const loc = new DataView(await file.slice(locOff, locOff + 20).arrayBuffer())
+    if (loc.getUint32(0, true) !== 0x07064b50) throw new Error(`${file.name}: bad ZIP64 locator`)
+    const eocd64Off = Number(loc.getBigUint64(8, true))
+    const e64 = new DataView(await file.slice(eocd64Off, eocd64Off + 56).arrayBuffer())
+    if (e64.getUint32(0, true) !== 0x06064b50) throw new Error(`${file.name}: bad ZIP64 EOCD`)
+    count = Number(e64.getBigUint64(32, true))
+    cdSize = Number(e64.getBigUint64(40, true))
+    cdOff = Number(e64.getBigUint64(48, true))
+  }
+  const cd = new Uint8Array(await file.slice(cdOff, cdOff + cdSize).arrayBuffer())
+  const cdv = new DataView(cd.buffer)
+  const entries = []
+  for (let o = 0, n = 0; n < count; n++) {
+    if (cdv.getUint32(o, true) !== 0x02014b50) throw new Error(`${file.name}: bad central directory`)
+    const method = cdv.getUint16(o + 10, true)
+    const time = cdv.getUint16(o + 12, true), date = cdv.getUint16(o + 14, true)
+    let csize = cdv.getUint32(o + 20, true), usize = cdv.getUint32(o + 24, true)
+    const nameLen = cdv.getUint16(o + 28, true), extraLen = cdv.getUint16(o + 30, true), commentLen = cdv.getUint16(o + 32, true)
+    let lho = cdv.getUint32(o + 42, true)
+    const name = td.decode(cd.subarray(o + 46, o + 46 + nameLen))
+    for (let x = o + 46 + nameLen, end = x + extraLen; x + 4 <= end;) { // ZIP64 extra field
+      const id = cdv.getUint16(x, true), len = cdv.getUint16(x + 2, true)
+      if (id === 0x0001) {
+        let f = x + 4
+        if (usize === 0xffffffff) { usize = Number(cdv.getBigUint64(f, true)); f += 8 }
+        if (csize === 0xffffffff) { csize = Number(cdv.getBigUint64(f, true)); f += 8 }
+        if (lho === 0xffffffff) { lho = Number(cdv.getBigUint64(f, true)); f += 8 }
+      }
+      x += 4 + len
+    }
+    if (!name.endsWith("/")) entries.push({ name, method, csize, usize, mtime: dosTime(date, time), lho })
+    o += 46 + nameLen + extraLen + commentLen
+  }
+  return entries
+}
+async function zipEntryStream(file, ent) {
+  const h = new DataView(await file.slice(ent.lho, ent.lho + 30).arrayBuffer())
+  if (h.getUint32(0, true) !== 0x04034b50) throw new Error("bad local header")
+  const dataStart = ent.lho + 30 + h.getUint16(26, true) + h.getUint16(28, true)
+  const raw = file.slice(dataStart, dataStart + ent.csize).stream()
+  if (ent.method === 0) return raw
+  if (ent.method === 8) return raw.pipeThrough(new DecompressionStream("deflate-raw"))
+  throw new Error(`unsupported compression method ${ent.method}`)
+}
+
+// ============================== sources ==============================
+// rel: path without leading slash, Takeout/… shaped or arbitrary. Parity with ingest-drv1.ts prefixes.
+function mapPath(rel) {
+  const parts = rel.split("/").filter(Boolean)
+  const base = parts[parts.length - 1]
+  if (base === ".DS_Store" || parts.includes("__MACOSX")) return null
+  const ti = parts.indexOf("Takeout")
+  if (ti >= 0) {
+    const sub = parts.slice(ti + 1)
+    if (sub[0] === "Google Photos") {
+      if (base.endsWith(".json")) return null // metadata sidecars
+      return "/photos/" + sub.slice(1).join("/")
+    }
+    if (sub[0] === "Drive") return "/gdrive/" + sub.slice(1).join("/")
+    return "/takeout/" + sub.join("/")
+  }
+  return "/" + parts.join("/")
+}
+// item: { path, size, mtime, blob? } | { path, size, mtime, zip: File, ent }
+function fromFile(rel, file) {
+  const path = mapPath(rel)
+  return path ? { path, size: file.size, mtime: file.lastModified, blob: file } : null
+}
+function fromZipEntry(zip, ent) {
+  const path = mapPath(ent.name)
+  return path ? { path, size: ent.usize, mtime: ent.mtime, zip, ent } : null
+}
+async function itemsFromZip(file) {
+  return (await zipList(file)).map((e) => fromZipEntry(file, e)).filter(Boolean)
+}
+function itemsFromFileList(files) { // <input webkitdirectory> or plain files
+  const out = []
+  for (const f of files) {
+    if (f.name.endsWith(".zip")) continue // handled by caller
+    const item = fromFile(f.webkitRelativePath || f.name, f)
+    if (item) out.push(item)
+  }
+  return out
+}
+async function walkEntry(entry, out) { // drag&drop FileSystemEntry
+  if (entry.isFile) {
+    const f = await new Promise((res, rej) => entry.file(res, rej))
+    const item = fromFile(entry.fullPath.replace(/^\//, ""), f)
+    if (item) out.push(item)
+    return
+  }
+  const reader = entry.createReader()
+  for (;;) { // readEntries caps at 100 per call
+    const batch = await new Promise((res, rej) => reader.readEntries(res, rej))
+    if (!batch.length) break
+    for (const e of batch) await walkEntry(e, out)
+  }
+}
+
+// yield exact 64 KiB plain chunks (last one short); nothing for empty files.
+async function* plainChunks(item) {
+  if (!item.size) return
+  if (item.blob) {
+    const SLAB = 4 * CHUNK * 16 // 4 MiB reads, 64 KiB seals
+    for (let o = 0; o < item.size; o += SLAB) {
+      const slab = new Uint8Array(await item.blob.slice(o, Math.min(o + SLAB, item.size)).arrayBuffer())
+      for (let p = 0; p < slab.length; p += CHUNK) yield slab.subarray(p, Math.min(p + CHUNK, slab.length))
+    }
+    return
+  }
+  const reader = (await zipEntryStream(item.zip, item.ent)).getReader()
+  let pend = [], len = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    pend.push(value); len += value.length
+    while (len >= CHUNK) {
+      const buf = concat(...pend)
+      yield buf.subarray(0, CHUNK)
+      pend = [buf.subarray(CHUNK)]; len = pend[0].length
+    }
+  }
+  if (len) yield concat(...pend)
+}
+
+// ============================== ingest ==============================
+async function ingestOne(store, mk, item) {
+  const ctx = await beginSeal(mk)
+  const n = Math.max(1, Math.ceil(item.size / CHUNK) || 1)
+  const parts = [ctx.header]
+  let i = 0
+  for await (const plain of plainChunks(item)) parts.push(await sealChunk(ctx, plain, ++i === n))
+  if (i === 0) { parts.push(await sealChunk(ctx, new Uint8Array(), true)); i = 1 }
+  if (i !== n) throw new Error(`${item.path}: size mismatch (${i}/${n} chunks)`)
+  const id = hex(rand(16))
+  await store.put(`o/${id}`, new Blob(parts))
+  const rec = { op: "put", id, path: item.path, size: item.size, mtime: item.mtime }
+  const jk = `${Date.now()}-${hex(rand(6))}`
+  await store.put(`j/${jk}`, await encryptBytes(mk, te.encode(JSON.stringify(rec))))
+  return { id, rec }
+}
+async function writeIndex(store, mk, entries) {
+  const version = `${Date.now()}-${hex(rand(6))}`
+  await store.put(".index", await encryptBytes(mk, await gzip(te.encode(JSON.stringify({ version, entries })))))
+}
+async function loadIndex(store, mk) {
+  const sealed = await store.get(".index")
+  if (!sealed) return {}
+  try { return JSON.parse(td.decode(await gunzip(await decryptBytes(mk, sealed)))).entries ?? {} } catch { return {} }
+}
+// entries: existing index (mutated). onTick(done, bytes, failures). Returns { failures }.
+async function ingest(store, mk, items, entries, onTick) {
+  const have = new Set(Object.values(entries).map((e) => `${e.path}\u0000${e.size}`))
+  const queue = items.filter((it) => !have.has(`${it.path}\u0000${it.size}`))
+  const skipped = items.length - queue.length
+  let done = 0, bytes = 0, sinceFlush = 0, flushing = null
+  const failures = []
+  const flush = () => (flushing ??= writeIndex(store, mk, entries).catch(() => {}).finally(() => { flushing = null }))
+  let qi = 0
+  await Promise.all(Array.from({ length: Math.min(PARALLEL, queue.length) }, async () => {
+    while (qi < queue.length) {
+      const item = queue[qi++]
+      try {
+        const { id, rec } = await ingestOne(store, mk, item)
+        entries[id] = { path: rec.path, size: rec.size, mtime: rec.mtime }
+        done++; bytes += item.size
+        if (++sinceFlush >= 50) { sinceFlush = 0; flush() } // resume checkpoint
+      } catch (err) {
+        failures.push({ item, err: String(err?.message ?? err) })
+      }
+      onTick?.(done, bytes, failures.length, skipped)
+    }
+  }))
+  await flushing
+  await writeIndex(store, mk, entries)
+  return { failures, done, bytes, skipped }
+}
+
+const core = { CHUNK, b64u, concat, hex, sealedLen, gcmNonce, beginSeal, sealChunk, encryptBytes, decryptBytes, gzip, gunzip,
+  hkdfBits, sealMK, openMK, normalizeCode, makeRecovery, openRecovery, sigV4, webdavStore, s3Store,
+  zipList, zipEntryStream, mapPath, itemsFromZip, itemsFromFileList, plainChunks, ingestOne, ingest, loadIndex, writeIndex }
+globalThis.__setup = core // headless test hook
+
+// ============================== UI ==============================
+if (typeof document !== "undefined" && document.getElementById("app")) {
+  const $ = (id) => document.getElementById(id)
+  const state = { kind: "webdav", store: null, mk: null, pendingRecovery: null, entries: {}, items: [], failures: [] }
+  const fmtG = (b) => (b / 1024 ** 3).toFixed(2) + " GiB"
+  const msg = (id, text, cls = "err") => { $(id).innerHTML = text ? `<div class="${cls}"></div>` : ""; if (text) $(id).firstChild.textContent = text }
+  const activate = (id) => { $(id).classList.remove("off") }
+  const complete = (id) => { $(id).classList.add("done") }
+
+  // --- step 1: store ---
+  for (const b of document.querySelectorAll(".tabs button")) {
+    b.addEventListener("click", () => {
+      state.kind = b.dataset.kind
+      document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b))
+      $("f-webdav").classList.toggle("hidden", state.kind !== "webdav")
+      $("f-s3").classList.toggle("hidden", state.kind !== "s3")
+    })
+  }
+  $("connect").addEventListener("click", async () => {
+    msg("store-msg", "")
+    try {
+      const store = state.kind === "webdav"
+        ? webdavStore({ url: $("dav-url").value.trim(), user: $("dav-user").value.trim(), pass: $("dav-pass").value })
+        : s3Store({ url: $("s3-url").value.trim(), region: $("s3-region").value.trim() || "auto", accessKey: $("s3-key").value.trim(), secret: $("s3-secret").value })
+      if (!store.label || store.label === "https:/") throw new Error("store URL required")
+      $("connect").disabled = true
+      const recovery = await store.get(".recovery") // doubles as connectivity probe
+      state.store = store
+      const existing = !!recovery
+      state.recoveryRecord = existing ? JSON.parse(td.decode(recovery)) : null
+      msg("store-msg", existing ? "Connected — existing drive found." : "Connected — empty store, new drive.", "ok")
+      complete("s-store"); activate("s-key")
+      $("key-fresh").classList.toggle("hidden", existing)
+      $("key-existing").classList.toggle("hidden", !existing)
+    } catch (err) { msg("store-msg", String(err?.message ?? err)) } finally { $("connect").disabled = false }
+  })
+
+  // --- step 2: key ---
+  $("gen").addEventListener("click", async () => {
+    state.mk = rand(32)
+    state.pendingRecovery = await makeRecovery(state.mk)
+    $("code").textContent = state.pendingRecovery.code
+    $("code-box").classList.remove("hidden")
+    $("gen").disabled = true
+  })
+  $("code-confirm").addEventListener("paste", (e) => e.preventDefault())
+  $("code-confirm").addEventListener("input", () => {
+    let ok = false
+    try { ok = normalizeCode($("code-confirm").value) === state.pendingRecovery.code.replaceAll("-", "") } catch {}
+    $("confirm").disabled = !ok
+  })
+  $("confirm").addEventListener("click", async () => {
+    msg("key-msg", "")
+    try {
+      await state.store.put(".recovery", te.encode(JSON.stringify(state.pendingRecovery.record)))
+      await state.store.prepare()
+      state.pendingRecovery = null
+      $("code").textContent = "········"
+      $("code-confirm").value = ""; $("confirm").disabled = true
+      msg("key-msg", ".recovery written to the store. Keep the paper.", "ok")
+      complete("s-key"); activate("s-src"); activate("s-run")
+    } catch (err) { msg("key-msg", String(err?.message ?? err)) }
+  })
+  $("unlock").addEventListener("click", async () => {
+    msg("key-msg", "")
+    try {
+      state.mk = await openRecovery(state.recoveryRecord, $("code-unlock").value)
+      await state.store.prepare()
+      state.entries = await loadIndex(state.store, state.mk)
+      msg("key-msg", `Unlocked — index holds ${Object.keys(state.entries).length} files.`, "ok")
+      complete("s-key"); activate("s-src"); activate("s-run")
+    } catch (err) { msg("key-msg", err?.name === "OperationError" ? "wrong recovery code" : String(err?.message ?? err)) }
+  })
+
+  // --- step 3: source ---
+  const renderQueue = () => {
+    const bytes = state.items.reduce((n, it) => n + it.size, 0)
+    const roots = {}
+    for (const it of state.items) { const r = "/" + it.path.split("/")[1]; roots[r] = (roots[r] ?? 0) + 1 }
+    $("queue").innerHTML = state.items.length
+      ? `<strong>${state.items.length} files, ${fmtG(bytes)}</strong><ul>${Object.entries(roots).map(([r, n]) => `<li><code></code> — ${n} files</li>`).join("")}</ul>`
+      : ""
+    Object.keys(roots).forEach((r, i) => { $("queue").querySelectorAll("code")[i].textContent = r })
+    $("start").disabled = !state.items.length || !state.mk
+  }
+  const addItems = (items) => { state.items.push(...items); renderQueue() }
+  const takeFiles = async (files) => {
+    for (const f of files) if (f.name.endsWith(".zip")) addItems(await itemsFromZip(f))
+    addItems(itemsFromFileList(files))
+  }
+  $("pick-dir").addEventListener("click", () => $("in-dir").click())
+  $("pick-zip").addEventListener("click", () => $("in-zip").click())
+  $("in-dir").addEventListener("change", (e) => { takeFiles([...e.target.files]); e.target.value = "" })
+  $("in-zip").addEventListener("change", (e) => { takeFiles([...e.target.files]); e.target.value = "" })
+  const drop = $("drop")
+  drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over") })
+  drop.addEventListener("dragleave", () => drop.classList.remove("over"))
+  drop.addEventListener("drop", async (e) => {
+    e.preventDefault(); drop.classList.remove("over")
+    const out = []
+    const entries = [...e.dataTransfer.items].map((it) => it.webkitGetAsEntry?.()).filter(Boolean)
+    for (const entry of entries) {
+      if (entry.isFile && entry.name.endsWith(".zip")) {
+        const f = await new Promise((res, rej) => entry.file(res, rej))
+        out.push(...await itemsFromZip(f))
+      } else await walkEntry(entry, out)
+    }
+    addItems(out)
+  })
+
+  // --- step 4: ingest ---
+  const runIngest = async (items) => {
+    $("start").disabled = true; $("retry").classList.add("hidden"); msg("run-msg", "")
+    $("bar").classList.remove("hidden")
+    const total = items.reduce((n, it) => n + it.size, 0)
+    const t0 = Date.now()
+    const tick = (done, bytes, failed, skipped) => {
+      $("bar").value = total ? bytes / total : 1
+      const s = (Date.now() - t0) / 1000
+      $("stats").textContent = `${done} files  ${fmtG(bytes)}  ${(bytes / s / 1024 ** 2).toFixed(1)} MiB/s` +
+        (skipped ? `  ·  ${skipped} already on drive` : "") + (failed ? `  ·  ${failed} failed` : "")
+    }
+    window.onbeforeunload = () => "ingest running"
+    try {
+      const r = await ingest(state.store, state.mk, items, state.entries, tick)
+      state.failures = r.failures
+      const s = (Date.now() - t0) / 1000
+      msg("run-msg", `Done: ${r.done} files, ${fmtG(r.bytes)} in ${s.toFixed(0)}s` +
+        (r.skipped ? ` (${r.skipped} skipped, already on drive)` : "") +
+        (r.failures.length ? ` — ${r.failures.length} FAILED` : " — index written. Unlock the drive app with your recovery code."),
+        r.failures.length ? "err" : "ok")
+      if (r.failures.length) {
+        $("retry").classList.remove("hidden")
+        $("stats").textContent += "\n" + r.failures.slice(0, 10).map((f) => `✗ ${f.item.path}: ${f.err}`).join("\n")
+      } else complete("s-run")
+    } catch (err) { msg("run-msg", String(err?.message ?? err)) }
+    finally { window.onbeforeunload = null; $("start").disabled = false }
+  }
+  $("start").addEventListener("click", () => runIngest(state.items))
+  $("retry").addEventListener("click", () => runIngest(state.failures.map((f) => f.item)))
+}
+</script>
+</html>
