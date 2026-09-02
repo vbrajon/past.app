@@ -27,7 +27,17 @@ struct DriveApp: App {
     init() {
         let keep = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("drive"), displayName: "Drive")
         NSFileProviderManager.remove(NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("disk"), displayName: "Drive")) { _ in }
-        NSFileProviderManager.add(keep) { _ in }
+        // One-shot: drop the replica + job queue poisoned by pre-pagination extension builds
+        // (stale delete/fetch jobs kept the domain in a permanent sync-error state).
+        if !UserDefaults.standard.bool(forKey: "fpReset1") {
+            NSFileProviderManager.remove(keep) { _ in
+                NSFileProviderManager.add(keep) { err in
+                    if err == nil { UserDefaults.standard.set(true, forKey: "fpReset1") }
+                }
+            }
+        } else {
+            NSFileProviderManager.add(keep) { _ in }
+        }
         Backup.register()
     }
     var body: some Scene {

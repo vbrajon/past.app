@@ -1,5 +1,6 @@
 import FileProvider
 import Foundation
+import os.log
 import LocalAuthentication
 import UniformTypeIdentifiers
 import UIKit
@@ -8,6 +9,7 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
     var emit: (String, String?, String?) -> Void = { _, _, _ in }
     private var pendingPick: String?
     private var bgTask = UIBackgroundTaskIdentifier.invalid
+    private var fpPrimed = false // one unconditional signal per launch primes a freshly added domain
     private let defaults = UserDefaults.standard
 
     func handle(op: String, json: String, cbId: String) {
@@ -49,8 +51,27 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
                     try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent(p["id"] as? String ?? ""))
                     self.ok(cbId, ["ok": true])
                 case "publishDisk":
+                    // Signal only when the FP-visible tree (path/size/mtime — the anchor's fields)
+                    // changes. publishDisk fires every sync tick, and photo metadata floats don't
+                    // round-trip bit-exact through the session file; a full-dict compare re-signals
+                    // forever and each spurious signal parks a throttled fetch-event-stream job in
+                    // fileproviderd — a perpetual sync spinner on the domain in Files.
+                    let sig = { (entries: [String: Any]) -> Set<String> in
+                        Set(entries.values.compactMap { raw -> String? in
+                            guard let e = raw as? [String: Any], let path = e["path"] as? String else { return nil }
+                            return "\(path)|\((e["size"] as? NSNumber)?.int64Value ?? 0)|\((e["mtime"] as? NSNumber)?.int64Value ?? 0)"
+                        })
+                    }
+                    let new = p["entries"] as? [String: Any] ?? [:]
+                    let changed = sig(DiskSession.load()?["entries"] as? [String: Any] ?? [:]) != sig(new)
                     DiskSession.save(p)
-                    NSFileProviderManager(for: NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("drive"), displayName: "Drive"))?.signalEnumerator(for: .rootContainer) { _ in }
+                    let tops = Set(new.values.compactMap { (($0 as? [String: Any])?["path"] as? String)?.split(separator: "/").first.map(String.init) })
+                    Logger(subsystem: "com.vbrajon.drive", category: "fp").notice("publishDisk: \(new.count) entries, top=\(tops.sorted().joined(separator: ","), privacy: .public), changed=\(changed)")
+                    if changed || !self.fpPrimed, let mgr = NSFileProviderManager(for: NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("drive"), displayName: "Drive")) {
+                        self.fpPrimed = true
+                        mgr.signalEnumerator(for: .workingSet) { _ in }
+                        mgr.signalEnumerator(for: .rootContainer) { _ in }
+                    }
                     self.ok(cbId, ["ok": true])
                 case "bgStart":
                     DispatchQueue.main.async {
@@ -123,7 +144,7 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
         var out: [[String: Any]] = []
         if let en = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .nameKey]) {
             for case let f as URL in en {
-                let vals = try f.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .nameKey])
+                guard let vals = try? f.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .nameKey]) else { continue }
                 let rel = f.path.replacingOccurrences(of: url.path, with: "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                 out.append([
                     "id": f.path,
@@ -178,9 +199,15 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
         loadTrees().map { ["treeId": $0["treeId"] as? String ?? "", "name": $0["name"] as? String ?? ""] }
     }
     private func loadTrees() -> [[String: Any]] {
-        (defaults.array(forKey: "driveTrees") as? [[String: Any]]) ?? []
+        var t = DiskTrees.load()
+        if t.isEmpty, let legacy = defaults.array(forKey: "driveTrees") as? [[String: Any]], !legacy.isEmpty {
+            t = legacy // pre-group home; move once so the extension can see trees
+            DiskTrees.save(t)
+            defaults.removeObject(forKey: "driveTrees")
+        }
+        return t
     }
-    private func saveTrees(_ t: [[String: Any]]) { defaults.set(t, forKey: "driveTrees") }
+    private func saveTrees(_ t: [[String: Any]]) { DiskTrees.save(t) }
     private func deviceId() -> String {
         if let id = defaults.string(forKey: "driveDeviceId") { return id }
         let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()

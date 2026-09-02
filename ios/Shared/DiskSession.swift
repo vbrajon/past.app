@@ -22,3 +22,21 @@ enum DiskSession {
         return json
     }
 }
+
+// Pinned up-sync folders (security-scoped bookmarks). In the app group so the
+// File Provider extension can drop a tree when its drive mirror is deleted.
+enum DiskTrees {
+    static var file: URL { DiskSession.dir.appendingPathComponent("trees.json") }
+
+    static func load() -> [[String: Any]] {
+        guard let data = try? Data(contentsOf: file),
+              let t = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+        return t
+    }
+
+    static func save(_ t: [[String: Any]]) {
+        try? FileManager.default.createDirectory(at: DiskSession.dir, withIntermediateDirectories: true)
+        guard let data = try? JSONSerialization.data(withJSONObject: t) else { return }
+        try? data.write(to: file, options: .atomic)
+    }
+}

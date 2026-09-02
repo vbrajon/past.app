@@ -297,8 +297,7 @@ class ExplorerActivity : Activity() {
             v.systemGestureExclusionRects = listOf(Rect(v.width - rail, 0, v.width, v.height))
         }
         setContentView(root)
-        val photos = intent?.component?.className?.contains("Photos") == true
-        web.loadUrl(base + if (photos) "/photos" else "/")
+        web.loadUrl(base + "/")
         BackupJob.schedule(this)
     }
 
@@ -337,5 +336,10 @@ class ExplorerActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (web.canGoBack()) web.goBack() else super.onBackPressed()
+    }
+
+    override fun onDestroy() {
+        web.destroy()
+        super.onDestroy()
     }
 }
