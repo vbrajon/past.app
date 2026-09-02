@@ -1,4 +1,7 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { drive } from "./drive.js"
 
 test("exists true on 200 and cancels body", async () => {
@@ -58,4 +61,156 @@ test("wrapSecret always persists a device secret", () => {
   drive.wrapSecret(cred, prf)
   const id = btoa(String.fromCharCode(...rawId)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "")
   expect(drive.readDeviceSecret(id)).not.toBe(null)
+})
+
+test("apply: rm and superseding put move entries to trash, restore brings them back", () => {
+  const st = {
+    entries: {
+      a: { path: "/x/one.txt", size: 1, mtime: 10 },
+      b: { path: "/x/two.txt", size: 2, mtime: 20 },
+      c: { path: "/keep.txt", size: 3, mtime: 30 },
+    },
+    tomb: {}, trash: {},
+  }
+  drive.apply(st, { op: "rm", id: "a" }, 100)
+  drive.apply(st, { op: "rm", ids: ["b"] }, 200)
+  expect(st.entries).toEqual({ c: { path: "/keep.txt", size: 3, mtime: 30 } })
+  expect(st.tomb).toEqual({ "/x/one.txt": 100, "/x/two.txt": 200 })
+  expect(st.trash).toEqual({ a: { path: "/x/one.txt", size: 1, mtime: 10, at: 100 }, b: { path: "/x/two.txt", size: 2, mtime: 20, at: 200 } })
+  // A put over a deleted path revives the path; over a live path it supersedes (old one → trash).
+  drive.apply(st, { op: "put", id: "d", path: "/x/one.txt", size: 5, mtime: 300, k: "K" }, 300)
+  expect(st.tomb).toEqual({ "/x/two.txt": 200 })
+  expect(st.entries.d).toEqual({ path: "/x/one.txt", size: 5, mtime: 300, k: "K" })
+  drive.apply(st, { op: "put", id: "e", path: "/keep.txt", size: 4, mtime: 400 }, 400)
+  expect(st.entries.c).toBeUndefined()
+  expect(st.trash.c).toEqual({ path: "/keep.txt", size: 3, mtime: 30, at: 400 })
+  // Restore = a put with the trashed id; the live file at that path yields its place.
+  const { at, ...t } = st.trash.c
+  drive.apply(st, { op: "put", id: "c", ...t }, 500)
+  expect(st.entries.c).toEqual({ path: "/keep.txt", size: 3, mtime: 30 })
+  expect(st.trash.c).toBeUndefined()
+  expect(st.trash.e).toMatchObject({ path: "/keep.txt", at: 500 })
+  // Maps absent from the state are simply not tracked (shells replay entries only).
+  const bare = { entries: { z: { path: "/z", size: 1, mtime: 1 } } }
+  drive.apply(bare, { op: "rm", id: "z" }, 1)
+  expect(bare).toEqual({ entries: {} })
+})
+
+test("apply: mv renames a file and a whole folder prefix", () => {
+  const st = { entries: {
+    a: { path: "/docs/a.txt", size: 1, mtime: 1 },
+    b: { path: "/docs/sub/b.txt", size: 2, mtime: 2 },
+    c: { path: "/docsother.txt", size: 3, mtime: 3 },
+  } }
+  drive.apply(st, { op: "mv", from: "/docs", to: "/archive" })
+  expect(st.entries).toEqual({
+    a: { path: "/archive/a.txt", size: 1, mtime: 1 },
+    b: { path: "/archive/sub/b.txt", size: 2, mtime: 2 },
+    c: { path: "/docsother.txt", size: 3, mtime: 3 },
+  })
+  drive.apply(st, { op: "mv", from: "/archive/a.txt", to: "/archive/renamed.txt" })
+  expect(st.entries.a.path).toBe("/archive/renamed.txt")
+})
+
+// Sharing end to end against a real authorizer (fs store): the owner shares a folder,
+// a reader with only the link reads bytes, follows the owner's edits, loses access on revoke.
+test("share: reader follows a prefix share until revoke", async () => {
+  const ROOT = join(import.meta.dir, "..")
+  const root = mkdtempSync(join(tmpdir(), "drive-share-"))
+  const port = 20200 + Math.floor(Math.random() * 400)
+  const origin = `http://127.0.0.1:${port}`
+  const mk = crypto.getRandomValues(new Uint8Array(32))
+  const code = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("")
+  const material = new TextEncoder().encode(code)
+  const hk = await crypto.subtle.importKey("raw", material, "HKDF", false, ["deriveBits"])
+  const proof = Buffer.from(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(32), info: new TextEncoder().encode("drive-recovery-proof") }, hk, 256)).toString("base64url")
+  drive.mk = mk
+  const envelope = await drive.sealMK(material)
+  drive.mk = null
+  mkdirSync(join(root, ".auth"), { recursive: true })
+  writeFileSync(join(root, ".auth", "state.json"), JSON.stringify({ recovery: { pub: "", envelope, proof, label: "recovery", counter: 0, at: 0 } }))
+  const proc = Bun.spawn([process.execPath, join(ROOT, "server/index.ts")], {
+    cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore",
+  })
+  afterAll(() => proc.kill())
+  while (true) { try { if ((await fetch(`${origin}/health`)).ok) break } catch {} }
+  const real = globalThis.fetch
+  globalThis.fetch = (input, init) => real(typeof input === "string" && input.startsWith("/") ? origin + input : input, init)
+  try {
+    await drive.recover(code)
+    const entries = {}
+    const add = async (path, text, withKey = false) => {
+      const id = drive.randId()
+      const bytes = new TextEncoder().encode(text)
+      const k = await drive.put(`/o/${id}`, bytes)
+      await drive.journal({ op: "put", id, path, size: bytes.length, mtime: 1, ...(withKey ? { k } : {}) })
+      entries[id] = { path, size: bytes.length, mtime: 1, ...(withKey ? { k } : {}) }
+      return id
+    }
+    const a = await add("/trip/a.txt", "alpha")
+    const b = await add("/trip/sub/b.txt", "bravo", true) // key journaled at upload: no head read
+    const c = await add("/other/c.txt", "charlie")
+    await drive.put(`/t/${a}`, new TextEncoder().encode("thumb-a")) // thumb travels with its own key
+    entries[a].ph = "p" // a staged placeholder is the hint that t/<id> exists
+    const rec = await drive.share({ prefix: "/trip" }, {}, entries)
+    const loaded = await drive.loadDrive()
+    expect(loaded.shares).toEqual({ [rec.sid]: rec })
+    expect(loaded.entries[a]).toMatchObject({ k: entries[a].k, tk: entries[a].tk }) // learned keys were journaled as a meta patch
+    expect(Object.keys(entries[a]).sort()).toEqual(["k", "mtime", "path", "ph", "size", "tk"])
+    expect(entries[b].tk).toBeUndefined()
+    // Compaction moves keys off the boot path into /.keys; the next publish reads no head.
+    await drive.compact(loaded, loaded.version)
+    const compacted = await drive.loadDrive()
+    expect(compacted.entries[a]).toEqual({ path: "/trip/a.txt", size: 5, mtime: 1 })
+    drive._keys = null
+    expect((await drive.loadKeys())[a]).toEqual({ k: entries[a].k, tk: entries[a].tk })
+    const heads = drive.headerKey
+    drive.headerKey = async () => { throw new Error("head read after compaction") }
+    try { await drive.publishShare(rec, compacted.entries) } finally { drive.headerKey = heads }
+
+    const reader = Object.assign(Object.create(drive), { token: null, mk: null, link: null, _signQ: null })
+    const m = await reader.openShare(rec.sid, rec.key)
+    expect(m.name).toBe("trip")
+    expect(Object.fromEntries(Object.entries(m.files).map(([id, f]) => [id, f.path]))).toEqual({ [a]: "/a.txt", [b]: "/sub/b.txt" })
+    expect(new TextDecoder().decode(await reader.get(`/o/${a}`))).toBe("alpha")
+    expect(new TextDecoder().decode(await reader.get(`/t/${a}`))).toBe("thumb-a")
+    await expect(reader.get(`/t/${b}`)).rejects.toMatchObject({ status: 404 })
+    await expect(reader.rawGet(`/o/${c}`)).rejects.toMatchObject({ status: 403 })
+    await expect(reader.put("/o/x", new Uint8Array(1), reader.link.key)).rejects.toThrow()
+
+    // Owner edits under the prefix: the reader's next open sees the new file.
+    const d = await add("/trip/d.txt", "delta")
+    await drive.syncShares({ [rec.sid]: rec }, entries)
+    expect(entries[d].k).toBeDefined()
+    expect(Object.keys((await reader.openShare(rec.sid, rec.key)).files).sort()).toEqual(Object.keys(m.files).concat(d).sort())
+    expect(new TextDecoder().decode(await reader.get(`/o/${d}`))).toBe("delta")
+
+    // Following: an absolute link mounts a reader on its own origin; get() routes mounted ids there.
+    const follow = await drive.followLink(`${origin}/s/${rec.sid}#${rec.key}`)
+    expect(follow).toEqual({ op: "follow", sid: rec.sid, key: rec.key, host: origin, name: "trip" })
+    await drive.journal(follow)
+    expect((await drive.loadDrive()).shares).toEqual({ [rec.sid]: rec, [`follow:${rec.sid}`]: follow })
+    const mount = await drive.mountShare(follow.host, follow.sid, follow.key)
+    drive.mounts = { [a]: mount }
+    expect(new TextDecoder().decode(await drive.get(`/o/${a}`))).toBe("alpha")
+    drive.mounts = {}
+    await expect(drive.followLink(`${origin}/s/${rec.sid}`)).rejects.toThrow("not a share link")
+    await drive.journal({ op: "unfollow", sid: rec.sid })
+
+    await drive.unshare(rec.sid)
+    await expect(reader.openShare(rec.sid, rec.key)).rejects.toMatchObject({ status: 404 })
+    expect((await drive.loadDrive()).shares).toEqual({})
+
+    // Password: the fragment alone is not enough; a follow stores the derived key, not the password.
+    const pw = await drive.share({ ids: [a] }, { password: "sésame" }, entries)
+    expect(pw.pw).toBe(true)
+    await expect(reader.openShare(pw.sid, pw.key)).rejects.toMatchObject({ status: 401, message: "password required" })
+    await expect(reader.openShare(pw.sid, pw.key, "nope")).rejects.toMatchObject({ status: 401, message: "wrong password" })
+    expect(Object.values((await reader.openShare(pw.sid, pw.key, "sésame")).files).map((f) => f.path)).toEqual(["/a.txt"])
+    const pwFollow = await drive.followLink(`${origin}/s/${pw.sid}#${pw.key}`, "sésame")
+    expect(pwFollow.key).toBe(pw.wrap)
+  } finally {
+    globalThis.fetch = real
+    drive.lock()
+  }
 })

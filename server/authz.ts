@@ -126,8 +126,35 @@ function err(status: number, message: string) {
 }
 
 type Cred = { pub: string; envelope?: string; label: string; counter: number; at: number; proof?: string }
+// Share ACL: the object ids one link may read. Keys travel in the link fragment and
+// never reach the authorizer — the host sees a group of opaque ids, nothing more.
+type Share = { ids: string[]; exp?: number; at: number }
+type ShareStats = { visits: number; reads: number; last: number; devices: Record<string, number> }
 const STATE_PATH = ".auth/state.json"
+const SHARE_PATH = (sid: string) => `.auth/share/${sid}.json`
+const SHARE_ID = /^[0-9a-f]{32}$/
 const USER_ID = b64u.enc(te.encode("drive-owner"))
+// Android app signing cert (debug keystore for now). Credential Manager validates the RP ID
+// against assetlinks.json and stamps clientData.origin with the cert hash instead of the web origin.
+const ANDROID_CERT = "FB:36:CF:4F:61:B2:BB:CB:F1:BB:CC:20:C5:62:FE:2E:76:63:C9:E7:E2:AA:15:D4:BF:9B:64:F7:1F:8B:FB:F0"
+const ANDROID_ORIGIN = "android:apk-key-hash:" + b64u.enc(new Uint8Array(Buffer.from(ANDROID_CERT.replaceAll(":", ""), "hex")))
+
+// Range GET without driver support: pull only up to `end`, cancel the rest. Header
+// reads (64 B) cost one chunk whatever the store; S3 presign serves ranges itself.
+async function slice(body: ReadableStream<Uint8Array>, start: number, end: number): Promise<Response> {
+  const reader = body.getReader()
+  const parts: Uint8Array[] = []
+  let got = 0
+  while (got <= end) {
+    const { value, done } = await reader.read()
+    if (done) break
+    parts.push(value)
+    got += value.length
+  }
+  reader.cancel().catch(() => {})
+  const out = concat(...parts).subarray(start, end + 1)
+  return new Response(out, { status: 206, headers: { "content-range": `bytes ${start}-${start + out.length - 1}/*` } })
+}
 
 export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Promise<Response>> {
   const { store, origins, serveWww } = opts
@@ -194,6 +221,41 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
     if (!cred || !(exp > Date.now())) throw err(401, "session required")
     return { cred }
   }
+  async function shareOf(sid: string): Promise<Share> {
+    if (!SHARE_ID.test(sid)) throw err(401, "session required")
+    const r = await store.get(SHARE_PATH(sid))
+    if (r.status === 404) throw err(404, "no such share")
+    if (!r.ok) throw err(r.status, `share ${r.status}`)
+    const s = await r.json() as Share
+    if (s.exp && s.exp < Date.now()) throw err(410, "share expired")
+    return s
+  }
+  // /sign scope: an owner session signs anything; `Authorization: Share <sid>` signs
+  // GET on the share's ids and its manifest only, and leaves an access trace in kv:
+  // visits (manifest opens), reads (sign calls), last, devices (hashed ip+ua → last).
+  type Scope = { allow(method: string, key: string): void; commit(): Promise<void> }
+  async function signScope(req: Request): Promise<Scope> {
+    const auth = req.headers.get("authorization") ?? ""
+    if (!auth.startsWith("Share ")) { session(req); return { allow() {}, async commit() {} } }
+    const sid = auth.slice(6)
+    const ids = new Set((await shareOf(sid)).ids)
+    const st = (await kv.get<ShareStats>(`sh:${sid}`)) ?? { visits: 0, reads: 0, last: 0, devices: {} }
+    const who = b64u.enc((await sha256(te.encode(`${req.headers.get("cf-connecting-ip") ?? "local"}\n${req.headers.get("user-agent") ?? ""}`))).slice(0, 6))
+    return {
+      allow(method, key) {
+        if (method !== "GET" || !(key === `share/${sid}` || ids.has(key))) throw err(403, "outside share")
+        if (key === `share/${sid}`) st.visits++
+      },
+      async commit() {
+        st.reads++
+        st.last = Date.now()
+        st.devices[who] = st.last
+        const seen = Object.entries(st.devices).sort((a, b) => b[1] - a[1]).slice(0, 64)
+        st.devices = Object.fromEntries(seen)
+        await kv.put(`sh:${sid}`, st)
+      },
+    }
+  }
   function checkPath(p: string | null): string {
     if (!p || !p.startsWith("/")) throw err(400, "path must start with /")
     const segs = p.split("/").slice(1)
@@ -206,7 +268,7 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
     const known = await kv.take<{ type: string; exp: number }>(`ch:${cd.challenge}`)
     if (cd.type !== type) throw err(400, `type ${cd.type}`)
     if (!known || known.type !== wantChallenge || known.exp < Date.now()) throw err(400, "unknown challenge")
-    if (!origins.includes(cd.origin)) throw err(400, `origin ${cd.origin}`)
+    if (!origins.includes(cd.origin) && cd.origin !== ANDROID_ORIGIN) throw err(400, `origin ${cd.origin}`)
     return sha256(raw)
   }
   function checkAuthData(ad: { rpIdHash: Uint8Array; flags: number }): void {
@@ -235,7 +297,11 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
     const key = decodeURIComponent(url.pathname.slice("/o/".length))
     checkPath("/" + key)
     checkCap(method, key, url.searchParams.get("e"), url.searchParams.get("s"))
-    if (method === "GET") return store.get(key)
+    if (method === "GET") {
+      const res = await store.get(key)
+      const range = req.headers.get("range")?.match(/^bytes=(\d+)-(\d+)$/)
+      return range && res.ok && res.body ? slice(res.body, Number(range[1]), Number(range[2])) : res
+    }
     if (method === "DELETE") { await store.delete(key); return new Response(null, { status: 204 }) }
     await store.put(key, req.body ?? new Uint8Array())
     return new Response(null, { status: 204 })
@@ -249,9 +315,17 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
       if (req.method === "GET" && (PAGE[url.pathname] || url.pathname.startsWith("/vendor/") || /\.(js|css|html|svg)$/.test(url.pathname))) return
       console.log(`${new Date().toISOString()} ${req.method} ${url.pathname} -> ${status} (${Date.now() - t0}ms)${extra}`)
     }
+    // A followed link is read from another drive's origin: CORS opens only what the
+    // link already opens — its share scope and the capability URLs under /o/.
+    const shared = req.method === "OPTIONS" || url.pathname.startsWith("/o/") || (req.headers.get("authorization") ?? "").startsWith("Share ")
     const res: Response = await (async () => {
       try {
+        if (req.method === "OPTIONS") return new Response(null, { status: 204 })
         if (url.pathname.startsWith("/o/")) return await objectFetch(req, url)
+        if (req.method === "GET" && SHARE_ID.test(url.pathname.slice(3)) && url.pathname.startsWith("/s/")) {
+          const page = await serveWww("/")
+          if (page) return page
+        }
         switch (`${req.method} ${url.pathname}`) {
           case "GET /.well-known/apple-app-site-association":
           case "HEAD /.well-known/apple-app-site-association":
@@ -261,8 +335,8 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
           case "GET /.well-known/assetlinks.json":
             return Response.json([{
               relation: ["delegate_permission/common.handle_all_urls", "delegate_permission/common.get_login_creds"],
-              target: { namespace: "android_app", package_name: "com.vbrajon.drive" },
-            }])
+              target: { namespace: "android_app", package_name: "com.vbrajon.drive", sha256_cert_fingerprints: [ANDROID_CERT] },
+            }], { headers: { "cache-control": "max-age=300" } })
           case "GET /health": {
             const all = await loadCreds()
             let passkeys = 0
@@ -387,19 +461,21 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
             throw err(401, "bad code")
           }
           case "GET /sign": {
-            session(req)
+            const scope = await signScope(req)
             const method = q("method") ?? "GET"
             if (method !== "GET" && method !== "PUT" && method !== "DELETE") throw err(400, "bad method")
             const p = checkPath(q("path"))
             const key = p.slice(1)
+            scope.allow(method, key)
             const https = req.headers.get("x-forwarded-proto") === "https"
             const urlOut = store.sign ? store.sign(method as Method, key, https) : mintCap(method as Method, key)
+            await scope.commit()
             return Response.json({ url: urlOut })
           }
           // Batch presign: one round trip for a screenful of thumbs (the gallery
           // coalesces concurrent sign() calls). Same validation as GET /sign per item.
           case "POST /sign": {
-            session(req)
+            const scope = await signScope(req)
             const body = await req.json() as { items?: { method?: string; path?: string }[] }
             const items = Array.isArray(body?.items) ? body.items : []
             if (!items.length || items.length > 512) throw err(400, "1..512 items")
@@ -408,9 +484,45 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
               const method = it?.method ?? "GET"
               if (method !== "GET" && method !== "PUT" && method !== "DELETE") throw err(400, "bad method")
               const key = checkPath(it?.path ?? null).slice(1)
+              scope.allow(method, key)
               return store.sign ? store.sign(method as Method, key, https) : mintCap(method as Method, key)
             })
+            await scope.commit()
             return Response.json({ urls })
+          }
+          // Owner's view of one link: the ACL plus its access trace.
+          case "GET /share": {
+            session(req)
+            const sid = q("id") ?? ""
+            if (!SHARE_ID.test(sid)) throw err(400, "bad share id")
+            const r = await store.get(SHARE_PATH(sid))
+            if (r.status === 404) throw err(404, "no such share")
+            const s = await r.json() as Share
+            const st = (await kv.get<ShareStats>(`sh:${sid}`)) ?? { visits: 0, reads: 0, last: 0, devices: {} }
+            return Response.json({ ids: s.ids.length, exp: s.exp ?? null, at: s.at, visits: st.visits, reads: st.reads, last: st.last, devices: Object.keys(st.devices).length })
+          }
+          // Share ACL: the owner names the object ids a link may read (o/<id>, t/<id>);
+          // the sealed manifest share/<sid> is implied. Re-POST replaces the list.
+          case "POST /share": {
+            session(req)
+            const body = await req.json() as { id?: string; ids?: unknown; exp?: unknown }
+            const sid = body.id ?? ""
+            if (!SHARE_ID.test(sid)) throw err(400, "bad share id")
+            if (!Array.isArray(body.ids)) throw err(400, "ids required")
+            for (const k of body.ids) {
+              if (typeof k !== "string" || !/^[ot]\//.test(k) || checkPath(`/${k}`).split("/").length !== 3) throw err(400, `bad id ${k}`)
+            }
+            const share: Share = { ids: body.ids as string[], at: Date.now(), ...(body.exp ? { exp: Number(body.exp) } : {}) }
+            await store.put(SHARE_PATH(sid), te.encode(JSON.stringify(share)))
+            return Response.json({ ok: true })
+          }
+          case "DELETE /share": {
+            session(req)
+            const sid = q("id") ?? ""
+            if (!SHARE_ID.test(sid)) throw err(400, "bad share id")
+            await store.delete(SHARE_PATH(sid))
+            await kv.delete(`sh:${sid}`)
+            return Response.json({ ok: true })
           }
           case "GET /ls": {
             session(req)
@@ -439,6 +551,11 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
       }
     })()
     logReq(res.status)
-    return res
+    if (!shared) return res
+    const out = new Response(res.body, res)
+    out.headers.set("access-control-allow-origin", "*")
+    out.headers.set("access-control-allow-headers", "authorization, content-type, range")
+    out.headers.set("access-control-expose-headers", "content-range")
+    return out
   }
 }

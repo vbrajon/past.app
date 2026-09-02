@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createAuthz, PAGE } from "../server/authz"
@@ -15,7 +15,7 @@ afterAll(() => {
   for (const c of children) {
     try { c.kill() } catch {}
   }
-  for (const s of ["desk", "phone"]) {
+  for (const s of ["desk", "phone", "reader"]) {
     Bun.spawnSync(["agent-browser", "--session", s, "close"], { stdout: "ignore", stderr: "ignore" })
   }
 })
@@ -141,7 +141,7 @@ children.push(proc)
     return real(input, init)
   }) as typeof fetch
   await drive.recover(code)
-  await drive.compact(seedEntries(), "")
+  await drive.compact({ entries: seedEntries() }, "")
 }
 
 const base = origin
@@ -311,6 +311,11 @@ test("web flow screenshots + layout contracts", async () => {
   check("file preview header + selection", pvV.name === "from-other-device.txt" && pvV.dl && pvV.on, JSON.stringify(pvV))
   ab("desk", ["screenshot", join(OUT, "desktop-10-preview.png")])
   shots.push({ name: "desktop-10-preview", file: "desktop-10-preview.png", note: "Files preview pane — synced text decrypted in place" })
+  // Wide: Back closes the preview pane and keeps the column (no climb to the root).
+  ab("desk", ["click", "[data-act=up]"])
+  ab("desk", ["wait", "--fn", "!document.querySelector('.pv')"])
+  m = metrics("desk")
+  check("desktop back closes preview, stays in folder", !!m.rows?.includes("from-other-device.txt") && m.place.endsWith("Notes"), `${m.place}:${(m.rows ?? []).join(",")}`)
   evalJs("desk", `[...document.querySelectorAll(".q-row")].find(b => b.querySelector(".name")?.textContent==="item-01")?.click()`)
   ab("desk", ["wait", "--fn", "document.querySelector('.pv .th') && !document.querySelector('.pv-text')"])
   evalJs("desk", `window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))`)
@@ -345,6 +350,162 @@ ${shots.map((s) => `<figure><img src="${s.file}" alt="${s.name}"><figcaption><b>
 </div>`)
   for (const c of checks) expect(c.ok, `${c.name}${c.detail ? ": " + c.detail : ""}`).toBe(true)
 }, 120_000)
+
+// Sharing: the owner shares a folder from the palette; a reader with only the link
+// (no passkey, no master key) browses it read-only; revoking closes the link.
+test("share link: folder read-only for a reader until revoke", async () => {
+  const put = async (path: string, text: string) => {
+    const id = drive.randId()
+    const bytes = new TextEncoder().encode(text)
+    await drive.put(`/o/${id}`, bytes)
+    await drive.journal({ op: "put", id, path, size: bytes.length, mtime: Date.now() })
+  }
+  await put("/Trip/plan.txt", "sea and sun")
+  await put("/Trip/day2/notes.txt", "hike")
+
+  ab("desk", ["set", "viewport", "1440", "900"])
+  ab("desk", ["open", `${base}/drive?code=${encodeURIComponent(code)}`])
+  ab("desk", ["wait", "--fn", `[...document.querySelectorAll(".q-row .name")].some(el => el.textContent==="Trip")`])
+  evalJs("desk", `[...document.querySelectorAll(".q-row")].find(b => b.querySelector(".name")?.textContent==="Trip")?.click()`)
+  ab("desk", ["wait", "--fn", `[...document.querySelectorAll(".q-row .name")].some(el => el.textContent==="plan.txt")`])
+  // Columns: open Trip › Day2 (3 panes), then pick plan.txt in the Trip column — Day2 closes,
+  // the preview takes its place right after Trip.
+  evalJs("desk", `[...document.querySelectorAll(".q-row")].find(b => b.querySelector(".name")?.textContent==="Day2")?.click()`)
+  ab("desk", ["wait", "--fn", `document.querySelectorAll("#files-split .pane").length === 3 && [...document.querySelectorAll(".q-row .name")].some(el => el.textContent==="notes.txt")`])
+  evalJs("desk", `[...document.querySelectorAll(".q-row")].find(b => b.querySelector(".name")?.textContent==="plan.txt")?.click()`)
+  ab("desk", ["wait", "--fn", "document.querySelector('.pv')"])
+  const panes = evalJs("desk", `JSON.stringify({ n: document.querySelectorAll("#files-split .pane").length, last: document.querySelector("#files-split .pane:last-child").classList.contains("pv-pane"), place: document.querySelector(".ttl .place")?.textContent, notes: [...document.querySelectorAll(".q-row .name")].some(el => el.textContent==="notes.txt") })`)
+  expect(JSON.parse(String(panes?.data?.result ?? panes?.result ?? panes))).toEqual({ n: 3, last: true, place: "Drive›Trip", notes: false })
+  evalJs("desk", `window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))`)
+  ab("desk", ["wait", "--fn", "!document.querySelector('.pv')"])
+  // Header share button → sheet: expiry 7 days → Create link → link shown.
+  ab("desk", ["wait", "--fn", "document.querySelector('.hdr [data-act=share-folder]')"])
+  ab("desk", ["screenshot", join(OUT, "desktop-11-share-button.png")])
+  ab("desk", ["click", ".hdr [data-act=share-folder]"])
+  ab("desk", ["wait", "--fn", "document.querySelector('.sheet #sh-exp')"])
+  ab("desk", ["screenshot", join(OUT, "desktop-11a-share-sheet.png")])
+  evalJs("desk", `document.getElementById("sh-exp").value = "7"`)
+  ab("desk", ["click", ".sheet [data-act=share-create]"])
+  ab("desk", ["wait", "--fn", "document.querySelector('.sheet #sh-url')"])
+  const linkR = evalJs("desk", `document.getElementById("sh-url").value`)
+  const link = String(linkR?.data?.result ?? linkR?.result ?? linkR)
+  expect(link).toMatch(new RegExp(`^${base}/s/[0-9a-f]{32}#[A-Za-z0-9_-]{43}$`))
+  const made = evalJs("desk", `JSON.stringify({ meta: document.querySelector(".sheet .meta")?.textContent, copy: !!document.querySelector(".sheet [data-act=share-copy]") })`)
+  expect(JSON.parse(String(made?.data?.result ?? made?.result ?? made))).toMatchObject({ meta: expect.stringMatching(/^until \d{4}-\d{2}-\d{2}$/), copy: true })
+  ab("desk", ["screenshot", join(OUT, "desktop-11c-share-link.png")])
+  evalJs("desk", `window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))`)
+  ab("desk", ["wait", "--fn", "!document.querySelector('.sheet')"])
+
+  ab("reader", ["set", "viewport", "1440", "900"])
+  ab("reader", ["open", link])
+  ab("reader", ["wait", "--fn", `[...document.querySelectorAll(".q-row .name")].some(el => el.textContent==="plan.txt")`])
+  let m = metrics("reader")
+  expect(m.rows).toEqual(["Day2", "plan.txt"])
+  expect(m.place).toBe("Trip")
+  evalJs("reader", `[...document.querySelectorAll(".q-row")].find(b => b.querySelector(".name")?.textContent==="plan.txt")?.click()`)
+  ab("reader", ["wait", "--fn", "document.querySelector('.pv-text')"])
+  const pv = evalJs("reader", `JSON.stringify({ text: document.querySelector(".pv-text")?.textContent ?? "", share: !!document.querySelector("[data-act=share-file]") })`)
+  expect(JSON.parse(String(pv?.data?.result ?? pv?.result ?? pv))).toEqual({ text: "sea and sun", share: false })
+  evalJs("reader", `window.dispatchEvent(new KeyboardEvent("keydown",{key:"k",metaKey:true,bubbles:true}))`)
+  ab("reader", ["wait", "--fn", "document.querySelector('.palette')"])
+  m = metrics("reader")
+  expect(String(m.text)).not.toContain("Upload")
+  ab("reader", ["screenshot", join(OUT, "desktop-11b-share-reader.png")])
+
+  // Owner adds a file under the shared folder: the reader's next load carries it.
+  // The owner tab republishes in the background; the ACL file on the fs store is the
+  // observable signal (another process, no promise to await — polled, not timed).
+  const aclPath = join(driveRoot, ".auth", "share", `${link.split("/s/")[1].split("#")[0]}.json`)
+  const aclIds = () => { try { return JSON.parse(readFileSync(aclPath, "utf8")).ids as string[] } catch { return null } }
+  await put("/Trip/late.txt", "added later")
+  evalJs("desk", `document.dispatchEvent(new Event("visibilitychange"))`)
+  ab("desk", ["wait", "--fn", `[...document.querySelectorAll(".q-row .name")].some(el => el.textContent==="late.txt")`])
+  while ((aclIds()?.length ?? 0) < 3) await Bun.sleep(20)
+  evalJs("reader", "location.reload()")
+  ab("reader", ["wait", "--fn", `[...document.querySelectorAll(".q-row .name")].some(el => el.textContent==="late.txt")`])
+
+  // Shares sheet: the link row carries its access trace; pasting the link follows it.
+  evalJs("desk", `window.dispatchEvent(new KeyboardEvent("keydown",{key:"k",metaKey:true,bubbles:true}))`)
+  ab("desk", ["wait", "--fn", `[...document.querySelectorAll(".palette .hit")].some(b => b.textContent?.includes("Shares (1)"))`])
+  evalJs("desk", `[...document.querySelectorAll(".palette .hit")].find(b => b.textContent?.includes("Shares (1)"))?.click()`)
+  ab("desk", ["wait", "--fn", `/visits? · \\d+ devices?/.test(document.querySelector(".sheet [data-stats]")?.textContent ?? "")`])
+  const trace = evalJs("desk", `document.querySelector(".sheet [data-stats]").textContent`)
+  expect(String(trace?.data?.result ?? trace?.result ?? trace)).toMatch(/^until \d{4}-\d{2}-\d{2} · [23] visits · 1 device · just now$/)
+  ab("desk", ["screenshot", join(OUT, "desktop-11d-shares.png")])
+  // The owner follows their own link: it mounts read-only under /Shared/Trip.
+  ab("desk", ["fill", "#sh-follow", link])
+  ab("desk", ["click", ".sheet [data-act=follow-go]"])
+  ab("desk", ["wait", "--fn", `[...document.querySelectorAll(".q-row .name")].some(el => el.textContent==="Trip") && document.querySelector(".ttl .place")?.textContent?.includes("Shared")`])
+  evalJs("desk", `[...document.querySelectorAll(".q-row")].find(b => b.querySelector(".name")?.textContent==="Trip")?.click()`)
+  ab("desk", ["wait", "--fn", `[...document.querySelectorAll(".q-row .name")].some(el => el.textContent==="late.txt")`])
+  m = metrics("desk")
+  expect(m.rows.slice(-3)).toEqual(["Day2", "late.txt", "plan.txt"])
+  const mountedUi = evalJs("desk", `JSON.stringify({ share: !!document.querySelector(".hdr [data-act=share-folder]"), place: document.querySelector(".ttl .place")?.textContent })`)
+  expect(JSON.parse(String(mountedUi?.data?.result ?? mountedUi?.result ?? mountedUi))).toEqual({ share: false, place: "Drive›Shared›Trip" })
+  ab("desk", ["screenshot", join(OUT, "desktop-12-follow.png")])
+  evalJs("desk", `[...document.querySelectorAll(".q-row")].find(b => b.querySelector(".name")?.textContent==="late.txt")?.click()`)
+  ab("desk", ["wait", "--fn", "document.querySelector('.pv-text')?.textContent === 'added later'"])
+
+  evalJs("desk", `window.dispatchEvent(new KeyboardEvent("keydown",{key:"k",metaKey:true,bubbles:true}))`)
+  ab("desk", ["wait", "--fn", `[...document.querySelectorAll(".palette .hit")].some(b => b.textContent?.includes("Shares (2)"))`])
+  evalJs("desk", `[...document.querySelectorAll(".palette .hit")].find(b => b.textContent?.includes("Shares (2)"))?.click()`)
+  ab("desk", ["wait", "--fn", "document.querySelector('.sheet [data-act=unshare]')"])
+  evalJs("desk", `[...document.querySelectorAll(".sheet [data-act=unshare]")].find(b => b.textContent === "Delete")?.click()`)
+  while (aclIds()) await Bun.sleep(20)
+  evalJs("reader", "location.reload()")
+  ab("reader", ["wait", "--fn", "document.querySelector('.lock .err')"])
+  m = metrics("reader")
+  expect(String(m.text)).toContain("This link is no longer valid")
+  expect(String(m.text)).not.toContain("Unlock")
+
+  // Password (advanced): one file shared from its preview; the reader must type it.
+  ab("desk", ["open", `${base}/drive?code=${encodeURIComponent(code)}`])
+  ab("desk", ["wait", "--fn", `[...document.querySelectorAll(".q-row .name")].some(el => el.textContent==="Trip")`])
+  evalJs("desk", `[...document.querySelectorAll(".q-row")].find(b => b.querySelector(".name")?.textContent==="Trip")?.click()`)
+  ab("desk", ["wait", "--fn", `[...document.querySelectorAll(".q-row .name")].some(el => el.textContent==="plan.txt")`])
+  evalJs("desk", `[...document.querySelectorAll(".q-row")].find(b => b.querySelector(".name")?.textContent==="plan.txt")?.click()`)
+  ab("desk", ["wait", "--fn", "document.querySelector('.pv-head [data-act=share-file]')"])
+  ab("desk", ["click", ".pv-head [data-act=share-file]"])
+  ab("desk", ["wait", "--fn", "document.querySelector('.sheet #sh-pw')"])
+  evalJs("desk", `document.querySelector(".sheet details").open = true; document.getElementById("sh-pw").value = "hunter2"`)
+  ab("desk", ["click", ".sheet [data-act=share-create]"])
+  ab("desk", ["wait", "--fn", "document.querySelector('.sheet #sh-url')"])
+  const pwR = evalJs("desk", `JSON.stringify({ url: document.getElementById("sh-url").value, meta: document.querySelector(".sheet .meta")?.textContent })`)
+  const pwV = JSON.parse(String(pwR?.data?.result ?? pwR?.result ?? pwR))
+  expect(pwV.meta).toBe("no expiry · password")
+  ab("reader", ["open", pwV.url])
+  ab("reader", ["wait", "--fn", "document.querySelector('.lock input.field')"])
+  ab("reader", ["fill", ".lock input.field", "wrong"])
+  ab("reader", ["click", "[data-act=link-pw]"])
+  ab("reader", ["wait", "--fn", "document.querySelector('.lock .err')?.textContent === 'wrong password'"])
+  ab("reader", ["fill", ".lock input.field", "hunter2"])
+  ab("reader", ["click", "[data-act=link-pw]"])
+  ab("reader", ["wait", "--fn", `[...document.querySelectorAll(".q-row .name")].some(el => el.textContent==="plan.txt")`])
+  m = metrics("reader")
+  expect(m.rows).toEqual(["plan.txt"])
+
+  // Trash: Delete from the preview → /Trash keeps the tree → Restore puts it back, same id.
+  evalJs("desk", `window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))`)
+  ab("desk", ["wait", "--fn", "!document.querySelector('.sheet') && document.querySelector('.pv-head [data-act=rm]')"])
+  ab("desk", ["click", ".pv-head [data-act=rm]"])
+  ab("desk", ["wait", "--fn", `!document.querySelector('.pv') && ![...document.querySelectorAll(".q-row .name")].some(el => el.textContent==="plan.txt")`])
+  evalJs("desk", `window.dispatchEvent(new KeyboardEvent("keydown",{key:"k",metaKey:true,bubbles:true}))`)
+  ab("desk", ["wait", "--fn", `[...document.querySelectorAll(".palette .hit")].some(b => b.textContent?.includes("Trash (1)"))`])
+  evalJs("desk", `[...document.querySelectorAll(".palette .hit")].find(b => b.textContent?.includes("Trash (1)"))?.click()`)
+  ab("desk", ["wait", "--fn", `document.querySelector(".ttl .place")?.textContent === "Drive›Trash" && [...document.querySelectorAll(".q-row .name")].some(el => el.textContent==="Trip")`])
+  evalJs("desk", `[...document.querySelectorAll(".q-row")].filter(b => b.querySelector(".name")?.textContent==="Trip").at(-1)?.click()`)
+  ab("desk", ["wait", "--fn", `document.querySelector(".ttl .place")?.textContent === "Drive›Trash›Trip"`])
+  evalJs("desk", `[...document.querySelectorAll(".q-row")].find(b => b.querySelector(".name")?.textContent==="plan.txt")?.click()`)
+  ab("desk", ["wait", "--fn", "document.querySelector('.pv-head [data-act=restore]')"])
+  const trashUi = evalJs("desk", `JSON.stringify({ share: !!document.querySelector(".pv-head [data-act=share-file]"), hdrShare: !!document.querySelector(".hdr [data-act=share-folder]"), rows: [...document.querySelectorAll(".q-row .name")].map(e => e.textContent).slice(-1) })`)
+  expect(JSON.parse(String(trashUi?.data?.result ?? trashUi?.result ?? trashUi))).toEqual({ share: false, hdrShare: false, rows: ["plan.txt"] })
+  ab("desk", ["screenshot", join(OUT, "desktop-13-trash.png")])
+  ab("desk", ["click", ".pv-head [data-act=restore]"])
+  ab("desk", ["wait", "--fn", `document.querySelector(".ttl .place")?.textContent === "Drive›Trip" && document.querySelector(".pv-text")?.textContent === "sea and sun"`])
+  m = metrics("desk")
+  expect(m.rows.slice(-3)).toEqual(["Day2", "late.txt", "plan.txt"])
+  expect(String(m.text)).not.toContain("Trash")
+}, 90_000)
 
 // Layer deletability: seek.js is an optional layer — remove it and the core app
 // (files, gallery, metadata search, palette) still boots and works. Same seeded

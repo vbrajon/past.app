@@ -19,7 +19,7 @@ Pieces: authorizer (`server/index.ts`), client (`www/drive.js`), appstore (`www/
 - [x] metadata search
 - [x] vector search
 - [ ] realtime sync
-- [ ] sharing
+- [x] sharing
 - [ ] collaboration
 
 Layers:
@@ -29,6 +29,21 @@ Layers:
 - Vector search - `www/seek.js` + `§ seek-ui` in `www/app.js`
 
 Optional layers register into the `apps` map and are deletable: core only iterates the registry, never names them. Removing `§ photos` leaves a files-only drive; removing `seek.js` (or `§ seek-ui`) leaves date/camera search. Enforced by the `core boots without seek.js` test in `www/flow.test.ts`.
+
+Cost per layer (9k entries, 8k photos):
+
+| layer | store | device | boot / runtime | note |
+|---|---|---|---|---|
+| journal `j/` | 300 B/record, 30 d then folded | — | `/ls j/` per 15 s | fold pending |
+| `.index` | ~300 KB gz | Cache API copy | 1 GET cold, local paint warm | keys live in `.keys`, not here |
+| `.keys` | ~90 B/file | — | read only to share | |
+| thumbs `t/` | ~40 KB/image ≈ 2 % of originals | Cache API | 20 s → 1 s gallery | best investment |
+| `ph` blur | 70 B/entry inside `.index` | — | zero-request grid | biggest index item |
+| EXIF meta | 40 B/entry inside `.index` | — | — | |
+| seek `s/` + `.seek` | 31 MB | Cache API copy, models 280-370 MB OPFS | once per device, then delta | opt-in |
+| OCR `ocr/` | text | — | idle desktop | |
+| shares, follows | 150 B/file/share | — | 1 GET / 60 s / follow | |
+| trash | entry copy, 30 d | — | — | objects untouched until gc |
 
 ## Decisions
 
@@ -46,15 +61,25 @@ Rejected: always-on gateway that encrypts and proxies (single point of failure/t
 - Objects at opaque keys (`o/<id>`, thumbs `t/<id>`). Metadata (id → path, date, size, `ph` blurry placeholder, EXIF `t`/`ll`/`cam`/`w`/`h`) is append-only encrypted journal (`j/<timestamp>-<rand>`): records `put` | `rm` | `meta` (batched per-id merge — likes/tags ride the same op later). Writers never collide. Extraction: `tools/meta-push.ts` (local originals first, ranged DRV1 head as fallback).
 - Index (`.index`) is a compaction; lose it, replay. Boot paints a MK-namespaced local cache, then always loads store `.index` + journal delta. Client cache never seeds compaction.
 - Rejected: index-as-truth (write conflicts, non-regenerable) and plaintext-name cache. The host sees sizes and dates of opaque objects, not paths.
+- **Trash**: `rm` (and a `put` over a live path) moves the entry to `trash[id] = { …entry, at }` in the same state; the object stays. Restore = `put` with the same id. Painted read-only under `/Trash/<path>`. Entries age out of the map after `RETENTION` (30 d) at compaction; object gc is the ls-diff step, not yet wired. Full replay heals a missing or undecodable `.index`; a transient error at boot throws instead (never compact a partial view over the truth).
+- `.keys` sidecar: compaction moves `k`/`tk` out of `.index` (90 incompressible bytes per file would triple a big index on the boot path); `publishShare` reads it on demand. Keys never change, so the union across devices is the merge.
 
 **One store, three drivers.** `STORE=s3|fs|webdav`. Gallery: get/put/delete; journal lists. No dual-mount. Switching store = copy the objects.
 - `s3` (default) — presign, client↔bucket. `S3_*` as today.
-- `fs` — authorizer pumps `/o/` (5 min cap). `DRIVE_ROOT` (default `.data`) on the authorizer host.
+- `fs` — authorizer pumps `/o/` (5 min cap). `DRIVE_ROOT` (default `.data`) on the authorizer host. `Bun.file().writer()` never truncates: overwrite = truncate first, or a shorter `.index` keeps its old tail and fails its GCM tag.
 - `webdav` — shell talks WebDAV after `GET /store` (url/user/pass leave the authorizer); bun `/o/` for bare web / `.auth`. `WEBDAV_URL` `WEBDAV_USER` `WEBDAV_PASS`.
+
+**Sharing: a link is a sealed manifest plus an id list.** `https://…/s/<sid>#<key>`. Every `put` record carries its object keys (`k`, thumb `tk`) and compaction folds them into `.keys`, so a share is a journal read, not an object read; older entries get their keys from a 64-byte Range GET of the DRV1 head once, journaled back as a `meta` patch. The owner writes `share/<sid>` — `{ name, files: { id → path, size, mtime, ph, k, tk } }` sealed under the link's key (same DRV1 code, `wrap` parameter). The authorizer only stores `.auth/share/<sid>.json = { ids, exp?, at }` and lets `Authorization: Share <sid>` sign GET on those ids; it learns a group of opaque ids and reader IPs, nothing else. Bodies are never rewritten: the reader decrypts chunks with `k` (`decryptBody`), never sees the MK. Journal records `share` / `unshare` are the owner's truth (`shares` rides in `.index`); `src = { prefix } | { ids }` is resolved by `shareIds` — the one place albums will plug in. After every entries change the owner's tab republishes the shares whose id set moved, so a folder link follows the folder. `exp` absent = link lives until revoked.
+- **Password** (advanced): sealing key = PBKDF2(password, salt = fragment key, 200k). A leaked URL alone is a brute force; the password alone is nothing. A follow stores the derived key, never the password.
+- **Access trace**: the authorizer keeps `sh:<sid>` in kv — visits (manifest opens), reads, last, hashed ip+ua devices (cap 64) — and serves it to the owner on `GET /share?id=`. Not a database: lost with the DO, meaningless without the link.
+- Revocation closes access (ACL deleted), it does not rotate keys a reader already copied — same doctrine as passkey revocation. Rotating = re-encrypt the body; not done.
+- Rejected: re-wrapping every header under a share key (WebDAV/S3 have no partial write → full object copies), a public bucket prefix (no expiry, no fs/webdav, keys still need a channel), a decrypting proxy (host reads). Per-recipient accounts are “collaboration”: same manifest, key sealed to a recipient public key.
+- **Following** mounts someone else's link into my drive: `{ op: "follow", sid, key, host, name }` in my journal, painted read-only under `/Shared/<name>` (name clash → `<name> (2)`); each mount is a reader `drive` on the link's origin, `drive.mounts` routes its ids. Only owned entries reach the journal, the index cache and the shells. The host authorizer answers CORS `*` for share-scoped requests and `/o/` only — what the link already opens.
 
 **Seek: vectors are a cache, the model runs where the plaintext is.** `www/seek.js`. The host never sees pixels, so SigLIP2-384 (ONNX, WebGPU/wasm) embeds in a Worker on the client, fed by already-decrypted 384px grid thumbs — zero original downloads, and 384 input uses the thumb at full detail. Each photo is **5 int8 vectors** (global + 4 quadrant crops, ~3.9 KB; ~31 MB for 8k photos). Queries are ensembled — raw + "a photo of {q}" + "une photo avec {q}", one batched forward, scores max-fused over queries × views. On a 6-query labeled bench over the real 8k library, crops+templates took the mean best-rank from 157 (global raw) to **11.8**; individual photos can still lose to crop-inflated competitors (the vitale selfie: 73 global-raw vs ~116 full stack) — scene phrasing or OCR covers those. Warm query ≈ **90 ms** end-to-end (28 ms text embed on WebGPU fp16, 62 ms scan), ~215 ms keystroke→painted tiles; queued keystrokes are skipped before embedding, an in-flight forward finishes (~28 ms) but its scan is skipped. Photo→photo similarity is an int8 dot on global views, no model load. Vectors live in the drive like everything else: append-only encrypted chunks `s/<ts>-<rand>` compacted to `/.seek` — journal doctrine; `model+quant+vpp` guards make format changes a clean re-embed, never a merge. Opt-in propagates account-wide (chunks in the store = evidence); shells (iOS/Android) never embed and never take the GPU text path (the worker is told by the main thread — `navigator.gpu` exists on iPhones too).
 - **Split text tower** (`tools/seek-export.py`, `seek-models` R2 bucket): the 256k-vocab Gemma embedding matrix is a lookup table, not compute — 196 MB int8 stays in OPFS, ~64 row reads (~50 KB) per query; only the 12 encoder layers enter ORT: **fp16 on WebGPU** (SDPA re-export — eager-attention Casts break fp16 conversion — cos 1.0 vs f32, 172 MB) or **int8 on wasm** (86 MB, shells/no-GPU). The stock 283 MB tower peaked ~850 MB in RAM and jetsam-killed WKWebView on every phone query. Model files are versioned by filename (`-b3`, `-fp16`): OPFS treats any non-empty cache entry as final, so a graph change under the same name strands every existing client.
 - Sync access handles are exclusive per file across the origin: acquire with retries, hold only transiently — a handle held for the session blanks every other tab.
+- **OCR sidecar + RRF fusion**: text lives in model-independent chunks `ocr/<ts>-<rand>` compacted to `/.seek-ocr` (an embedding-model swap re-embeds vectors, never re-reads text). Initial import: **Apple Vision** on the local full-res copy (`tools/seek_ocr_vision.py` — 7.9k photos in 111 s on M4, verbatim forms, clean "" on textless photos; tools never see the MK, a web session packs the JSONL into chunks). Incremental: Tesseract (fra+eng, its own worker) on 2x thumbs during desktop idle — runs only while a tab is visible. Search blends EXACT token/phrase hits into the vector ranking by Reciprocal Rank Fusion (K=60); tokens matching >20% of texts (min 8) are dropped as non-informative, so "coucher **de** soleil" stays visual. Measured: "carte vitale" → vitale scan top-1, "rib" → both RIBs top-3 (was rank 33 pre-crops), "entrepreneur individuel" → the EIRL form photos top-2; visual queries untouched. Phone Vision-via-bridge OCR at backup: open.
 - Rejected: server-side embedding (host sees plaintext *and* queries), sign-binarized vectors (measured: float top-5 hits fell to rank 60-90), **PRF** (measured: median rank improved but tail exploded — "rib" 33 → 4362 — a wrong top-20 locks in the wrong cluster), fp16 index vectors (8× int8 bytes for ±1 rank), a vector DB (brute-force scores in ms at this scale), Cache API for models (WKWebView silently rejects 300 MB bodies).
 
 ## Notes
