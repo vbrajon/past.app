@@ -652,10 +652,22 @@ export const drive = {
         if (trash) trash[k] = { ...e, at: when }
         delete entries[k]
       }
-      entries[rec.id] = { path: rec.path, size: rec.size, mtime: rec.mtime, ...(rec.ph ? { ph: rec.ph } : {}), ...(rec.k ? { k: rec.k } : {}), ...(rec.tk ? { tk: rec.tk } : {}) }
+      const { op, id, ...fields } = rec // path, size, mtime, ph, k, tk, EXIF… — a restore keeps them all
+      entries[id] = fields
       if (tomb) delete tomb[rec.path]
       if (trash) delete trash[rec.id]
     }
+  },
+  // Records that take `entries` back to `past` (ids are stable, objects immutable): one rm for
+  // what appeared, a put for what was there and is missing or moved. Journaled, so reversible.
+  revertRecords(entries, past) {
+    const gone = Object.keys(entries).filter((id) => !past[id])
+    const out = gone.length ? [{ op: "rm", ids: gone }] : []
+    for (const [id, e] of Object.entries(past)) {
+      const cur = entries[id]
+      if (!cur || cur.path !== e.path || cur.size !== e.size || cur.mtime !== e.mtime) out.push({ op: "put", id, ...e })
+    }
+    return out
   },
   // Records after `version`, in order (bounded parallel GETs).
   async journalSince(version) {

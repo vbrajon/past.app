@@ -112,6 +112,17 @@ test("apply: mv renames a file and a whole folder prefix", () => {
   expect(st.entries.a.path).toBe("/archive/renamed.txt")
 })
 
+test("revertRecords: one rm for the new, a put for the missing or moved, nothing for the same", () => {
+  const entries = { a: { path: "/a", size: 1, mtime: 1 }, b: { path: "/b2", size: 2, mtime: 2 }, n: { path: "/new", size: 9, mtime: 9 } }
+  const past = { a: { path: "/a", size: 1, mtime: 1 }, b: { path: "/b", size: 2, mtime: 2, t: 5 }, g: { path: "/gone", size: 3, mtime: 3, k: "K" } }
+  expect(drive.revertRecords(entries, past)).toEqual([
+    { op: "rm", ids: ["n"] },
+    { op: "put", id: "b", path: "/b", size: 2, mtime: 2, t: 5 },
+    { op: "put", id: "g", path: "/gone", size: 3, mtime: 3, k: "K" },
+  ])
+  expect(drive.revertRecords(past, past)).toEqual([])
+})
+
 // Sharing end to end against a real authorizer (fs store): the owner shares a folder,
 // a reader with only the link reads bytes, follows the owner's edits, loses access on revoke.
 test("share: reader follows a prefix share until revoke", async () => {
