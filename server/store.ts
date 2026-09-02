@@ -37,7 +37,10 @@ export function checkCap(method: string, key: string, e: string | null, s: strin
   if (a.length !== b.length || !timingSafeEqual(a, b)) throw Object.assign(new Error("bad cap"), { status: 403 })
 }
 
+// Bun.file(dest).writer() does not truncate an existing file: a shorter overwrite
+// (compacted .index, republished manifest) would keep the old tail and fail its GCM tag.
 async function pumpFile(dest: string, body: ReadableStream<Uint8Array> | Uint8Array) {
+  await Bun.write(dest, new Uint8Array())
   const w = Bun.file(dest).writer()
   if (body instanceof Uint8Array) w.write(body)
   else for await (const chunk of body) w.write(chunk)
