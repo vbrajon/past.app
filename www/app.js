@@ -1030,13 +1030,15 @@ async function syncTick(force = false) {
       await mountFollows()
     }
   } catch {} finally { syncBusy = false }
+  autoMedia().catch(() => {})
 }
 setInterval(() => syncTick(), SYNC_MS)
 document.addEventListener("visibilitychange", () => { if (!document.hidden) syncTick() })
 
 let mediaBusy = false // one photo pipeline at a time: a second tap must not stack a run
-async function doBackup() {
-  dispatch({ type: "palette", open: false })
+// `auto` (unattended, see autoMedia): no palette, no dialogs — the busy pill is the only trace.
+async function doBackup(auto = false) {
+  if (!auto) dispatch({ type: "palette", open: false })
   if (mediaBusy) return
   mediaBusy = true
   await drive.nativeCall("bgStart", { title: "Backup in progress" }).catch(() => {})
@@ -1083,11 +1085,12 @@ async function doBackup() {
     }))
     adopt({ ...owned, ...batch })
     dispatch({ type: "busy", text: "" })
+    if (auto) return
     if (failed.length) alert(`Backed up ${todo.length - failed.length}/${todo.length}.\nFailed:\n${failed.slice(0, 5).join("\n")}${failed.length > 5 ? `\n…and ${failed.length - 5} more` : ""}`)
     else alert(todo.length ? `Backed up ${todo.length} items.` : "Everything is backed up.")
   } catch (e) {
     dispatch({ type: "busy", text: "" })
-    if (!cancelled(e)) alert(e.message)
+    if (!auto && !cancelled(e)) alert(e.message)
   } finally {
     mediaBusy = false
     await drive.nativeCall("bgEnd").catch(() => {})
@@ -1095,8 +1098,9 @@ async function doBackup() {
 }
 
 // Delete local media ONLY after the drive object is re-checked present (GET).
-async function doFreeup() {
-  dispatch({ type: "palette", open: false })
+// `auto` keeps the last LOCAL_RETENTION days on the phone and stays silent.
+async function doFreeup(auto = false) {
+  if (!auto) dispatch({ type: "palette", open: false })
   if (mediaBusy) return
   mediaBusy = true
   try {
@@ -1104,20 +1108,38 @@ async function doFreeup() {
     const have = byPath(owned)
     const safe = []
     let n = 0
+    const keepAfter = Date.now() - LOCAL_RETENTION
     for (const a of list) {
       const cur = have.get(photoPath(a))
-      if (!cur) continue
+      if (!cur || (auto && (a.mtime || 0) > keepAfter)) continue
       dispatch({ type: "busy", text: `Verifying ${++n}/${list.length}` })
       if (await drive.exists(`/o/${cur.id}`).catch(() => false)) safe.push(a.id)
     }
     dispatch({ type: "busy", text: "" })
-    if (!safe.length) { alert("Nothing to free: no local item is verified on the drive."); return }
+    if (!safe.length) { if (!auto) alert("Nothing to free: no local item is verified on the drive."); return }
     const r = await drive.photosCall("photosDelete", { ids: safe })
-    alert(`Freed ${r?.deleted ?? safe.length} items.`)
+    if (!auto) alert(`Freed ${r?.deleted ?? safe.length} items.`)
   } catch (e) {
     dispatch({ type: "busy", text: "" })
-    if (!cancelled(e)) alert(e.message)
+    if (!auto && !cancelled(e)) alert(e.message)
   } finally { mediaBusy = false }
+}
+
+// Phones, unattended while the app is open and visible: back up new media every AUTO_MS
+// (silent), free media older than LOCAL_RETENTION once a month — iOS and Android confirm
+// every deletion batch with a system dialog, so one batch a month is the cheapest honest
+// cadence. A WebView never runs in the background; the shells' refresh tasks call syncTick.
+const LOCAL_RETENTION = 30 * 864e5
+const AUTO_MS = 6 * 3600e3
+let autoAt = 0
+async function autoMedia() {
+  if (!drive.hasPhotos() || !drive.mk || mediaBusy || document.hidden || Date.now() - autoAt < AUTO_MS) return
+  autoAt = Date.now()
+  await doBackup(true)
+  const month = new Date().toISOString().slice(0, 7)
+  if (localStorage.driveFreedAt === month) return
+  await doFreeup(true)
+  try { localStorage.driveFreedAt = month } catch {}
 }
 
 async function doAddFolder() {
