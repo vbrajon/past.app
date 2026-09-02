@@ -56,6 +56,10 @@ async function gunzip(bytes) {
   return new Uint8Array(await new Response(s).arrayBuffer())
 }
 const json = { enc: (v) => new TextEncoder().encode(JSON.stringify(v)), dec: (b) => JSON.parse(new TextDecoder().decode(b)) }
+// Bounded parallelism over store calls (the DO serializes; 8 in flight hides the RTT).
+async function each(list, fn, n = 8) {
+  for (let i = 0; i < list.length; i += n) await Promise.all(list.slice(i, i + n).map((x, j) => fn(x, i + j)))
+}
 
 export const drive = {
   token: null,
@@ -657,15 +661,13 @@ export const drive = {
   async journalSince(version) {
     const keys = (await this.ls("/j", version ? `/j/${version}` : "")).map((o) => o.path.slice(3)).filter((k) => k > version).sort()
     const out = []
-    for (let i = 0; i < keys.length; i += 8) {
-      out.push(...(await Promise.all(keys.slice(i, i + 8).map(async (k) => [k, json.dec(await this.get(`/j/${k}`))]))))
-    }
+    await each(keys, async (k, i) => { out[i] = [k, json.dec(await this.get(`/j/${k}`))] })
     return out
   },
   // Drive state: .index + journal delta on top. Truth ALWAYS comes from the store;
   // a client cache (other account, stale tab) must never seed compaction.
   async loadDrive() {
-    const st = { entries: {}, tomb: {}, shares: {}, trash: {} }
+    const st = { entries: {}, tomb: {}, shares: {}, trash: {}, maintAt: "" }
     let version = ""
     let hadIndex = false
     try {
@@ -675,6 +677,7 @@ export const drive = {
       st.tomb = idx.tomb || {}
       st.shares = idx.shares || {}
       st.trash = idx.trash || {}
+      st.maintAt = idx.maintAt || ""
       hadIndex = true
     } catch (e) {
       // Missing (404) or undecodable index: full replay heals it. A network or server
@@ -699,8 +702,9 @@ export const drive = {
   async loadKeys() {
     return this._keys ??= (async () => { try { return json.dec(await gunzip(await this.get("/.keys"))) } catch { return {} } })()
   },
-  // Lazy compaction: gzip before encrypt (we generate the index).
-  async compact({ entries, tomb = {}, shares = {}, trash = {} }, version) {
+  // Lazy compaction: gzip before encrypt (we generate the index). Once a day the same
+  // bytes also land in x/<day>, then maintenance runs (see maintain).
+  async compact({ entries, tomb = {}, shares = {}, trash = {}, maintAt = "" }, version) {
     const keys = await this.loadKeys()
     let learned = false
     const slim = (map) => Object.fromEntries(Object.entries(map).map(([id, e]) => {
@@ -709,12 +713,56 @@ export const drive = {
       if (keys[id]?.k !== k || (tk && keys[id].tk !== tk)) { keys[id] = { k, ...(tk ? { tk } : {}) }; learned = true }
       return [id, rest]
     }))
-    const index = { version, entries: slim(entries), tomb: {}, shares, trash: {} }
     const now = Date.now()
+    const day = new Date(now).toISOString().slice(0, 10)
+    const index = { version, entries: slim(entries), tomb: {}, shares, trash: {}, maintAt: day }
     for (const [p, t] of Object.entries(tomb)) if (t > now - 90 * 864e5) index.tomb[p] = t // outlives every mirror's sync cadence
     for (const [id, e] of Object.entries(slim(trash))) if (e.at > now - this.RETENTION) index.trash[id] = e
+    const bytes = await gzip(json.enc(index))
     if (learned) await this.put("/.keys", await gzip(json.enc(keys)))
-    await this.put("/.index", await gzip(json.enc(index)))
+    if (maintAt !== day) await this.put(`/x/${day}`, bytes)
+    await this.put("/.index", bytes)
+    if (maintAt !== day) await this.maintain(index)
+  },
+  // Retention, once a day, all idempotent (two devices may race, deletes are 404-safe):
+  //   snapshots  x/<day> older than RETENTION go — except the newest, history must stay anchored
+  //   journal    records up to the oldest kept snapshot's version go: that snapshot holds them
+  //   objects    o/ and t/ nobody references (live or trash), older than RETENTION, go — the
+  //              only moment bytes die; the age guard spares an upload whose record we lack
+  async maintain(index) {
+    const now = Date.now()
+    const days = (await this.ls("/x")).map((o) => o.path.slice(3)).sort()
+    const kept = days.filter((d, i) => i === days.length - 1 || Date.parse(d) + 864e5 > now - this.RETENTION)
+    await each(days.filter((d) => !kept.includes(d)), (d) => this.rm(`/x/${d}`))
+    const oldest = json.dec(await gunzip(await this.get(`/x/${kept[0]}`)))
+    if (oldest.version) {
+      const folded = (await this.ls("/j")).map((o) => o.path.slice(3)).filter((k) => k <= oldest.version).sort().slice(0, 2000)
+      await each(folded, (k) => this.rm(`/j/${k}`))
+    }
+    const live = new Set([...Object.keys(index.entries), ...Object.keys(index.trash)])
+    for (const kind of ["o", "t"]) {
+      const dead = (await this.ls(`/${kind}`)).filter((o) => !live.has(o.path.slice(3)) && o.mtime > 0 && o.mtime < now - this.RETENTION)
+      await each(dead, (o) => this.rm(o.path))
+    }
+  },
+  // Drive state as of `t` (ms): newest snapshot whose version ≤ t, then the journal up to t.
+  // Before the oldest snapshot there is no history (folded) — unless nothing was ever folded.
+  async stateAt(t) {
+    const days = (await this.ls("/x")).map((o) => o.path.slice(3)).sort().reverse()
+    let st = null
+    for (const d of days) {
+      if (Date.parse(d) > t) continue
+      const idx = json.dec(await gunzip(await this.get(`/x/${d}`)))
+      if ((Number(idx.version.split("-")[0]) || 0) <= t) { st = idx; break }
+    }
+    if (!st && days.length) throw new Error("no history that far back")
+    const state = { entries: st?.entries ?? {}, tomb: st?.tomb ?? {}, shares: st?.shares ?? {}, trash: st?.trash ?? {} }
+    for (const [k, rec] of await this.journalSince(st?.version ?? "")) {
+      const ms = Number(k.split("-")[0]) || 0
+      if (ms > t) break
+      this.apply(state, rec, ms)
+    }
+    return state
   },
 
   // ---- DRV1 (vault format): "DRV1" | wrapNonce(12) | wrap(fileKey)(48) | AES-GCM 64 KiB chunks ----

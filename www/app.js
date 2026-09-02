@@ -469,11 +469,15 @@ async function boot() {
   tombstones = res.tomb
   shares = res.shares
   trash = res.trash
+  maintAt = res.maintAt
   // Same (non-empty) version as the painted cache: keep object identity (thumb blob URLs live on).
   adopt(cached?.entries && cached.version && cached.version === res.version ? cached.entries : res.entries)
   void saveIndex(owned, res.version)
   drive.publishDisk?.(owned, tombstones)?.catch(() => {})
-  if (!res.hadIndex || res.delta >= 50) drive.compact({ entries: owned, tomb: tombstones, shares, trash }, res.version).catch(() => {})
+  // Compact when the delta grew, and at least once a day: that run snapshots and retires.
+  if (!res.hadIndex || res.delta >= 50 || maintAt !== new Date().toISOString().slice(0, 10)) {
+    drive.compact({ entries: owned, tomb: tombstones, shares, trash, maintAt }, res.version).then(() => { maintAt = new Date().toISOString().slice(0, 10) }, () => {})
+  }
   if (Object.values(shares).some((s) => s.op === "follow")) await mountFollows()
 }
 
@@ -720,6 +724,7 @@ let driveVersion = null // journal keys sort by time; set by boot()
 let tombstones = {} // path → deleted-at ms, replayed from the journal; mirrors skip resurrecting these
 let shares = {} // sid → share | follow record, replayed from the journal
 let trash = {} // id → deleted entry + at, replayed from the journal; painted under /Trash
+let maintAt = "" // day of the last snapshot + retention pass (in .index)
 let owned = {} // my journal's entries; state.entries = owned + mounted + trash view
 let mounted = {} // sid → { id → entry } of each followed share, mounted under /Shared/<name>
 let indexStore = null // Cache API drv-index-<fp>; set by boot() — the index outgrows localStorage on big libraries

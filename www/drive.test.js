@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { drive } from "./drive.js"
@@ -209,6 +209,39 @@ test("share: reader follows a prefix share until revoke", async () => {
     expect(Object.values((await reader.openShare(pw.sid, pw.key, "sésame")).files).map((f) => f.path)).toEqual(["/a.txt"])
     const pwFollow = await drive.followLink(`${origin}/s/${pw.sid}#${pw.key}`, "sésame")
     expect(pwFollow.key).toBe(pw.wrap)
+
+    // Retention. First compaction of the day: x/<day> snapshot, journal folded up to its
+    // version, unreferenced objects older than RETENTION gone, young orphans spared.
+    const old = new Date(Date.now() - 40 * 864e5)
+    await drive.put("/o/orphanold", new Uint8Array(3))
+    await drive.put("/o/orphannew", new Uint8Array(3))
+    await drive.put("/x/2020-01-01", new Uint8Array(3))
+    utimesSync(join(root, "o", "orphanold"), old, old)
+    utimesSync(join(root, "x", "2020-01-01"), old, old)
+    const before = await drive.loadDrive()
+    expect((await drive.ls("/j")).length).toBeGreaterThan(2)
+    const tRm = Date.now()
+    await drive.compact({ ...before, maintAt: "" }, before.version) // force today's pass (the keys test already ran one)
+    const today = new Date().toISOString().slice(0, 10)
+    expect((await drive.ls("/x")).map((o) => o.path)).toEqual([`/x/${today}`])
+    expect(await drive.ls("/j")).toEqual([]) // everything up to the snapshot version is inside it
+    expect((await drive.ls("/o")).map((o) => o.path.slice(3)).sort()).toEqual([a, b, c, d, "orphannew"].sort())
+    const after = await drive.loadDrive()
+    expect(after.maintAt).toBe(today)
+    expect(Object.keys(after.entries).sort()).toEqual([a, b, c, d].sort())
+    // Same day again: no second snapshot, no maintenance pass (the orphan would still be young anyway).
+    await drive.compact(after, after.version)
+    expect((await drive.ls("/x")).length).toBe(1)
+
+    // stateAt: snapshot + journal up to t. Before the snapshot's version: folded, no history.
+    await drive.journal({ op: "rm", id: a })
+    const now = await drive.stateAt(Date.now())
+    expect(now.entries[a]).toBeUndefined()
+    expect(now.trash[a]).toMatchObject({ path: "/trip/a.txt" })
+    const then = await drive.stateAt(tRm)
+    expect(then.entries[a]).toMatchObject({ path: "/trip/a.txt" })
+    expect(then.trash).toEqual({})
+    await expect(drive.stateAt(Date.parse("2020-06-01"))).rejects.toThrow("no history that far back")
   } finally {
     globalThis.fetch = real
     drive.lock()
