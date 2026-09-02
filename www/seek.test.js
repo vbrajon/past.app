@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { DIM, VECS, floatScores, floatScoresMulti, packIndex, quantize8, similarScores, topk, unpackIndex } from "./seek.js"
+import { DIM, VECS, floatScores, floatScoresMulti, normTxt, packIndex, packText, quantize8, rrfTopk, similarScores, textRanks, topk, unpackIndex, unpackText } from "./seek.js"
 
 // Deterministic pseudo-random vectors (LCG), roughly zero-centered like embeddings.
 function lcg(seed) {
@@ -83,4 +83,61 @@ test("unpack rejects foreign model, quant, view count, or corrupt payloads", () 
   expect(unpackIndex(new TextEncoder().encode(JSON.stringify(single)))).toBeNull()
   const bad = { ...packed, bits: packed.bits.slice(4) }
   expect(unpackIndex(new TextEncoder().encode(JSON.stringify(bad)))).toBeNull()
+})
+
+test("normTxt folds case, accents, punctuation, whitespace", () => {
+  expect(normTxt("  Carte   VITALE\u0301 ")).toBe("carte vitale")
+  expect(normTxt("Sécurité")).toBe("securite")
+  expect(normTxt("carte d'assurance maladie.")).toBe("carte d assurance maladie")
+})
+
+test("packText/unpackText roundtrip; reject foreign kinds and skew", () => {
+  const got = unpackText(packText({ version: "9-z", ids: ["a", "b"], txt: ["carte vitale", ""] }))
+  expect(got.version).toBe("9-z")
+  expect(got.ids).toEqual(["a", "b"])
+  expect(got.txt).toEqual(["carte vitale", ""])
+  expect(unpackText(new TextEncoder().encode('{"kind":"other","ids":[],"txt":[]}'))).toBeNull()
+  expect(unpackText(new TextEncoder().encode('{"kind":"ocr1","ids":["a"],"txt":[]}'))).toBeNull()
+  expect(unpackText(new TextEncoder().encode("junk"))).toBeNull()
+})
+
+test("textRanks: EXACT tokens only — 'rib' never matches 'tribunal'", () => {
+  const entries = [[0, "tribunal de commerce"], [1, "releve d identite bancaire rib"], [2, "crib notes"]]
+  const r = textRanks("rib", entries)
+  expect(r.get(1)).toBe(1)
+  expect(r.has(0)).toBe(false)
+  expect(r.has(2)).toBe(false)
+  expect(textRanks("rib", [[0, "tribunal de commerce"]])).toBeNull()
+})
+
+test("textRanks: token hits ranked, phrase bonus wins, null when no match", () => {
+  const entries = [[0, "assurance maladie carte vitale 123"], [1, "vitale seule"], [2, "menu du restaurant"]]
+  const r = textRanks("Carte Vitale", entries)
+  expect(r.get(0)).toBe(1) // both tokens + contiguous phrase
+  expect(r.get(1)).toBe(2) // one token
+  expect(r.has(2)).toBe(false)
+  expect(textRanks("montagne", entries)).toBeNull()
+  expect(textRanks("", entries)).toBeNull()
+})
+
+test("textRanks: high-df tokens are dropped — 'de' never drags documents into visual queries", () => {
+  // "de" appears in most texts; "soleil"/"coucher" in none -> no informative match
+  const entries = Array.from({ length: 20 }, (_, i) => [i, i < 15 ? "releve de compte banque de france" : "menu restaurant"])
+  expect(textRanks("coucher de soleil", entries)).toBeNull()
+  // but a rare token still matches even alongside dropped ones
+  entries[3] = [3, "coucher de soleil sur la plage imprime"]
+  const r = textRanks("coucher de soleil", entries)
+  expect(r.get(3)).toBe(1)
+  expect(r.size).toBe(1)
+})
+
+test("rrfTopk: no ranks preserves vector order; a text hit lifts a deep photo", () => {
+  const scores = Float32Array.from({ length: 100 }, (_, i) => 1 - i / 100) // vector rank = index
+  expect(rrfTopk(scores, null, 5)).toEqual([0, 1, 2, 3, 4])
+  // photo 90 (vector rank 91) is the only literal match -> must enter top-3
+  const fused = rrfTopk(scores, new Map([[90, 1]]), 3)
+  expect(fused).toContain(90)
+  // relative order of non-hit photos is untouched
+  const rest = rrfTopk(scores, new Map([[90, 1]]), 10).filter((p) => p !== 90)
+  expect(rest).toEqual([...rest].sort((a, b) => a - b))
 })
