@@ -34,7 +34,8 @@ Cost per layer (9k entries, 8k photos):
 
 | layer | store | device | boot / runtime | note |
 |---|---|---|---|---|
-| journal `j/` | 300 B/record, 30 d then folded | — | `/ls j/` per 15 s | fold pending |
+| journal `j/` | 300 B/record, folded past the oldest snapshot | — | `/ls j/` per 15 s | |
+| snapshots `x/<day>` | index size × 30 d | — | written once a day | time travel |
 | `.index` | ~300 KB gz | Cache API copy | 1 GET cold, local paint warm | keys live in `.keys`, not here |
 | `.keys` | ~90 B/file | — | read only to share | |
 | thumbs `t/` | ~40 KB/image ≈ 2 % of originals | Cache API | 20 s → 1 s gallery | best investment |
@@ -43,7 +44,7 @@ Cost per layer (9k entries, 8k photos):
 | seek `s/` + `.seek` | 31 MB | Cache API copy, models 280-370 MB OPFS | once per device, then delta | opt-in |
 | OCR `ocr/` | text | — | idle desktop | |
 | shares, follows | 150 B/file/share | — | 1 GET / 60 s / follow | |
-| trash | entry copy, 30 d | — | — | objects untouched until gc |
+| trash | entry copy, 30 d | — | — | objects gc'd after 30 d |
 
 ## Decisions
 
@@ -61,7 +62,9 @@ Rejected: always-on gateway that encrypts and proxies (single point of failure/t
 - Objects at opaque keys (`o/<id>`, thumbs `t/<id>`). Metadata (id → path, date, size, `ph` blurry placeholder, EXIF `t`/`ll`/`cam`/`w`/`h`) is append-only encrypted journal (`j/<timestamp>-<rand>`): records `put` | `rm` | `meta` (batched per-id merge — likes/tags ride the same op later). Writers never collide. Extraction: `tools/meta-push.ts` (local originals first, ranged DRV1 head as fallback).
 - Index (`.index`) is a compaction; lose it, replay. Boot paints a MK-namespaced local cache, then always loads store `.index` + journal delta. Client cache never seeds compaction.
 - Rejected: index-as-truth (write conflicts, non-regenerable) and plaintext-name cache. The host sees sizes and dates of opaque objects, not paths.
-- **Trash**: `rm` (and a `put` over a live path) moves the entry to `trash[id] = { …entry, at }` in the same state; the object stays. Restore = `put` with the same id. Painted read-only under `/Trash/<path>`. Entries age out of the map after `RETENTION` (30 d) at compaction; object gc is the ls-diff step, not yet wired. Full replay heals a missing or undecodable `.index`; a transient error at boot throws instead (never compact a partial view over the truth).
+- **Trash**: `rm` (and a `put` over a live path) moves the entry to `trash[id] = { …entry, at }` in the same state; the object stays. Restore = `put` with the same id. Painted read-only under `/Trash/<path>`. Entries age out of the map after `RETENTION` (30 d) at compaction. Full replay heals a missing or undecodable `.index`; a transient error at boot throws instead (never compact a partial view over the truth).
+- **Retention, one number.** The first compaction of each day writes the index again as `x/<day>` (`maintAt` in the index), then: snapshots older than `RETENTION` go (never the newest — history stays anchored), journal records up to the oldest kept snapshot's version go (that snapshot holds them; 2000 per pass), and objects `o/`/`t/` nobody references (live or trash) with a store mtime older than `RETENTION` go — the only moment bytes die; the mtime guard spares an upload whose record this device has not replayed. All idempotent: two devices racing only repeat 404-safe deletes. Seek keeps a dead vector for a gc'd photo; hits are filtered by the live index.
+- **Time travel** (`stateAt(t)`): newest `x/<day>` whose version ≤ t, then the journal up to t. Any t within the retention window costs one snapshot + one day of records; before the oldest snapshot there is no history. Boot compacts at least once a day so the window exists even on a quiet drive.
 - `.keys` sidecar: compaction moves `k`/`tk` out of `.index` (90 incompressible bytes per file would triple a big index on the boot path); `publishShare` reads it on demand. Keys never change, so the union across devices is the merge.
 
 **One store, three drivers.** `STORE=s3|fs|webdav`. Gallery: get/put/delete; journal lists. No dual-mount. Switching store = copy the objects.
