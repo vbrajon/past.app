@@ -122,6 +122,71 @@ export function unpackIndex(bytes) {
   }
 }
 
+// OCR text is a model-independent sidecar: its own chunks (ocr/<ts>-<rand>) and
+// compaction (/.seek-ocr), so a future embedding-model swap re-embeds vectors
+// without throwing away recognized text. (`tx` is reserved: video transcripts.)
+export function packText({ version = "", ids, txt }) {
+  return new TextEncoder().encode(JSON.stringify({ kind: "ocr1", version, ids, txt }))
+}
+export function unpackText(bytes) {
+  let j
+  try { j = JSON.parse(new TextDecoder().decode(bytes)) } catch { return null }
+  if (j?.kind !== "ocr1" || !Array.isArray(j.ids) || !Array.isArray(j.txt) || j.ids.length !== j.txt.length) return null
+  return { version: j.version || "", ids: j.ids, txt: j.txt.map((t) => (typeof t === "string" ? t : "")) }
+}
+
+// Punctuation folds to spaces so stored text is pure space-separated word
+// chars — exact token matching then works by space-padded containment.
+export function normTxt(s) {
+  return String(s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim()
+}
+
+// Literal-match ranking over OCR text: EXACT token hits ("rib" must never
+// match "tribunal") + whole-phrase bonus. Tokens matching >20% of texts are
+// dropped as non-informative — language-agnostic stop-words ("de" matches half
+// the French OCR corpus and would drag random documents into visual queries).
+// Returns Map(ordinal -> rank from 1) or null when nothing informative
+// matches — callers then skip fusion entirely and keep the pure vector order.
+export function textRanks(q, entries) {
+  let toks = normTxt(q).split(" ").filter((t) => t.length >= 2)
+  if (!toks.length) return null
+  const all = []
+  const df = new Float64Array(toks.length)
+  for (const [at, t] of entries) {
+    const hay = ` ${t} `
+    all.push([at, hay])
+    for (let i = 0; i < toks.length; i++) if (hay.includes(` ${toks[i]} `)) df[i]++
+  }
+  if (!all.length) return null
+  toks = toks.filter((_, i) => df[i] > 0 && df[i] <= Math.max(8, all.length * 0.2)) // ≤8 hits = precise evidence at any corpus size
+  if (!toks.length) return null
+  const phrase = ` ${toks.join(" ")} `
+  const scored = []
+  for (const [at, hay] of all) {
+    let s = 0
+    for (const tk of toks) if (hay.includes(` ${tk} `)) s++
+    if (!s) continue
+    if (toks.length > 1 && hay.includes(phrase)) s += toks.length
+    scored.push([at, s])
+  }
+  if (!scored.length) return null
+  scored.sort((a, b) => b[1] - a[1])
+  return new Map(scored.map(([at], i) => [at, i + 1]))
+}
+
+// Reciprocal Rank Fusion (K=60): incommensurable scores (cosine ~0.1, token
+// counts) fuse via ranks alone — zero calibration, and a miss in either list
+// costs nothing. This is fusion of independent evidence, NOT PRF-style
+// feedback (measured and rejected, see the search comment).
+export function rrfTopk(scores, ranks, k, K = 60) {
+  const order = topk(scores, scores.length)
+  if (!ranks?.size) return order.slice(0, k)
+  const fused = new Float64Array(scores.length)
+  order.forEach((p, r) => { fused[p] = 1 / (K + r + 1) })
+  for (const [p, r] of ranks) if (p >= 0 && p < scores.length) fused[p] += 1 / (K + r)
+  return topk(fused, k)
+}
+
 async function gzip(bytes) {
   const s = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))
   return new Uint8Array(await new Response(s).arrayBuffer())
@@ -394,6 +459,8 @@ let worker = null
 let seq = 0
 const jobs = new Map()
 let syncBusy = false
+let ocr = new Map() // id -> normalized OCR text ("" = recognized, nothing readable)
+let ocrVersion = ""
 
 // rows/scales: arrays of VECS entries per photo; idx stores them flat, pos
 // maps id -> photo ordinal (row base = ordinal * VECS).
@@ -431,12 +498,34 @@ function embed(msg, transfer = []) {
   })
 }
 
+// The vector index is ~4 KB per photo (31 MB at 8k): keep the last folded copy in the
+// Cache API, namespaced by MK fingerprint like thumbs — a session pays the store once
+// per device, then only the s/ delta. Disposable: truth stays /.seek + s/ chunks.
+let seekCache = null
+let savedVersion = ""
+async function localIndex() {
+  if (seekCache === null) {
+    try { seekCache = await caches.open(`drv-seek-${await drive.fingerprint()}`) } catch { seekCache = undefined }
+  }
+  return seekCache
+}
+async function saveLocal() {
+  if (idx.version === savedVersion || !idx.ids.length) return
+  savedVersion = idx.version
+  const cache = await localIndex()
+  cache?.put("/.seek", new Response(await gzip(packIndex({ version: idx.version, ids: idx.ids, rows: idx.rows, scales: idx.scales })))).catch(() => {})
+}
 async function loadIndex() {
+  const cache = await localIndex()
+  const hit = cache && await cache.match("/.seek").catch(() => null)
   try {
-    const got = unpackIndex(await gunzip(await drive.get("/.seek")))
+    const got = unpackIndex(await gunzip(new Uint8Array(hit ? await hit.arrayBuffer() : await drive.get("/.seek"))))
     if (got) { got.ids.forEach((id, i) => adopt(id, got.rows.slice(i * VECS, (i + 1) * VECS), got.scales.slice(i * VECS, (i + 1) * VECS))); idx.version = got.version }
+    if (hit) savedVersion = idx.version
   } catch {}
   await loadDelta()
+  await loadOcr()
+  await saveLocal()
 }
 
 // Fold s/ chunks newer than our version — called again on every sync kick, so a
@@ -453,6 +542,59 @@ async function loadDelta() {
   }
   if (keys.length >= COMPACT_N) {
     drive.put("/.seek", await gzip(packIndex({ version: idx.version, ids: idx.ids, rows: idx.rows, scales: idx.scales }))).catch(() => {})
+  }
+}
+
+async function loadOcr() {
+  try {
+    const got = unpackText(await gunzip(await drive.get("/.seek-ocr")))
+    if (got) { got.ids.forEach((id, i) => ocr.set(id, normTxt(got.txt[i]))); ocrVersion = got.version } // normTxt: pre-punctuation-fold chunks stay matchable
+  } catch {}
+  await loadOcrDelta()
+}
+
+async function loadOcrDelta() {
+  let keys = []
+  try { keys = (await drive.ls("/ocr")).map((o) => o.path.slice(5)).filter((k) => k > ocrVersion).sort() } catch {}
+  for (const k of keys) {
+    try {
+      const got = unpackText(await gunzip(await drive.get(`/ocr/${k}`)))
+      got?.ids.forEach((id, i) => ocr.set(id, normTxt(got.txt[i])))
+    } catch {}
+    ocrVersion = k
+  }
+  if (keys.length >= COMPACT_N) {
+    drive.put("/.seek-ocr", await gzip(packText({ version: ocrVersion, ids: [...ocr.keys()], txt: [...ocr.values()] }))).catch(() => {})
+  }
+}
+
+// ---- OCR engine: Tesseract in ITS OWN worker — a ~1 s recognition must never
+// queue behind the strictly-serial model chain and stall a keystroke embed.
+// fra+eng on 2x-upscaled 384px thumbs: catches printed text (cards, posters,
+// scans); tiny body text would need originals and stays out of scope.
+const TESS = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js"
+let tessP = null
+function tess() {
+  return (tessP ??= import(TESS).then((m) => (m.createWorker ?? m.default.createWorker)(["fra", "eng"])).catch((e) => { tessP = null; throw e }))
+}
+async function ocrThumb(bytes) {
+  const w = await tess()
+  const bmp = await createImageBitmap(new Blob([bytes]))
+  const c = new OffscreenCanvas(bmp.width * 2, bmp.height * 2)
+  const g = c.getContext("2d")
+  g.drawImage(bmp, 0, 0, c.width, c.height)
+  bmp.close()
+  const { data } = await w.recognize(await c.convertToBlob({ type: "image/png" }))
+  if ((data.confidence || 0) < 30) return ""
+  const words = (data.text || "").split(/\s+/).filter((t) => t.length >= 2 && /[\p{L}\p{N}]{2}/u.test(t))
+  return normTxt(words.join(" ")).slice(0, 500)
+}
+
+function* ocrEntries() {
+  for (const [id, t] of ocr) {
+    if (!t) continue
+    const at = idx.pos.get(id)
+    if (at != null) yield [at, t]
   }
 }
 
@@ -528,7 +670,10 @@ export const seek = {
     this.state = `${idx.ids.length} indexed`
     if (!vecs || qLatest !== q) return null
     const scores = floatScoresMulti(vecs, idx.rows, idx.scales, VECS)
-    return topk(scores, k).map((i) => idx.ids[i])
+    // OCR fusion: reciprocal-rank blend of the vector ranking with literal
+    // text hits — "Vitale" is printed on the card. Queries with no text hit
+    // keep the pure vector order.
+    return rrfTopk(scores, textRanks(q, ocrEntries()), k).map((i) => idx.ids[i])
   },
 
   similar(id, k = 12) {
@@ -562,6 +707,7 @@ export const seek = {
     try {
       await this.load()
       await loadDelta()
+      await loadOcrDelta()
       // Opt-in is account-wide evidence, not a per-device flag: chunks in the
       // store mean some device enabled search. Adopt — a desktop that never
       // clicked the palette command still builds the index a phone waits on.
@@ -615,11 +761,41 @@ export const seek = {
         if (staged.length >= FLUSH_N) await flush().catch(() => {})
       }
       await flush().catch(() => {})
+      // ---- OCR pass: photos with vectors but no recognized text yet ----
+      let ostaged = []
+      const oflush = async () => {
+        if (!ostaged.length) return
+        const chunk = ostaged
+        ostaged = []
+        const key = `${Date.now()}-${drive.randId().slice(0, 6)}`
+        await drive.put(`/ocr/${key}`, await gzip(packText({ ids: chunk.map((c) => c.id), txt: chunk.map((c) => c.txt) })))
+        ocrVersion = ocrVersion > key ? ocrVersion : key
+      }
+      const otodo = list.filter((p) => idx.pos.has(p.id) && !ocr.has(p.id))
+      let on = 0
+      for (let i = 0; i < otodo.length; i++) {
+        if (!drive.mk || document.hidden) break
+        for (let j = i; j < i + PREFETCH && j < otodo.length; j++) if (!inflight.has(`o${j}`)) inflight.set(`o${j}`, getThumb(otodo[j].id).catch(() => undefined))
+        const bytes = await inflight.get(`o${i}`)
+        inflight.delete(`o${i}`)
+        try {
+          if (!bytes) continue
+          const txt = await ocrThumb(bytes)
+          ocr.set(otodo[i].id, txt)
+          ostaged.push({ id: otodo[i].id, txt })
+          this.state = `reading text ${++on}/${otodo.length}`
+          this.onchange?.()
+        } catch { if (++errs > 20) break }
+        if (ostaged.length >= 64) await oflush().catch(() => {})
+      }
+      await oflush().catch(() => {})
+      // All read: release Tesseract (~50 MB) until new photos arrive.
+      if (tessP && on && !list.some((p) => idx.pos.has(p.id) && !ocr.has(p.id))) { tess().then((tw) => tw.terminate()).catch(() => {}); tessP = null }
       this.state = skipped
         ? `${idx.ids.length} indexed · ${skipped} waiting for thumbs`
         : idx.ids.length ? `${idx.ids.length} indexed` : ""
       this.onchange?.()
-    } finally { syncBusy = false }
+    } finally { syncBusy = false; saveLocal().catch(() => {}) }
   },
 }
 
@@ -627,6 +803,10 @@ export const seek = {
 if (!IN_WORKER && typeof window !== "undefined") {
   window.addEventListener("drive-lock", () => {
     idx = { ids: [], rows: [], scales: [], pos: new Map(), version: "" }
+    ocr = new Map()
+    ocrVersion = ""
     loadP = null
+    seekCache = null
+    savedVersion = ""
   })
 }

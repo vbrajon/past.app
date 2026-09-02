@@ -178,7 +178,7 @@ const ids: { id: string; year: number; v: number }[] = []
     }
   }
 }
-await drive.compact(entries, "")
+await drive.compact({ entries }, "")
 
 const thumbs = variants.map((x) => pad(Uint8Array.from(Buffer.from(x.jpeg, "base64")), 25_000))
 const originals = variants.map((x) => pad(Uint8Array.from(Buffer.from(x.jpeg, "base64")), 150_000))
