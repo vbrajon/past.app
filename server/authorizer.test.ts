@@ -219,3 +219,47 @@ test("GET / and /photos serve the same app", async () => {
   expect(js.ok).toBe(true)
   expect(js.headers.get("content-type")).toContain("javascript")
 })
+
+test("share scope: GET on listed ids only, Range slices, expiry and revoke close it", async () => {
+  const root = seedDummyAndRecovery()
+  const port = 19800 + Math.floor(Math.random() * 400)
+  const base = `http://127.0.0.1:${port}`
+  const token = await spawnLoggedIn(root, port)
+  const owner = { authorization: `Bearer ${token}`, "content-type": "application/json" }
+  const sid = "0123456789abcdef0123456789abcdef"
+  const bytes = new TextEncoder().encode("DRV1-header-then-body")
+  const putUrl = (await (await fetch(`${base}/sign?method=PUT&path=/o/aaa`, { headers: owner })).json() as { url: string }).url
+  expect((await fetch(`${base}${putUrl}`, { method: "PUT", body: bytes })).status).toBe(204)
+
+  const acl = await fetch(`${base}/share`, { method: "POST", headers: owner, body: JSON.stringify({ id: sid, ids: ["o/aaa"] }) })
+  expect(await acl.json()).toEqual({ ok: true })
+  expect((await fetch(`${base}/share`, { method: "POST", headers: owner, body: JSON.stringify({ id: sid, ids: ["j/x"] }) })).status).toBe(400)
+
+  const share = { authorization: `Share ${sid}`, "content-type": "application/json" }
+  const sign = (method: string, path: string) => fetch(`${base}/sign?method=${method}&path=${path}`, { headers: share })
+  const { url } = await (await sign("GET", "/o/aaa")).json() as { url: string }
+  expect(new Uint8Array(await (await fetch(`${base}${url}`)).arrayBuffer())).toEqual(bytes)
+  const head = await fetch(`${base}${url}`, { headers: { range: "bytes=0-3" } })
+  expect(head.status).toBe(206)
+  expect(await head.text()).toBe("DRV1")
+  expect((await sign("GET", "/o/bbb")).status).toBe(403)
+  expect((await sign("PUT", "/o/aaa")).status).toBe(403)
+  expect((await sign("GET", `/share/${sid}`)).status).toBe(200)
+  const batch = await fetch(`${base}/sign`, { method: "POST", headers: share, body: JSON.stringify({ items: [{ path: "/o/aaa" }, { path: "/t/aaa" }] }) })
+  expect(batch.status).toBe(403)
+  expect((await fetch(`${base}/ls?prefix=/`, { headers: share })).status).toBe(401)
+  const page = await fetch(`${base}/s/${sid}`)
+  expect(page.headers.get("content-type")).toContain("text/html")
+  expect(await page.text()).toContain("/app.js")
+  // Access trace: 2 granted sign calls so far (o/aaa, share/<sid>), one manifest open, one device.
+  const stats = await (await fetch(`${base}/share?id=${sid}`, { headers: owner })).json() as Record<string, unknown>
+  expect(stats).toMatchObject({ ids: 1, exp: null, visits: 1, reads: 2, devices: 1 })
+  expect(stats.last as number).toBeGreaterThan(Date.now() - 5000)
+  expect((await fetch(`${base}/share?id=${sid}`, { headers: share })).status).toBe(401)
+
+  await fetch(`${base}/share`, { method: "POST", headers: owner, body: JSON.stringify({ id: sid, ids: ["o/aaa"], exp: Date.now() - 1 }) })
+  expect((await sign("GET", "/o/aaa")).status).toBe(410)
+  expect((await fetch(`${base}/share?id=${sid}`, { method: "DELETE", headers: owner })).status).toBe(200)
+  expect((await sign("GET", "/o/aaa")).status).toBe(404)
+  expect((await fetch(`${base}/share?id=${sid}`, { method: "DELETE", headers: share })).status).toBe(401)
+})

@@ -43,6 +43,7 @@ const state = {
   query: "",
   busy: "",
   entries: {},
+  sheet: null, // share dialogs: { kind: "share", src, rec? } | { kind: "shares" }
 }
 
 let pending = null
@@ -78,9 +79,16 @@ function dispatch(a) {
       if (a.path != null) state.path = a.path
       state.sel = ""
       state.palette = false
+      state.sheet = null
       state.pq = null
       break
+    case "sheet":
+      state.sheet = a.sheet
+      state.palette = false
+      break
     case "up":
+      // Wide Files with a preview open: Back closes the pane first, the columns stay.
+      if (state.app === "files" && state.sel && wide()) { state.sel = ""; state.palette = false; break }
       if (state.app === "files" && state.path !== "/") {
         const p = state.path.split("/").filter(Boolean)
         p.pop()
@@ -93,6 +101,8 @@ function dispatch(a) {
       state.palette = false
       break
     case "sel":
+      // Selecting a file in a shallower column closes the deeper ones: the path becomes its folder.
+      if (a.path != null) state.path = a.path
       state.sel = state.sel === a.id ? "" : (a.id || "")
       break
     case "pq":
@@ -162,6 +172,9 @@ const ICONS = {
   folder: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3.5 7a2 2 0 0 1 2-2h3.6a2 2 0 0 1 1.6.8l.9 1.2h6.9a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>`,
   search: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.2"/><path d="M15.2 15.2 20 20"/></svg>`,
   back: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5 7 12l7.5 7"/></svg>`,
+  share: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M8 8l4-4 4 4"/><path d="M5 13v5.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V13"/></svg>`,
+  shared: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3.5 7a2 2 0 0 1 2-2h3.6a2 2 0 0 1 1.6.8l.9 1.2h6.9a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 16.5v-5M9.5 14l2.5-2.5 2.5 2.5" stroke-linecap="round"/></svg>`,
+  trash: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.8 12.5h9.4L17.5 7M10 10.5v6M14 10.5v6"/></svg>`,
 }
 
 function icon(name) { return ICONS[name] || ICONS.file }
@@ -179,7 +192,11 @@ function paletteHits(query, entries) {
     files.push({ id, path, name, size: e.size })
     if (files.length >= 8) break
   }
-  const cmds = [
+  const n = Object.keys(shares).length
+  const cmds = drive.link ? [] : [
+    ...(state.app === "files" && state.path !== "/" && !readOnlyAt(state.path) ? [{ name: `Share folder ${state.path}`, act: "share-folder" }, { name: `Delete folder ${state.path}`, act: "rm-folder" }] : []),
+    { name: n ? `Shares (${n})` : "Shares", act: "shares" },
+    ...(Object.keys(trash).length ? [{ name: `Trash (${Object.keys(trash).length})`, act: "trash" }] : []),
     { name: "Upload", act: "upload" },
     ...(drive.hasPhotos() ? [{ name: "Backup photos", act: "backup" }, { name: "Free up space", act: "freeup" }] : []),
     ...(drive.hasFiles() ? [{ name: "Add sync folder", act: "sync-folder" }] : []),
@@ -207,7 +224,10 @@ function paintLock() {
     ${slot()}
     <div class="name">Drive</div>
     ${state.lockErr ? `<div class="err">${esc(state.lockErr)}</div>` : ""}
-    ${code ? `<input class="field" type="password" autocomplete="off" placeholder="xxxx-xxxx-…" value="${esc(state.code)}" />
+    ${drive.link
+    ? code ? `<input class="field" type="password" autocomplete="off" placeholder="password" />
+      <button class="go" data-act="link-pw">Open</button>` : ""
+    : code ? `<input class="field" type="password" autocomplete="off" placeholder="xxxx-xxxx-…" value="${esc(state.code)}" />
       <button class="go" data-act="recover">Unlock</button>
       <button class="alt" data-act="back-lock">Back</button>`
     : `<button class="go" data-act="unlock">Unlock</button>
@@ -230,7 +250,8 @@ function paintShell() {
     $app.innerHTML = `${state.busy ? `<div class="busy">${esc(state.busy)}</div>` : `<div class="busy" hidden></div>`}
       <div class="hdr"></div>
       <div class="body" id="main"></div>
-      <div id="overlay"></div>`
+      <div id="overlay"></div>
+      <div id="sheet"></div>`
   }
   const busy = $app.querySelector(".busy")
   if (state.busy) { busy.hidden = false; busy.textContent = state.busy }
@@ -246,20 +267,26 @@ function paintShell() {
     ;(apps[state.app]?.paint ?? paintFiles)(main)
   }
   paintPalette($app.querySelector("#overlay"))
+  paintSheet($app.querySelector("#sheet"))
   for (const a of Object.values(apps)) a.extra?.()
 }
 
 function paintChrome(hdr) {
   if (apps[state.app]?.chrome?.(hdr)) return
-  const back = state.app !== "files" || state.path !== "/"
+  const back = state.app !== "files" || state.path !== "/" || !!(state.sel && wide())
   const place = apps[state.app]?.place?.() ?? ""
+  const share = drive.mk && state.app === "files" && state.path !== "/" && !readOnlyAt(state.path)
+  hdr.className = share ? "hdr acts2" : "hdr"
   hdr.innerHTML = `
     <button class="ghost" data-act="up">${back ? icon("back") : slot(20)}</button>
     <div class="ttl">
       <span class="app">${esc(apps[state.app]?.title ?? "Drive")}</span>
       <span class="place">${place}</span>
     </div>
-    <button class="ghost" data-act="${apps[state.app]?.searchAct || "search"}" aria-label="Search">${icon("search")}</button>`
+    <div class="acts">
+      ${share ? `<button class="ghost" data-act="share-folder" aria-label="Share folder">${icon("share")}</button>` : ""}
+      <button class="ghost" data-act="${apps[state.app]?.searchAct || "search"}" aria-label="Search">${icon("search")}</button>
+    </div>`
 }
 
 function paintPalette(overlay) {
@@ -274,7 +301,8 @@ function paintPalette(overlay) {
     ${h.files.length ? `<div class="grp">Files</div>` : ""}
     ${h.files.map((f) => `<button class="hit" data-act="open-file" data-id="${esc(f.id)}" data-name="${esc(f.name)}"><span>${esc(f.path)}</span><span class="k">${pretty(f.size)}</span></button>`).join("")}
     ${h.cmds.length ? `<div class="grp">Commands</div>` : ""}
-    ${h.cmds.map((c) => `<button class="hit" data-act="${esc(c.act)}"><span>${esc(c.name)}</span></button>`).join("")}`
+    ${h.cmds.map((c) => `<button class="hit" data-act="${esc(c.act)}"><span>${esc(c.name)}</span></button>`).join("")}
+    `
   if (painted.pal && overlay.querySelector(".palette")) {
     const box = overlay.querySelector(".palette")
     const q = box.querySelector(".q")
@@ -422,28 +450,134 @@ async function finishUnlock() {
   try { await boot() }
   finally { state.busy = ""; render() }
   // Not unlocked via Face ID: rotate this device's quick-unlock code (keychain), then republish with it.
-  drive.nativeProvision().then(() => drive.publishDisk?.(state.entries)).catch(() => {})
+  drive.nativeProvision().then(() => drive.publishDisk?.(owned, tombstones)).catch(() => {})
   if (offerEnroll) { offerEnroll = false; void offerPasskey() }
 }
 
 async function boot() {
   const fp = await drive.fingerprint()
-  const cacheKey = `driveIndex:${fp}`
-  for (const k of Object.keys(localStorage)) if (k.startsWith("driveIndex") && k !== cacheKey) localStorage.removeItem(k)
-  try { for (const k of await caches.keys()) if (k.startsWith("drv-thumbs-") && k !== `drv-thumbs-${fp}`) caches.delete(k) } catch {}
+  for (const k of Object.keys(localStorage)) if (k.startsWith("driveIndex")) localStorage.removeItem(k) // pre-Cache-API home: WebKit's 5MB quota froze big indexes stale
+  try {
+    for (const k of await caches.keys()) if ((k.startsWith("drv-thumbs-") || k.startsWith("drv-index-") || k.startsWith("drv-seek-")) && !k.endsWith(`-${fp}`)) caches.delete(k)
+    indexStore = await caches.open(`drv-index-${fp}`)
+  } catch {}
   let cached = null
-  try { cached = JSON.parse(localStorage[cacheKey] || "null") } catch {}
-  if (cached?.entries) { state.entries = cached.entries; render(); performance.mark("boot:cache-paint") } // instant paint; store truth below
+  try { cached = await (await indexStore.match("/index")).json() } catch {}
+  if (cached?.entries) { owned = state.entries = cached.entries; render(); performance.mark("boot:cache-paint") } // instant paint; store truth below
   const res = await drive.loadDrive()
   driveVersion = res.version
-  // Same version as the painted cache: keep object identity (thumb blob URLs live on).
-  if (!(cached?.entries && cached.version === res.version)) {
-    state.entries = res.entries
-    render()
+  tombstones = res.tomb
+  shares = res.shares
+  trash = res.trash
+  // Same (non-empty) version as the painted cache: keep object identity (thumb blob URLs live on).
+  adopt(cached?.entries && cached.version && cached.version === res.version ? cached.entries : res.entries)
+  void saveIndex(owned, res.version)
+  drive.publishDisk?.(owned, tombstones)?.catch(() => {})
+  if (!res.hadIndex || res.delta >= 50) drive.compact({ entries: owned, tomb: tombstones, shares, trash }, res.version).catch(() => {})
+  if (Object.values(shares).some((s) => s.op === "follow")) await mountFollows()
+}
+
+// Share link reader: the fragment key opens the manifest; the app paints it read-only.
+async function bootLink(sid, password = "") {
+  const m = await drive.openShare(sid, location.hash.slice(1), password)
+  state.session = "unlocked"
+  state.entries = m.files
+  render()
+}
+
+// --- § sharing UI: one sheet to create a link (expiry, password), one to list links + follow ---
+
+function shareName(s) {
+  if (s.op === "follow") return s.name
+  if (s.src.prefix) return s.src.prefix.split("/").pop()
+  const one = s.src.ids.length === 1 && owned[s.src.ids[0]]
+  return one ? one.path.split("/").pop() : `${s.src.ids.length} files`
+}
+
+function ago(t) {
+  const m = Math.round((Date.now() - t) / 60000)
+  return m < 2 ? "just now" : m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`
+}
+
+function expiryText(s) {
+  return s.exp ? (s.exp < Date.now() ? "expired" : `until ${new Date(s.exp).toISOString().slice(0, 10)}`) : "no expiry"
+}
+
+function sheetHTML(s) {
+  if (s.kind === "share" && !s.rec) {
+    return `<h2>Share ${esc(shareName(s))}</h2>
+      <label class="row"><span class="meta">Expires</span>
+        <select id="sh-exp"><option value="">Never</option><option value="7">In 7 days</option><option value="30">In 30 days</option><option value="90">In 90 days</option></select></label>
+      <details><summary>Advanced</summary>
+        <label class="row"><span class="meta">Password</span><input id="sh-pw" type="password" autocomplete="new-password" placeholder="optional" /></label></details>
+      <div class="row"><button class="go" data-act="share-create">Create link</button><button class="alt" data-act="sheet-off">Cancel</button></div>`
   }
-  try { localStorage[cacheKey] = JSON.stringify({ entries: res.entries, version: res.version }) } catch {}
-  drive.publishDisk?.(state.entries)?.catch(() => {})
-  if (!res.hadIndex || res.delta >= 50) drive.compact(res.entries, res.version).catch(() => {})
+  if (s.kind === "share") {
+    return `<h2>${esc(shareName(s.rec))}</h2>
+      <input id="sh-url" readonly value="${esc(drive.shareUrl(s.rec))}" />
+      <div class="meta">${expiryText(s.rec)}${s.rec.pw ? " · password" : ""}</div>
+      <div class="row"><button class="go" data-act="share-copy">Copy</button>${navigator.share ? `<button class="go" data-act="share-native">Share…</button>` : ""}<button class="alt" data-act="sheet-off">Done</button></div>`
+  }
+  const rows = Object.entries(shares).map(([key, r]) => r.op === "follow"
+    ? `<div class="row">${icon("shared")}<div class="body"><div class="name">${esc(r.name)}</div><div class="meta">followed · ${esc(new URL(r.host).host)}</div></div>
+        <button class="alt" data-act="go-path" data-path="/Shared">Open</button><button class="alt" data-act="unshare" data-key="${esc(key)}">Unfollow</button></div>`
+    : `<div class="row">${icon("share")}<div class="body"><div class="name">${esc(shareName(r))}</div><div class="meta" data-stats="${esc(r.sid)}">${expiryText(r)}${r.pw ? " · password" : ""}</div></div>
+        <button class="alt" data-act="share-open" data-sid="${esc(r.sid)}">Link</button><button class="alt" data-act="unshare" data-key="${esc(key)}">Delete</button></div>`)
+  return `<h2>Shares</h2>
+    ${rows.join("") || `<div class="meta">No links yet. Open a folder and tap the share icon, or share a file from its preview.</div>`}
+    <div class="row"><input id="sh-follow" placeholder="Paste a link to follow" /><input id="sh-follow-pw" type="password" autocomplete="off" placeholder="Password" style="flex:0 0 110px" /><button class="go" data-act="follow-go">Follow</button></div>`
+}
+
+function paintSheet(root) {
+  if (painted.sheet === state.sheet) return
+  painted.sheet = state.sheet
+  if (!state.sheet) { root.innerHTML = ""; return }
+  root.innerHTML = `<div class="scrim" data-act="sheet-off"></div><div class="sheet">${sheetHTML(state.sheet)}</div>`
+  if (state.sheet.kind === "shares") fillShareStats(root)
+}
+
+// Access trace per link, from the authorizer: visits (opens), devices, last seen.
+async function fillShareStats(root) {
+  for (const el of root.querySelectorAll("[data-stats]")) {
+    try {
+      const st = await drive.api(`/share?id=${el.dataset.stats}`)
+      if (!el.isConnected) return
+      el.textContent = `${el.textContent} · ${st.visits} visit${st.visits === 1 ? "" : "s"} · ${st.devices} device${st.devices === 1 ? "" : "s"}${st.last ? ` · ${ago(st.last)}` : ""}`
+    } catch (e) { if (el.isConnected) el.textContent = e.status === 404 ? "missing on the authorizer" : el.textContent }
+  }
+}
+
+async function doShare(src, { exp, password }) {
+  dispatch({ type: "busy", text: "Sharing…" })
+  try {
+    const rec = await drive.share(src, { exp, password }, owned)
+    applyRec(owned, rec)
+    dispatch({ type: "sheet", sheet: { kind: "share", src, rec } })
+  } catch (e) { alert(e.message) }
+  finally { dispatch({ type: "busy", text: "" }) }
+}
+
+async function doUnshare(key) {
+  const s = shares[key]
+  try {
+    if (s.op === "follow") await drive.journal({ op: "unfollow", sid: s.sid })
+    else await drive.unshare(s.sid)
+    applyRec(owned, { op: s.op === "follow" ? "unfollow" : "unshare", sid: s.sid })
+    await mountFollows()
+    dispatch({ type: "sheet", sheet: { kind: "shares" } })
+  } catch (e) { alert(e.message) }
+}
+
+async function doFollow(url, password) {
+  dispatch({ type: "busy", text: "Following…" })
+  try {
+    const rec = await drive.followLink(url.trim(), password)
+    await drive.journal(rec)
+    applyRec(owned, rec)
+    await mountFollows()
+    dispatch({ type: "go", app: "files", path: "/Shared" })
+  } catch (e) { alert(e.message) }
+  finally { dispatch({ type: "busy", text: "" }) }
 }
 
 async function upload(event) {
@@ -451,6 +585,7 @@ async function upload(event) {
   event.target.value = ""
   if (!files.length) return
   let n = 0
+  if (readOnlyAt(state.path)) { alert("Shared folders are read-only"); return }
   for (const f of files) {
     dispatch({ type: "busy", text: `Encrypting ${++n}/${files.length}` })
     try {
@@ -459,15 +594,16 @@ async function upload(event) {
       const path = IMAGE.test(f.name)
         ? `/photos/${new Date(when).getFullYear()}/${f.name}`
         : `${state.path === "/" ? "" : state.path.replace(/\/$/, "")}/${f.name}`
-      const id = await saveObject(bytes, path, when)
-      adopt({ ...state.entries, [id]: { path, size: bytes.length, mtime: when } })
+      const entries = { ...owned }
+      applyRec(entries, await saveObject(bytes, path, when))
+      adopt(entries)
     } catch (e) { alert(`${f.name}: ${e.message}`); break }
   }
   dispatch({ type: "busy", text: "" })
 }
 
 // Decrypted-thumb cache (Cache API), namespaced by MK fingerprint like the index
-// cache: disposable, plaintext-on-device after unlock — same doctrine as driveIndex.
+// cache: disposable, plaintext-on-device after unlock — same doctrine as the index cache.
 let thumbStore = null
 async function thumbCache() {
   if (thumbStore !== null) return thumbStore
@@ -506,35 +642,35 @@ function phUrl(p) {
   } catch { p.phU = "" }
   return p.phU
 }
-// Stage ph patches locally, journal them in one batched { op: "meta", m } record —
-// thousands of backfilled placeholders cost a handful of journal files, not one each.
-let phPatch = {}
-let phTimer = null
-function stagePh(id, ph) {
+// Stage meta patches locally (ph placeholders, tk thumb keys), journal them in one batched
+// { op: "meta", m } record — thousands of backfills cost a handful of journal files, not one each.
+let metaPatch = {}
+let metaTimer = null
+function stageMeta(id, patch) {
   const e = state.entries[id]
-  if (e && !e.ph) e.ph = ph
+  if (e) for (const [k, v] of Object.entries(patch)) e[k] ??= v
   const p = apps.photos?.find?.(id)
-  if (p && !p.ph) p.ph = ph
-  phPatch[id] = { ph }
-  clearTimeout(phTimer)
-  phTimer = setTimeout(flushPh, 4000)
-  if (Object.keys(phPatch).length >= 64) flushPh()
+  if (p && patch.ph && !p.ph) p.ph = patch.ph
+  Object.assign(metaPatch[id] ??= {}, patch)
+  clearTimeout(metaTimer)
+  metaTimer = setTimeout(flushMeta, 4000)
+  if (Object.keys(metaPatch).length >= 64) flushMeta()
 }
-async function flushPh() {
-  clearTimeout(phTimer)
-  const m = phPatch
-  phPatch = {}
-  if (!Object.keys(m).length) return
-  try { await drive.journal({ op: "meta", m }) } catch { Object.assign(phPatch, m) }
+async function flushMeta() {
+  clearTimeout(metaTimer)
+  const m = metaPatch
+  metaPatch = {}
+  if (!Object.keys(m).length || !drive.mk) return
+  try { await drive.journal({ op: "meta", m }) } catch { Object.assign(metaPatch, m) }
 }
 // Generate grid thumb (384px q0.7 ≈ Google-grid weight) + placeholder from the original.
 async function genThumb(id) {
   const bmp = await createImageBitmap(new Blob([await drive.get(`/o/${id}`)]))
-  stagePh(id, phOf(bmp))
+  stageMeta(id, { ph: phOf(bmp) })
   const t = await scaleBlob(bmp, 384, 0.7)
   bmp.close()
   const bytes = new Uint8Array(await t.arrayBuffer())
-  drive.put(`/t/${id}`, bytes).catch(() => {})
+  if (drive.mk) drive.put(`/t/${id}`, bytes).then((tk) => stageMeta(id, { tk }), () => {})
   return bytes
 }
 let firstThumbAt = false
@@ -581,6 +717,12 @@ async function scaleBlob(bmp, max, quality) {
 
 const SYNC_MS = 15000
 let driveVersion = null // journal keys sort by time; set by boot()
+let tombstones = {} // path → deleted-at ms, replayed from the journal; mirrors skip resurrecting these
+let shares = {} // sid → share | follow record, replayed from the journal
+let trash = {} // id → deleted entry + at, replayed from the journal; painted under /Trash
+let owned = {} // my journal's entries; state.entries = owned + mounted + trash view
+let mounted = {} // sid → { id → entry } of each followed share, mounted under /Shared/<name>
+let indexStore = null // Cache API drv-index-<fp>; set by boot() — the index outgrows localStorage on big libraries
 let syncBusy = false
 let folderSyncAt = 0
 
@@ -594,16 +736,99 @@ function byPath(entries) {
   return m
 }
 
-function adopt(entries) {
-  state.entries = entries
-  painted.entries = null
-  render()
+function applyRec(entries, rec, when = Date.now()) {
+  drive.apply({ entries, tomb: tombstones, shares, trash }, rec, when)
 }
 
+// `entries` = my journal (owned). The painted map adds followed shares mounted under
+// /Shared/<name> and trashed entries under /Trash/<path>; only owned entries reach the
+// journal, the index cache, the shells. No extras → same object (thumb URLs live on).
+function adopt(entries) {
+  owned = entries
+  const extra = Object.values(mounted)
+  if (Object.keys(trash).length) extra.push(Object.fromEntries(Object.entries(trash).map(([id, t]) => [id, { ...t, path: `/Trash${t.path}`, trash: true }])))
+  state.entries = extra.length ? Object.assign({}, entries, ...extra) : entries
+  painted.entries = null
+  render()
+  drive.syncShares(shares, entries).catch(() => {})
+}
+
+// Re-read every followed manifest; a name clash (two follows, or my own /Shared/<name>)
+// takes the next free "<name> (n)". A dead link unmounts; a network error keeps the last mount.
+async function mountFollows() {
+  const next = {}
+  const mounts = {}
+  const names = new Set(Object.values(owned).filter((e) => e.path.startsWith("/Shared/")).map((e) => e.path.split("/")[2]))
+  for (const f of Object.values(shares)) {
+    if (f.op !== "follow") continue
+    let reader
+    try { reader = await drive.mountShare(f.host, f.sid, f.key) }
+    catch (e) {
+      if (e.status === 404 || e.status === 410 || !mounted[f.sid]) continue
+      next[f.sid] = mounted[f.sid]
+      for (const id of Object.keys(mounted[f.sid])) mounts[id] = drive.mounts[id]
+      continue
+    }
+    let name = reader.link.name || f.name
+    for (let i = 2; names.has(name); i++) name = `${reader.link.name || f.name} (${i})`
+    names.add(name)
+    next[f.sid] = {}
+    for (const [id, { k, tk, ...e }] of Object.entries(reader.link.files)) {
+      next[f.sid][id] = { ...e, path: `/Shared/${name}${e.path}`, mount: f.sid }
+      mounts[id] = reader
+    }
+  }
+  // Same ids, same paths: keep the painted map (photo records, thumb URLs) untouched.
+  const sig = Object.entries(next).map(([sid, m]) => `${sid}:${Object.values(m).map((e) => e.path).sort().join()}`).join(";")
+  if (sig === mountSig) return
+  mountSig = sig
+  mounted = next
+  drive.mounts = mounts
+  adopt(owned)
+}
+let mountSig = ""
+
+// Mounted shares and the trash are painted, never written: no share, no upload, no delete.
+function readOnlyAt(path) {
+  return Object.values(state.entries).some((e) => (e.mount || e.trash) && (e.path === path || e.path.startsWith(path.replace(/\/$/, "") + "/")))
+}
+
+// Delete = a journal rm; the entry waits in trash for RETENTION, its object untouched.
+async function doDelete(ids) {
+  const rec = { op: "rm", ids }
+  await drive.journal(rec)
+  const entries = { ...owned }
+  applyRec(entries, rec)
+  state.sel = ""
+  adopt(entries)
+  dispatch({ type: "busy", text: `Moved to Trash` })
+  setTimeout(() => dispatch({ type: "busy", text: "" }), 1500)
+}
+
+// Restore = a put with the trashed id and fields; a live file at that path yields (to trash).
+async function doRestore(id) {
+  const { at, ...t } = trash[id]
+  const rec = { op: "put", id, ...t }
+  await drive.journal(rec)
+  const entries = { ...owned }
+  applyRec(entries, rec)
+  adopt(entries)
+  dispatch({ type: "go", app: "files", path: t.path.slice(0, t.path.lastIndexOf("/")) || "/" })
+  dispatch({ type: "sel", id })
+}
+
+// Index cache write: Cache API, not localStorage — a photo library's index passes
+// WebKit's 5MB quota, and a silently failed write leaves a stale cache that every
+// boot repaints (folders picked since then pop in ~1s late, forever).
+async function saveIndex(entries, version) {
+  try { await indexStore.put("/index", new Response(JSON.stringify({ entries, version }))) } catch {}
+}
+
+// Journal carries the object keys (k, tk): a later share needs no head read.
 async function saveObject(bytes, path, mtime) {
   const id = drive.randId()
-  await drive.put(`/o/${id}`, bytes)
-  let ph
+  const k = await drive.put(`/o/${id}`, bytes)
+  let ph, tk
   if (IMAGE.test(path)) {
     // Thumb + placeholder at upload: kills the later 404 → full-download fallback.
     try {
@@ -611,11 +836,12 @@ async function saveObject(bytes, path, mtime) {
       ph = phOf(bmp)
       const t = await scaleBlob(bmp, 384, 0.7)
       bmp.close()
-      await drive.put(`/t/${id}`, new Uint8Array(await t.arrayBuffer()))
+      tk = await drive.put(`/t/${id}`, new Uint8Array(await t.arrayBuffer()))
     } catch { ph = undefined } // undecodable here (HEIC…): thumb stays lazy
   }
-  await drive.journal({ op: "put", id, path, size: bytes.length, mtime, ...(ph ? { ph } : {}) })
-  return id
+  const rec = { op: "put", id, path, size: bytes.length, mtime, k, ...(ph ? { ph, tk } : {}) }
+  await drive.journal(rec)
+  return rec
 }
 
 // Large media: seal straight from a native file in 64 KiB chunks; only ~4 MiB
@@ -635,19 +861,20 @@ function nativeReader(fileId) {
 
 async function saveStream(fileId, size, path, mtime) {
   const id = drive.randId()
-  await drive.putReader(`/o/${id}`, size, nativeReader(fileId))
-  await drive.journal({ op: "put", id, path, size, mtime })
-  return id
+  const rec = { op: "put", id, path, size, mtime, k: await drive.putReader(`/o/${id}`, size, nativeReader(fileId)) }
+  await drive.journal(rec)
+  return rec
 }
 
 // Other devices write the same journal; replaying the delta IS cross-device sync.
 async function refreshDrive() {
   const delta = await drive.journalSince(driveVersion)
   if (!delta.length) return
-  const entries = { ...state.entries }
-  for (const [k, rec] of delta) { drive.apply(entries, rec); driveVersion = k }
+  const entries = { ...owned }
+  for (const [k, rec] of delta) { applyRec(entries, rec, Number(k.split("-")[0]) || 0); driveVersion = k }
   adopt(entries)
-  drive.publishDisk?.(entries)?.catch(() => {})
+  void saveIndex(entries, driveVersion)
+  drive.publishDisk?.(entries, tombstones)?.catch(() => {})
 }
 
 // Up-sync every picked folder: new or newer local files become drive objects at /<folder>/<relpath>.
@@ -656,23 +883,24 @@ async function syncFolders() {
   const trees = (await drive.nativeCall("filesTrees").catch(() => null)) || []
   for (const t of trees) {
     const files = (await drive.nativeCall("filesList", { treeId: t.treeId }).catch(() => null)) || []
-    const have = byPath(state.entries)
+    const have = byPath(owned)
     for (const f of files) {
       if (f.dir) continue
       const path = `/${t.name}/${f.relpath}`
       const cur = have.get(path)
+      if (!cur && tombstones[path] > f.mtime) continue // deleted on the drive after this local version: stay deleted
       if (cur && (cur.size === f.size || cur.mtime >= f.mtime)) continue
       const mtime = f.mtime || Date.now()
-      let id
+      let rec
       if (f.size > STREAM_MIN) {
-        id = await saveStream(f.id, f.size, path, mtime)
+        rec = await saveStream(f.id, f.size, path, mtime)
       } else {
         const r = await drive.nativeCall("filesRead", { id: f.id })
-        id = await saveObject(drive.b64dec(typeof r === "string" ? r : r.body), path, mtime)
+        rec = await saveObject(drive.b64dec(typeof r === "string" ? r : r.body), path, mtime)
       }
       if (cur) await drive.journal({ op: "rm", id: cur.id })
-      const entries = { ...state.entries, [id]: { path, size: f.size, mtime } }
-      if (cur) delete entries[cur.id]
+      const entries = { ...owned }
+      applyRec(entries, rec) // a put over cur's path supersedes cur
       adopt(entries)
     }
   }
@@ -686,6 +914,7 @@ async function syncTick(force = false) {
     if (force || Date.now() - folderSyncAt > 60_000) {
       folderSyncAt = Date.now()
       await syncFolders()
+      await mountFollows()
     }
   } catch {} finally { syncBusy = false }
 }
@@ -701,7 +930,7 @@ async function doBackup() {
   try {
     const list = (await drive.photosCall("photosList")) || []
     const have = new Set(Object.values(state.entries).map((e) => e.path))
-    const todo = list.filter((a) => !have.has(photoPath(a)))
+    const todo = list.filter((a) => { const p = photoPath(a); return !have.has(p) && !(tombstones[p] > (a.mtime || 0)) })
     // Weak-RTT networks: latency dominates, so keep 4 items in flight (journal
     // writers never collide by design) and repaint in batches, not per photo.
     const CONC = 4
@@ -711,25 +940,22 @@ async function doBackup() {
     const backupOne = async (a) => {
       const mtime = a.mtime || Date.now()
       const path = photoPath(a)
-      let id, size
+      let rec
       const exp = drive.hasFiles() && (await drive.photosCall("photosExport", { id: a.id }).catch(() => null))
       if (exp) {
         try {
           if (exp.size > STREAM_MIN) {
-            id = await saveStream(exp.path, exp.size, path, mtime)
+            rec = await saveStream(exp.path, exp.size, path, mtime)
           } else {
             const r = await drive.nativeCall("filesRead", { id: exp.path })
-            id = await saveObject(drive.b64dec(typeof r === "string" ? r : r.body), path, mtime)
+            rec = await saveObject(drive.b64dec(typeof r === "string" ? r : r.body), path, mtime)
           }
-          size = exp.size
         } finally { await drive.nativeCall("tempRm", { id: exp.id }).catch(() => {}) }
       } else {
         const r = await drive.photosCall("photosRead", { id: a.id })
-        const bytes = drive.b64dec(typeof r === "string" ? r : r.body)
-        size = bytes.length
-        id = await saveObject(bytes, path, mtime)
+        rec = await saveObject(drive.b64dec(typeof r === "string" ? r : r.body), path, mtime)
       }
-      batch[id] = { path, size, mtime }
+      drive.apply({ entries: batch }, rec)
     }
     await Promise.all(Array.from({ length: Math.min(CONC, todo.length) }, async () => {
       while (started < todo.length) {
@@ -739,10 +965,10 @@ async function doBackup() {
           failed.push(`${a.name}: ${e.message}`) // flaky network: keep going, report at the end
         }
         dispatch({ type: "busy", text: `Backing up ${++done}/${todo.length}` })
-        if (done % 8 === 0) adopt({ ...state.entries, ...batch })
+        if (done % 8 === 0) adopt({ ...owned, ...batch })
       }
     }))
-    adopt({ ...state.entries, ...batch })
+    adopt({ ...owned, ...batch })
     dispatch({ type: "busy", text: "" })
     if (failed.length) alert(`Backed up ${todo.length - failed.length}/${todo.length}.\nFailed:\n${failed.slice(0, 5).join("\n")}${failed.length > 5 ? `\n…and ${failed.length - 5} more` : ""}`)
     else alert(todo.length ? `Backed up ${todo.length} items.` : "Everything is backed up.")
@@ -762,7 +988,7 @@ async function doFreeup() {
   mediaBusy = true
   try {
     const list = (await drive.photosCall("photosList")) || []
-    const have = byPath(state.entries)
+    const have = byPath(owned)
     const safe = []
     let n = 0
     for (const a of list) {
@@ -826,10 +1052,16 @@ function rowsAt(cwd, entries) {
     if (!rest) continue
     const i = rest.indexOf("/")
     if (i < 0) files.push({ ...e, id, name: rest, dir: false })
-    else dirs.set(rest.slice(0, i), (dirs.get(rest.slice(0, i)) || 0) + 1)
+    else {
+      const d = dirs.get(rest.slice(0, i)) || { n: 0, mtime: 0, mount: true }
+      d.n += 1
+      if (e.mtime > d.mtime) d.mtime = e.mtime
+      if (!e.mount) d.mount = false // a folder is "shared" only when every file in it is mounted
+      dirs.set(rest.slice(0, i), d)
+    }
   }
-  const dirRows = [...dirs.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([name, n]) => ({
-    name, dir: true, n, path: (cwd === "/" ? "" : cwd.replace(/\/$/, "")) + "/" + name,
+  const dirRows = [...dirs.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([name, d]) => ({
+    name, dir: true, n: d.n, mtime: d.mtime, mount: d.mount, path: (cwd === "/" ? "" : cwd.replace(/\/$/, "")) + "/" + name,
   }))
   files.sort((a, b) => a.name.localeCompare(b.name))
   return [...dirRows, ...files]
@@ -849,7 +1081,7 @@ function cols(path, entries, isWide) {
 
 function crumbs(path) {
   const segs = path.split("/").filter(Boolean)
-  const parts = [{ name: "Drive", path: "/" }]
+  const parts = [{ name: drive.link?.name ?? "Drive", path: "/" }]
   let acc = ""
   for (const s of segs) {
     acc += "/" + s
@@ -865,6 +1097,8 @@ function isOnPath(path, cwd) {
 
 function glyph(r) {
   if (!r.dir) return icon("file")
+  if (r.path === "/Trash") return icon("trash")
+  if (r.mount) return icon("shared")
   const n = r.name.toLowerCase()
   if (n === "photos") return icon("photos")
   if (n === "notes") return icon("notes")
@@ -875,7 +1109,8 @@ function glyph(r) {
 
 function rowHTML(r, on) {
   const name = r.dir ? r.name.replace(/^./, (c) => c.toUpperCase()) : r.name
-  const meta = r.dir ? String(r.n).replace(/\B(?=(\d{3})+(?!\d))/g, ",") : pretty(r.size)
+  const date = r.mtime ? new Date(r.mtime).toISOString().slice(0, 10) + " - " : ""
+  const meta = date + (r.dir ? `${String(r.n).replace(/\B(?=(\d{3})+(?!\d))/g, ",")} item${r.n === 1 ? "" : "s"}` : pretty(r.size))
   return `<button class="q-row${on ? " on" : ""}" data-dir="${r.dir ? "1" : "0"}" data-path="${esc(r.path || "")}" data-id="${esc(r.id || "")}" data-name="${esc(r.name)}" data-n="${r.n || 0}" data-size="${r.size || 0}">
     ${glyph(r)}
     <div class="body"><div class="name">${esc(name)}</div><div class="meta">${esc(meta)}</div></div>
@@ -910,6 +1145,8 @@ function previewHTML(id, closable = false) {
     <div class="pv-body">${media}</div>
     <div class="pv-head">
       <div class="body"><div class="pv-name">${esc(name)}</div><div class="pv-meta">${esc(pretty(e.size))}${when ? " · " + esc(when) : ""}</div></div>
+      ${e.trash ? `<button class="go" data-act="restore" data-id="${esc(id)}">Restore</button>`
+      : drive.mk && !e.mount ? `<button class="go" data-act="share-file" data-id="${esc(id)}">Share</button><button class="alt" data-act="rm" data-id="${esc(id)}">Delete</button>` : ""}
       <button class="go" data-act="download" data-id="${esc(id)}" data-name="${esc(name)}">Download</button>
       ${closable ? `<button class="ghost" data-act="pv-close" aria-label="Close">✕</button>` : ""}
     </div>
@@ -1009,16 +1246,19 @@ async function openBlob(id, name) {
 
 // Wide: select into the preview pane (re-click toggles). Phone: full-screen overlay.
 function openFile(id) {
-  if (wide()) { dispatch({ type: "sel", id }); return }
+  if (wide()) {
+    const p = state.entries[id]?.path ?? ""
+    dispatch({ type: "sel", id, path: p.slice(0, p.lastIndexOf("/")) || "/" })
+    return
+  }
   const overlay = document.createElement("div")
   overlay.className = "lightbox"
   overlay.innerHTML = previewHTML(id, true)
   overlay.addEventListener("click", (e) => {
     const t = e.target.closest("[data-act]")
     if (!t) { if (e.target === overlay) overlay.remove(); return }
-    if (t.dataset.act === "pv-close") overlay.remove()
-    else if (t.dataset.act === "download") openBlob(t.dataset.id, t.dataset.name)
-    else if (t.dataset.act === "photo") { overlay.remove(); openPhoto(t.dataset.id) }
+    overlay.remove()
+    if (t.dataset.act !== "pv-close") onAct(t)
   })
   document.body.appendChild(overlay)
   fillPreview(overlay, id)
@@ -1055,7 +1295,7 @@ function photoMonths(entries) {
     const name = path.split("/").pop() || ""
     const image = IMAGE.test(name)
     const video = VIDEO.test(name)
-    if (!image && !video) continue
+    if ((!image && !video) || e.trash) continue
     const seg = path.match(/^\/photos\/(\d{4})\//)
     const t = e.t // EXIF taken (ms) — truth; path year + filename date are heuristics for the rest
     const d = new Date(t || e.mtime || 0)
@@ -1378,12 +1618,12 @@ async function backfillThumbs() {
       if (!drive.mk || document.hidden) return
       try {
         const bmp = await createImageBitmap(new Blob([await thumbBytes(p)]))
-        stagePh(p.id, phOf(bmp))
+        stageMeta(p.id, { ph: phOf(bmp) })
         bmp.close()
       } catch {}
       await new Promise((r) => setTimeout(r, 250))
     }
-    await flushPh()
+    await flushMeta()
   } catch {} finally { backfillBusy = false }
 }
 
@@ -1622,7 +1862,11 @@ function kickSeek() {
 
 $app.addEventListener("click", (e) => {
   const t = e.target.closest("[data-act], .q-row, .crumb, .go, .alt")
-  if (!t) return
+  if (t) onAct(t)
+})
+
+// One action router for the app and the phone preview overlay (which lives outside #app).
+function onAct(t) {
   const act = t.dataset.act
   if (act) for (const a of Object.values(apps)) if (a.act?.(act, t)) return
   if (act === "unlock") { doUnlock(); return }
@@ -1651,6 +1895,38 @@ $app.addEventListener("click", (e) => {
   if (act === "sync-folder") { doAddFolder(); return }
   if (act === "open-file") { dispatch({ type: "palette", open: false }); openBlob(t.dataset.id, t.dataset.name); return }
   if (act === "download") { openBlob(t.dataset.id, t.dataset.name); return }
+  if (act === "share-folder") { dispatch({ type: "sheet", sheet: { kind: "share", src: { prefix: state.path } } }); return }
+  if (act === "share-file") { dispatch({ type: "sheet", sheet: { kind: "share", src: { ids: [t.dataset.id] } } }); return }
+  if (act === "rm") { doDelete([t.dataset.id]).catch((e) => alert(e.message)); return }
+  if (act === "rm-folder") {
+    const path = state.path
+    dispatch({ type: "go", app: "files", path: path.slice(0, path.lastIndexOf("/")) || "/" })
+    doDelete(drive.shareIds(owned, { prefix: path })).catch((e) => alert(e.message))
+    return
+  }
+  if (act === "restore") { doRestore(t.dataset.id).catch((e) => alert(e.message)); return }
+  if (act === "trash") { dispatch({ type: "go", app: "files", path: "/Trash" }); return }
+  if (act === "shares") { dispatch({ type: "sheet", sheet: { kind: "shares" } }); return }
+  if (act === "sheet-off") { dispatch({ type: "sheet", sheet: null }); return }
+  if (act === "share-create") {
+    const days = Number(document.getElementById("sh-exp").value)
+    doShare(state.sheet.src, { exp: days ? Date.now() + days * 864e5 : null, password: document.getElementById("sh-pw").value })
+    return
+  }
+  if (act === "share-copy") {
+    navigator.clipboard.writeText(drive.shareUrl(state.sheet.rec)).then(() => dispatch({ type: "busy", text: "Link copied" }), () => document.getElementById("sh-url")?.select())
+    setTimeout(() => dispatch({ type: "busy", text: "" }), 1500)
+    return
+  }
+  if (act === "share-native") { navigator.share({ title: shareName(state.sheet.rec), url: drive.shareUrl(state.sheet.rec) }).catch(() => {}); return }
+  if (act === "share-open") { const rec = shares[t.dataset.sid]; dispatch({ type: "sheet", sheet: { kind: "share", src: rec.src, rec } }); return }
+  if (act === "unshare") { doUnshare(t.dataset.key); return }
+  if (act === "follow-go") { const url = document.getElementById("sh-follow").value; if (url) doFollow(url, document.getElementById("sh-follow-pw").value); return }
+  if (act === "go-path") { dispatch({ type: "go", app: "files", path: t.dataset.path }); return }
+  if (act === "link-pw") {
+    bootLink(linkSid, $app.querySelector("input.field").value).catch((e) => { state.lockErr = e.message; render() })
+    return
+  }
   if (act === "photo") { openPhoto(t.dataset.id); return }
   if (t.classList.contains("crumb") && t.dataset.path) { dispatch({ type: "go", app: "files", path: t.dataset.path }); return }
   if (t.classList.contains("q-row")) {
@@ -1661,7 +1937,7 @@ $app.addEventListener("click", (e) => {
     } else openFile(t.dataset.id)
     return
   }
-})
+}
 
 $app.addEventListener("input", (e) => {
   if (e.target.classList.contains("field")) state.code = e.target.value
@@ -1670,7 +1946,7 @@ $app.addEventListener("input", (e) => {
 })
 
 $app.addEventListener("keydown", (e) => {
-  if (e.target.classList.contains("field") && e.key === "Enter") { e.preventDefault(); doRecover() }
+  if (e.target.classList.contains("field") && e.key === "Enter") { e.preventDefault(); $app.querySelector(drive.link ? "[data-act=link-pw]" : "[data-act=recover]")?.click() }
 })
 
 window.addEventListener("keydown", (e) => {
@@ -1678,17 +1954,24 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault()
     if (state.session === "unlocked") { if (!state.palette && seek?.enabled()) seek.warmText?.(); dispatch({ type: "palette", open: !state.palette }) }
   }
-  if (e.key === "Escape" && state.palette) dispatch({ type: "palette", open: false })
-})
-
-window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !state.palette) apps[state.app]?.escape?.()
+  if (e.key !== "Escape") return
+  if (state.palette) dispatch({ type: "palette", open: false })
+  else if (state.sheet) dispatch({ type: "sheet", sheet: null })
+  else apps[state.app]?.escape?.()
 })
 
 document.getElementById("pick").addEventListener("change", upload)
 
 state.app = fromPath()
-if (bootCode) {
+const linkSid = location.pathname.match(/^\/s\/([0-9a-f]{32})$/)?.[1]
+if (linkSid) {
+  try { await bootLink(linkSid) }
+  catch (e) {
+    if (e.status === 401) state.session = "code" // password-protected link: ask, keep the fragment key
+    else state.lockErr = e.status === 404 || e.status === 410 ? "This link is no longer valid" : e.message || String(e)
+    render()
+  }
+} else if (bootCode) {
   try {
     await drive.recover(bootCode)
     stripCodeParam()

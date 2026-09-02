@@ -61,11 +61,14 @@ export const drive = {
   token: null,
   mk: null, // Uint8Array(32) — memory + sessionStorage (this tab), never on the network
   storeInfo: null, // {kind:"s3"|"fs"} | {kind:"webdav", url, user, pass}
+  link: null, // reader of one share link: { sid, key, name, files } — no token, no mk
+  origin: "", // authorizer origin; "" = the page's own, a mounted share's reader points at its host
 
   // ---- session ----
   async api(path, opts = {}) {
-    const headers = { ...(this.token ? { authorization: `Bearer ${this.token}` } : {}), ...(typeof opts.body === "string" ? { "content-type": "application/json" } : {}) }
-    const r = await fetch(path, { ...opts, headers })
+    const auth = this.token ? `Bearer ${this.token}` : this.link ? `Share ${this.link.sid}` : null
+    const headers = { ...(auth ? { authorization: auth } : {}), ...(typeof opts.body === "string" ? { "content-type": "application/json" } : {}) }
+    const r = await fetch(this.origin + path, { ...opts, headers })
     const j = await r.json().catch(() => null)
     if (!r.ok) {
       if (r.status === 401 && this.token) {
@@ -81,7 +84,7 @@ export const drive = {
     try { sessionStorage.driveSession = JSON.stringify({ token: this.token, mk: this.mk ? b64u.enc(this.mk) : null }) } catch {}
     this.cacheMk().catch(() => {})
   },
-  lock() { this.token = this.mk = this.storeInfo = null; this._viaNative = false; try { sessionStorage.removeItem("driveSession") } catch {} },
+  lock() { this.token = this.mk = this.storeInfo = this._keys = null; this._viaNative = false; try { sessionStorage.removeItem("driveSession") } catch {} },
   // Resume this tab's session (reload without touching the passkey).
   // Web: optimistic — adopt the cached session and paint from local caches now;
   // any stale token 401s on first store call and locks (drive-lock). Shells keep
@@ -105,7 +108,10 @@ export const drive = {
     ;(async () => { try { this.adoptStore(await this.api("/store")) } catch {} })()
     return true
   },
-  async fingerprint() { return this.mk ? hex((await crypto.subtle.digest("SHA-256", this.mk)).slice(0, 8)) : null },
+  async fingerprint() {
+    const secret = this.mk ?? this.link?.key
+    return secret ? hex((await crypto.subtle.digest("SHA-256", secret)).slice(0, 8)) : null
+  },
 
   // ---- passkey ceremonies ----
   // WebView has no WebAuthn: shells expose a native bridge
@@ -364,6 +370,11 @@ export const drive = {
     })
   },
   async _signOne(method, path) { return (await this.api(`/sign?method=${method}&path=${encodeURIComponent(path)}`)).url },
+  // Signed URL made absolute: bun /o/ caps are origin-relative, a mounted share lives on its own host.
+  async url(method, path) {
+    const u = await this.sign(method, path)
+    return u.startsWith("/") ? this.origin + u : u
+  },
   async _signFlush() {
     const q = this._signQ
     if (!q) return
@@ -485,7 +496,7 @@ export const drive = {
       const bin = r.body ? this.b64dec(r.body) : new Uint8Array()
       return { ok: r.status >= 200 && r.status < 300, status: r.status, arrayBuffer: async () => bin.buffer, entries: r.entries }
     }
-    return fetch(await this.sign(method, path), { method, body })
+    return fetch(await this.url(method, path), { method, body })
   },
   async ls(prefix = "/", after = "") {
     if (this.nativeStore()) {
@@ -508,15 +519,22 @@ export const drive = {
       })
       return r.status >= 200 && r.status < 300
     }
-    const r = await fetch(await this.sign("GET", path), { method: "GET" })
+    const r = await fetch(await this.url("GET", path), { method: "GET" })
     try { return r.ok } finally { await r.body?.cancel() }
   },
-  async get(path) { return this.decrypt(await this.rawGet(path)) },
-  async put(path, plain) {
-    const sealed = await this.encrypt(plain)
-    const r = await this.xfer("PUT", path, sealed)
+  async get(path) {
+    const mount = this.mounts[path.split("/")[2]]
+    if (mount) return mount.get(path)
+    if (!this.link) return this.decrypt(await this.rawGet(path))
+    const key = this.linkKey(path) // absent key = no such object for this link, no round trip
+    return this.decryptBody(await this.rawGet(path), key)
+  },
+  // Resolves to the object's raw file key (b64u).
+  async put(path, plain, wrap = this.mk) {
+    const ctx = await this.beginSeal(wrap)
+    const r = await this.xfer("PUT", path, await this.sealAll(ctx, plain))
     if (!r.ok) throw new Error(`PUT ${path}: ${r.status}`)
-    return sealed.length
+    return ctx.key
   },
   async putTemp(path, tmpId) {
     if (this.nativeStore()) {
@@ -547,7 +565,7 @@ export const drive = {
       } finally {
         await this.nativeCall("tempRm", { id }).catch(() => {})
       }
-      return this.sealedLen(size)
+      return ctx.key
     }
     const parts = [ctx.header]
     let o = 0
@@ -560,17 +578,17 @@ export const drive = {
     const sealed = concat(...parts)
     const r = await this.xfer("PUT", path, sealed)
     if (!r.ok) throw new Error(`PUT ${path}: ${r.status}`)
-    return sealed.length
+    return ctx.key
   },
   async rm(path) {
     const r = await this.xfer("DELETE", path)
     if (!r.ok && r.status !== 404) throw new Error(`DELETE ${path}: ${r.status}`)
   },
-  async publishDisk(entries) {
+  async publishDisk(entries, tomb = {}) {
     if (!this.hasFiles() || !this.mk) return
     await this.nativeCall("publishDisk", {
       mk: b64u.enc(this.mk), token: this.token, store: this.storeInfo,
-      origin: location.origin, entries,
+      origin: location.origin, entries, tomb,
       ...(this._deviceCode ? { code: this._deviceCode } : {}), // File Provider re-mints 1h tokens on 401
     })
   },
@@ -579,16 +597,36 @@ export const drive = {
   // ---- journal + index: journal (j/) is truth — one small encrypted file per mutation,
   // random names so writers never collide; index (.index) is a compacted cache, rebuilt
   // by replaying the journal. Objects live at opaque keys o/<id> (thumbs t/<id>).
+  // Drive state = { entries, tomb, shares, trash }:
+  //   entries  id → { path, size, mtime, ph?, k?, tk? }
+  //   tomb     path → deleted-at ms; mirrors (backup, folder sync) never resurrect these
+  //   shares   sid → share record, follow:<sid> → follow record
+  //   trash    id → entry + { at }: rm'd or superseded, restorable for RETENTION (objects stay put)
+  RETENTION: 30 * 864e5,
   randId() { return hex(crypto.getRandomValues(new Uint8Array(16))) },
-  // Record a mutation: { op: "put"|"rm", id, path?, size?, mtime? }. Timestamped key
-  // (fixed-width ms → lexicographic order = time order).
+  // Record a mutation: { op: "put"|"rm"|"mv"|"meta"|"share"|"unshare"|"follow"|"unfollow", ... } —
+  // rm takes id or ids[], mv is a prefix rename { from, to } (objects stay put, only paths change).
+  // Timestamped key (fixed-width ms → lexicographic order = time order).
   async journal(record) {
     const key = `${Date.now()}-${hex(crypto.getRandomValues(new Uint8Array(3)))}`
     await this.put(`/j/${key}`, json.enc(record))
     return key
   },
-  apply(entries, rec) {
-    if (rec.op === "rm") delete entries[rec.id]
+  apply({ entries, tomb = null, shares = null, trash = null }, rec, when = 0) {
+    if (rec.op === "rm") {
+      for (const id of rec.ids || [rec.id]) {
+        const e = entries[id]
+        if (!e) continue
+        if (tomb) tomb[e.path] = when
+        if (trash) trash[id] = { ...e, at: when }
+        delete entries[id]
+      }
+    }
+    else if (rec.op === "mv") {
+      for (const e of Object.values(entries)) {
+        if (e.path === rec.from || e.path.startsWith(rec.from + "/")) e.path = rec.to + e.path.slice(rec.from.length)
+      }
+    }
     else if (rec.op === "meta") {
       // Batched metadata merge: { op: "meta", m: { [id]: patch } }; null deletes a key.
       for (const [id, patch] of Object.entries(rec.m || {})) {
@@ -597,12 +635,22 @@ export const drive = {
         for (const [k, v] of Object.entries(patch)) { if (v == null) delete e[k]; else e[k] = v }
       }
     }
+    else if (rec.op === "share") { if (shares) shares[rec.sid] = rec }
+    else if (rec.op === "unshare") { if (shares) delete shares[rec.sid] }
+    else if (rec.op === "follow") { if (shares) shares[`follow:${rec.sid}`] = rec } // own key: one may follow one's own link
+    else if (rec.op === "unfollow") { if (shares) delete shares[`follow:${rec.sid}`] }
     else {
       // Filesystem semantics: a path is unique. A later put over the same path
-      // supersedes the older entry (ghost retry — client timeout, server success —
-      // journals a path twice; last wins, the orphaned object awaits gc).
-      for (const [k, e] of Object.entries(entries)) if (e.path === rec.path && k !== rec.id) delete entries[k]
-      entries[rec.id] = { path: rec.path, size: rec.size, mtime: rec.mtime, ...(rec.ph ? { ph: rec.ph } : {}) }
+      // supersedes the older entry (ghost retry, or a restore over a live file):
+      // last wins, the superseded one waits in trash like an rm.
+      for (const [k, e] of Object.entries(entries)) {
+        if (e.path !== rec.path || k === rec.id) continue
+        if (trash) trash[k] = { ...e, at: when }
+        delete entries[k]
+      }
+      entries[rec.id] = { path: rec.path, size: rec.size, mtime: rec.mtime, ...(rec.ph ? { ph: rec.ph } : {}), ...(rec.k ? { k: rec.k } : {}), ...(rec.tk ? { tk: rec.tk } : {}) }
+      if (tomb) delete tomb[rec.path]
+      if (trash) delete trash[rec.id]
     }
   },
   // Records after `version`, in order (bounded parallel GETs).
@@ -617,34 +665,60 @@ export const drive = {
   // Drive state: .index + journal delta on top. Truth ALWAYS comes from the store;
   // a client cache (other account, stale tab) must never seed compaction.
   async loadDrive() {
-    let entries = null
+    const st = { entries: {}, tomb: {}, shares: {}, trash: {} }
     let version = ""
     let hadIndex = false
-    if (!entries) {
-      try {
-        const idx = json.dec(await gunzip(await this.get("/.index")))
-        entries = idx.entries
-        version = idx.version
-        hadIndex = true
-      } catch { entries = {}; version = "" } // no index: full replay — nothing is vital
+    try {
+      const idx = json.dec(await gunzip(await this.get("/.index")))
+      st.entries = idx.entries
+      version = idx.version
+      st.tomb = idx.tomb || {}
+      st.shares = idx.shares || {}
+      st.trash = idx.trash || {}
+      hadIndex = true
+    } catch (e) {
+      // Missing (404) or undecodable index: full replay heals it. A network or server
+      // error must NOT: the boot would compact a partial view over the real index.
+      if ((e.status && e.status !== 404) || e instanceof TypeError) throw e
     }
     const delta = await this.journalSince(version)
-    for (const [k, rec] of delta) { this.apply(entries, rec); version = k }
+    for (const [k, rec] of delta) { this.apply(st, rec, Number(k.split("-")[0]) || 0); version = k }
     // Heal duplicates compacted into .index before path uniqueness existed:
     // insertion order = replay order, so the last id per path is the newest.
     const seen = {}
-    for (const [id, e] of Object.entries(entries)) {
-      if (seen[e.path]) delete entries[seen[e.path]]
+    for (const [id, e] of Object.entries(st.entries)) {
+      if (seen[e.path]) delete st.entries[seen[e.path]]
       seen[e.path] = id
     }
-    return { entries, version, delta: delta.length, hadIndex }
+    return { ...st, version, delta: delta.length, hadIndex }
+  },
+  // Object keys sidecar: k/tk leave .index at compaction (90 incompressible bytes per
+  // file would triple a big index on the boot path) and land in /.keys, read only when
+  // a share needs them. Union across devices — a key never changes.
+  _keys: null,
+  async loadKeys() {
+    return this._keys ??= (async () => { try { return json.dec(await gunzip(await this.get("/.keys"))) } catch { return {} } })()
   },
   // Lazy compaction: gzip before encrypt (we generate the index).
-  async compact(entries, version) {
-    await this.put("/.index", await gzip(json.enc({ version, entries })))
+  async compact({ entries, tomb = {}, shares = {}, trash = {} }, version) {
+    const keys = await this.loadKeys()
+    let learned = false
+    const slim = (map) => Object.fromEntries(Object.entries(map).map(([id, e]) => {
+      if (!e.k) return [id, e]
+      const { k, tk, ...rest } = e
+      if (keys[id]?.k !== k || (tk && keys[id].tk !== tk)) { keys[id] = { k, ...(tk ? { tk } : {}) }; learned = true }
+      return [id, rest]
+    }))
+    const index = { version, entries: slim(entries), tomb: {}, shares, trash: {} }
+    const now = Date.now()
+    for (const [p, t] of Object.entries(tomb)) if (t > now - 90 * 864e5) index.tomb[p] = t // outlives every mirror's sync cadence
+    for (const [id, e] of Object.entries(slim(trash))) if (e.at > now - this.RETENTION) index.trash[id] = e
+    if (learned) await this.put("/.keys", await gzip(json.enc(keys)))
+    await this.put("/.index", await gzip(json.enc(index)))
   },
 
   // ---- DRV1 (vault format): "DRV1" | wrapNonce(12) | wrap(fileKey)(48) | AES-GCM 64 KiB chunks ----
+  // `wrap` is the master key by default; a share manifest seals under its link key.
   CHUNK: 65536,
   sealedLen(n) { return 64 + n + Math.max(1, Math.ceil(n / this.CHUNK) || 1) * 16 },
   nonce(i, final) {
@@ -653,20 +727,20 @@ export const drive = {
     n[11] = final ? 1 : 0
     return n
   },
-  async beginSeal() {
-    if (!this.mk) throw new Error("locked")
+  // ctx.key = the raw file key (b64u): put records carry it so a share never re-reads the head.
+  async beginSeal(wrap = this.mk) {
+    if (!wrap) throw new Error("locked")
     const fileKeyRaw = crypto.getRandomValues(new Uint8Array(32))
-    const mk = await crypto.subtle.importKey("raw", this.mk, "AES-GCM", false, ["encrypt"])
+    const wk = await crypto.subtle.importKey("raw", wrap, "AES-GCM", false, ["encrypt"])
     const wrapNonce = crypto.getRandomValues(new Uint8Array(12))
-    const wrapped = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: wrapNonce }, mk, fileKeyRaw))
+    const wrapped = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: wrapNonce }, wk, fileKeyRaw))
     const fk = await crypto.subtle.importKey("raw", fileKeyRaw, "AES-GCM", false, ["encrypt"])
-    return { fk, i: 0, header: concat(new TextEncoder().encode("DRV1"), wrapNonce, wrapped) }
+    return { fk, key: b64u.enc(fileKeyRaw), i: 0, header: concat(new TextEncoder().encode("DRV1"), wrapNonce, wrapped) }
   },
   async sealChunk(ctx, plain, final) {
     return new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: this.nonce(ctx.i++, final) }, ctx.fk, plain))
   },
-  async encrypt(plain) {
-    const ctx = await this.beginSeal()
+  async sealAll(ctx, plain) {
     const parts = [ctx.header]
     const n = Math.max(1, Math.ceil(plain.length / this.CHUNK) || 1)
     for (let i = 0, o = 0; i < n; i++, o += this.CHUNK) {
@@ -674,11 +748,16 @@ export const drive = {
     }
     return concat(...parts)
   },
-  async decrypt(buf) {
-    if (!this.mk) throw new Error("locked")
+  async encrypt(plain, wrap = this.mk) { return this.sealAll(await this.beginSeal(wrap), plain) },
+  // Raw file key out of a DRV1 head (first 64 bytes suffice).
+  async unwrapKey(buf, wrap = this.mk) {
+    if (!wrap) throw new Error("locked")
     if (new TextDecoder().decode(buf.slice(0, 4)) !== "DRV1") throw new Error("not a DRV1 object")
-    const mk = await crypto.subtle.importKey("raw", this.mk, "AES-GCM", false, ["decrypt"])
-    const fileKeyRaw = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.slice(4, 16) }, mk, buf.slice(16, 64)))
+    const wk = await crypto.subtle.importKey("raw", wrap, "AES-GCM", false, ["decrypt"])
+    return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.slice(4, 16) }, wk, buf.slice(16, 64)))
+  },
+  // Body chunks under a raw file key — what a share recipient holds instead of the wrap key.
+  async decryptBody(buf, fileKeyRaw) {
     const fk = await crypto.subtle.importKey("raw", fileKeyRaw, "AES-GCM", false, ["decrypt"])
     const parts = []
     for (let o = 64, i = 0; o < buf.length; i++) {
@@ -688,5 +767,125 @@ export const drive = {
       o += size
     }
     return concat(...parts)
+  },
+  async decrypt(buf, wrap = this.mk) { return this.decryptBody(buf, await this.unwrapKey(buf, wrap)) },
+
+  // ---- sharing: one link = manifest share/<sid> sealed under a link-borne key + an id ACL on the
+  // authorizer. The manifest carries raw file keys, so shared bodies are never rewritten;
+  // revoking closes access, it does not rotate keys a reader already copied.
+  // Journal records { op: "share", sid, key, src, exp } / { op: "unshare", sid } are the
+  // owner's truth; src = { prefix } | { ids } — the only selector albums will extend.
+  shareIds(entries, src) {
+    const ids = src.prefix
+      ? Object.keys(entries).filter((id) => { const p = entries[id].path; return p === src.prefix || p.startsWith(src.prefix + "/") })
+      : src.ids.filter((id) => entries[id])
+    return ids.sort()
+  },
+  shareUrl(s) { return `${location.origin}/s/${s.sid}#${s.key}` },
+  // Sealing key of a link: the fragment key, or PBKDF2(password, salt = fragment key) —
+  // a leaked URL alone then costs a brute force at 200k iterations per guess.
+  async shareWrap(key, password) {
+    const k = b64u.dec(key)
+    if (!password) return k
+    const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"])
+    return new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: k, iterations: 200_000 }, base, 256))
+  },
+  // File key without the download: Range GET of the 64-byte head (bridge stores have no Range).
+  async headerKey(path) {
+    if (this.nativeStore()) return this.unwrapKey(await this.rawGet(path))
+    const r = await fetch(await this.url("GET", path), { headers: { range: "bytes=0-63" } })
+    if (!r.ok) throw Object.assign(new Error(`GET ${path}: ${r.status}`), { status: r.status })
+    return this.unwrapKey(new Uint8Array(await r.arrayBuffer()))
+  },
+  // Rewrite the manifest and the ACL for the share's current id set (paths relative to the
+  // share root). Keys come from the entry (journaled at upload), else /.keys (compacted),
+  // else one 64-byte head read, journaled back as a meta patch so no device pays twice.
+  async publishShare(s, entries, ids = this.shareIds(entries, s.src)) {
+    const root = s.src.prefix ?? ""
+    const files = {}
+    const acl = []
+    const learned = {}
+    const keys = await this.loadKeys()
+    for (let i = 0; i < ids.length; i += 8) {
+      await Promise.all(ids.slice(i, i + 8).map(async (id) => {
+        const e = entries[id]
+        const have = { k: e.k ?? keys[id]?.k, tk: e.tk ?? keys[id]?.tk }
+        const got = {}
+        if (!have.k) got.k = b64u.enc(await this.headerKey(`/o/${id}`))
+        if (!have.tk && e.ph) { // a placeholder was staged when a thumb was minted: expect t/<id>
+          try { got.tk = b64u.enc(await this.headerKey(`/t/${id}`)) }
+          catch (err) { if (err.status !== 404) throw err }
+        }
+        if (Object.keys(got).length) { Object.assign(e, got); learned[id] = got }
+        const { k, tk } = { ...have, ...got }
+        files[id] = { ...e, k, ...(tk ? { tk } : {}), path: root ? e.path.slice(root.length) : `/${e.path.split("/").pop()}` }
+        acl.push(`o/${id}`)
+        if (tk) acl.push(`t/${id}`)
+      }))
+    }
+    if (Object.keys(learned).length) await this.journal({ op: "meta", m: learned })
+    const name = root ? root.split("/").pop() : "Shared"
+    await this.put(`/share/${s.sid}`, json.enc({ name, files }), b64u.dec(s.wrap))
+    await this.api("/share", { method: "POST", body: JSON.stringify({ id: s.sid, ids: acl, exp: s.exp ?? null }) })
+    this._shareSig[s.sid] = ids.join()
+  },
+  async share(src, { exp = null, password = "" } = {}, entries) {
+    const key = b64u.enc(crypto.getRandomValues(new Uint8Array(32)))
+    const rec = { op: "share", sid: this.randId(), key, wrap: b64u.enc(await this.shareWrap(key, password)), src, ...(exp ? { exp } : {}), ...(password ? { pw: true } : {}) }
+    await this.publishShare(rec, entries)
+    await this.journal(rec)
+    return rec
+  },
+  async unshare(sid) {
+    await this.api(`/share?id=${sid}`, { method: "DELETE" })
+    await this.rm(`/share/${sid}`)
+    await this.journal({ op: "unshare", sid })
+    delete this._shareSig[sid]
+  },
+  // Shared trees follow the owner's edits: after every entries change, republish the live
+  // shares whose id set moved. `seed` records the boot state so a fresh tab rewrites nothing.
+  _shareSig: {},
+  async syncShares(shares, entries, seed = false) {
+    for (const s of Object.values(shares)) {
+      if (s.op !== "share" || (s.exp && s.exp < Date.now())) continue
+      const ids = this.shareIds(entries, s.src)
+      if (this._shareSig[s.sid] === ids.join()) continue
+      if (seed) this._shareSig[s.sid] = ids.join()
+      else await this.publishShare(s, entries, ids)
+    }
+  },
+  // Reader side: no passkey, no master key — the link's fragment (and its password, if
+  // any) opens the manifest. A bad sealing key surfaces as 401 so the app can ask.
+  async openShare(sid, key, password = "") {
+    this.link = { sid, key: await this.shareWrap(key, password), files: {} }
+    const raw = await this.rawGet(`/share/${sid}`)
+    let m
+    try { m = json.dec(await this.decrypt(raw, this.link.key)) }
+    catch { throw Object.assign(new Error(password ? "wrong password" : "password required"), { status: 401 }) }
+    this.link.files = m.files
+    this.link.name = m.name
+    return m
+  },
+  linkKey(path) {
+    const [, kind, id] = path.split("/")
+    const k = kind === "t" ? this.link.files[id]?.tk : this.link.files[id]?.k
+    if (!k) throw Object.assign(new Error(`GET ${path}: 404`), { status: 404 })
+    return b64u.dec(k)
+  },
+  // Following: a link someone else sent, kept in MY journal { op: "follow", sid, key, host, name }
+  // (key = the sealing key, so a password is entered once) and mounted read-only by the app.
+  // Each mount is a reader drive on the link's origin.
+  mounts: {}, // id → reader drive; get() routes mounted ids there
+  async mountShare(host, sid, key, password = "") {
+    const r = Object.assign(Object.create(this), { token: null, mk: null, origin: host, link: null, mounts: {}, _signQ: null })
+    await r.openShare(sid, key, password)
+    return r
+  },
+  async followLink(url, password = "") {
+    const u = new URL(url)
+    const sid = u.pathname.match(/^\/s\/([0-9a-f]{32})$/)?.[1]
+    if (!sid || !u.hash.slice(1)) throw new Error("not a share link")
+    const r = await this.mountShare(u.origin, sid, u.hash.slice(1), password)
+    return { op: "follow", sid, key: b64u.enc(r.link.key), host: u.origin, name: r.link.name }
   },
 }
