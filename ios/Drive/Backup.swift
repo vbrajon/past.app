@@ -40,6 +40,7 @@ enum Backup {
         for (_, raw) in (ses["entries"] as? [String: Any] ?? [:]) {
             if let e = raw as? [String: Any], let p = e["path"] as? String { have.insert(p) }
         }
+        let tomb = ses["tomb"] as? [String: Any] ?? [:] // path → deleted-at ms, published by the page
         let lib = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .smartAlbumUserLibrary, options: nil).firstObject
         let fetched = lib.map { PHAsset.fetchAssets(in: $0, options: nil) } ?? PHAsset.fetchAssets(with: nil)
         var ok = true
@@ -52,6 +53,7 @@ enum Backup {
             // Same shape as photoPath (app.js): /photos/<local year>/<original name>.
             let path = "/photos/\(Calendar.current.component(.year, from: when))/\(res.originalFilename)"
             guard !have.contains(path) else { return }
+            if let t = (tomb[path] as? NSNumber)?.doubleValue, t > Double(mtime) { return } // deleted on the drive: stay deleted
             let raw = FileManager.default.temporaryDirectory.appendingPathComponent("bg-\(UUID().uuidString)")
             let sealed = FileManager.default.temporaryDirectory.appendingPathComponent("bg-\(UUID().uuidString).drv")
             defer {
