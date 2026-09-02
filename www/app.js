@@ -43,7 +43,8 @@ const state = {
   query: "",
   busy: "",
   entries: {},
-  sheet: null, // share dialogs: { kind: "share", src, rec? } | { kind: "shares" }
+  sheet: null, // dialogs: { kind: "share", src, rec? } | { kind: "shares" } | { kind: "activity", events? } | { kind: "revert", at, entries }
+  past: null, // time travel: { at, entries, view } — painted read-only instead of now
 }
 
 let pending = null
@@ -193,8 +194,12 @@ function paletteHits(query, entries) {
     if (files.length >= 8) break
   }
   const n = Object.keys(shares).length
-  const cmds = drive.link ? [] : [
+  const cmds = drive.link ? [] : state.past ? [
+    { name: "Back to now", act: "back-now" },
+    { name: `Revert everything to ${pastLabel(state.past.at)}`, act: "revert" },
+  ] : [
     ...(state.app === "files" && state.path !== "/" && !readOnlyAt(state.path) ? [{ name: `Share folder ${state.path}`, act: "share-folder" }, { name: `Delete folder ${state.path}`, act: "rm-folder" }] : []),
+    { name: "Activity", act: "activity" },
     { name: n ? `Shares (${n})` : "Shares", act: "shares" },
     ...(Object.keys(trash).length ? [{ name: `Trash (${Object.keys(trash).length})`, act: "trash" }] : []),
     { name: "Upload", act: "upload" },
@@ -522,6 +527,21 @@ function sheetHTML(s) {
       <div class="meta">${expiryText(s.rec)}${s.rec.pw ? " · password" : ""}</div>
       <div class="row"><button class="go" data-act="share-copy">Copy</button>${navigator.share ? `<button class="go" data-act="share-native">Share…</button>` : ""}<button class="alt" data-act="sheet-off">Done</button></div>`
   }
+  if (s.kind === "activity") {
+    const rows = (s.events ?? []).map((e) => `<div class="row"><div class="body"><div class="name">${esc(e.text)}</div><div class="meta">${esc(e.when)}</div></div>
+      <button class="alt" data-act="view-at" data-at="${e.at - 1}">Before</button></div>`)
+    return `<h2>Activity</h2>
+      ${s.events ? rows.join("") || `<div class="meta">Nothing in the last ${ACTIVITY_DAYS} days.</div>` : `<div class="meta">Loading…</div>`}
+      <div class="row"><input id="ac-at" type="datetime-local" /><button class="alt" data-act="view-at-input">View at</button></div>`
+  }
+  if (s.kind === "revert") {
+    const recs = drive.revertRecords(owned, s.entries)
+    const puts = recs.filter((r) => r.op === "put").length
+    const rms = recs[0]?.op === "rm" ? recs[0].ids.length : 0
+    return `<h2>Revert to ${esc(pastLabel(s.at))}</h2>
+      <div class="meta">${puts} file${puts === 1 ? "" : "s"} restored or moved back, ${rms} moved to Trash. Everything stays in Activity; nothing is destroyed.</div>
+      <div class="row"><button class="go" data-act="revert-go">Revert</button><button class="alt" data-act="sheet-off">Cancel</button></div>`
+  }
   const rows = Object.entries(shares).map(([key, r]) => r.op === "follow"
     ? `<div class="row">${icon("shared")}<div class="body"><div class="name">${esc(r.name)}</div><div class="meta">followed · ${esc(new URL(r.host).host)}</div></div>
         <button class="alt" data-act="go-path" data-path="/Shared">Open</button><button class="alt" data-act="unshare" data-key="${esc(key)}">Unfollow</button></div>`
@@ -538,6 +558,94 @@ function paintSheet(root) {
   if (!state.sheet) { root.innerHTML = ""; return }
   root.innerHTML = `<div class="scrim" data-act="sheet-off"></div><div class="sheet">${sheetHTML(state.sheet)}</div>`
   if (state.sheet.kind === "shares") fillShareStats(root)
+  if (state.sheet.kind === "activity" && !state.sheet.events) fillActivity(state.sheet)
+}
+
+// --- § history: the journal is the log; a snapshot + the journal is any past state ---
+
+const ACTIVITY_DAYS = 7
+
+function pastLabel(at) {
+  return new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
+}
+
+// One line per record. rm names come from the trash (still there within retention).
+function describe(rec) {
+  const name = (p) => (p || "").split("/").pop()
+  if (rec.op === "put") return `Added ${name(rec.path)}`
+  if (rec.op === "rm") {
+    const ids = rec.ids || [rec.id]
+    const first = name(trash[ids[0]]?.path ?? owned[ids[0]]?.path) || "a file"
+    return ids.length === 1 ? `Deleted ${first}` : `Deleted ${first} and ${ids.length - 1} more`
+  }
+  if (rec.op === "mv") return `Moved ${name(rec.from)} → ${rec.to}`
+  if (rec.op === "share") return `Shared ${shareName(rec)}`
+  if (rec.op === "unshare") return "Deleted a link"
+  if (rec.op === "follow") return `Followed ${rec.name}`
+  if (rec.op === "unfollow") return "Unfollowed a link"
+  return ""
+}
+
+async function fillActivity(sheet) {
+  try {
+    const recs = await drive.journalSince(String(Date.now() - ACTIVITY_DAYS * 864e5))
+    const events = []
+    for (const [k, rec] of recs.reverse()) {
+      const text = describe(rec)
+      if (!text) continue // meta patches (placeholders, keys) are plumbing, not events
+      const at = Number(k.split("-")[0])
+      events.push({ at, text, when: pastLabel(at) })
+    }
+    if (state.sheet === sheet) dispatch({ type: "sheet", sheet: { ...sheet, events } })
+  } catch (e) { if (state.sheet === sheet) dispatch({ type: "sheet", sheet: { ...sheet, events: [{ at: 0, text: e.message, when: "" }] } }) }
+}
+
+// Time travel: paint the drive as it was at `at`, read-only, with per-file Restore and a
+// whole-drive Revert. Owned state keeps syncing underneath; leaving repaints now.
+async function viewAt(at) {
+  dispatch({ type: "busy", text: "Reading history…" })
+  try {
+    const st = await drive.stateAt(at)
+    state.past = { at, entries: st.entries, view: Object.fromEntries(Object.entries(st.entries).map(([id, e]) => [id, { ...e, past: true }])) }
+    adopt(owned)
+    dispatch({ type: "go", app: "files", path: "/" })
+  } catch (e) { alert(e.message) }
+  finally { dispatch({ type: "busy", text: "" }) }
+}
+
+function leavePast() {
+  state.past = null
+  adopt(owned)
+  dispatch({ type: "go", app: "files", path: "/" })
+}
+
+// A past file comes back as a put with its old fields — the object is still there within retention.
+async function doRestorePast(id) {
+  const e = state.past.entries[id]
+  const rec = { op: "put", id, ...e }
+  await drive.journal(rec)
+  const entries = { ...owned }
+  applyRec(entries, rec)
+  state.past = null
+  adopt(entries)
+  dispatch({ type: "go", app: "files", path: e.path.slice(0, e.path.lastIndexOf("/")) || "/" })
+  dispatch({ type: "sel", id })
+}
+
+async function doRevert(past) {
+  dispatch({ type: "sheet", sheet: null })
+  dispatch({ type: "busy", text: "Reverting…" })
+  try {
+    const entries = { ...owned }
+    for (const rec of drive.revertRecords(owned, past.entries)) {
+      await drive.journal(rec)
+      applyRec(entries, rec)
+    }
+    state.past = null
+    adopt(entries)
+    dispatch({ type: "go", app: "files", path: "/" })
+  } catch (e) { alert(e.message) }
+  finally { dispatch({ type: "busy", text: "" }) }
 }
 
 // Access trace per link, from the authorizer: visits (opens), devices, last seen.
@@ -752,7 +860,7 @@ function adopt(entries) {
   owned = entries
   const extra = Object.values(mounted)
   if (Object.keys(trash).length) extra.push(Object.fromEntries(Object.entries(trash).map(([id, t]) => [id, { ...t, path: `/Trash${t.path}`, trash: true }])))
-  state.entries = extra.length ? Object.assign({}, entries, ...extra) : entries
+  state.entries = state.past ? state.past.view : extra.length ? Object.assign({}, entries, ...extra) : entries
   painted.entries = null
   render()
   drive.syncShares(shares, entries).catch(() => {})
@@ -795,7 +903,7 @@ let mountSig = ""
 
 // Mounted shares and the trash are painted, never written: no share, no upload, no delete.
 function readOnlyAt(path) {
-  return Object.values(state.entries).some((e) => (e.mount || e.trash) && (e.path === path || e.path.startsWith(path.replace(/\/$/, "") + "/")))
+  return Object.values(state.entries).some((e) => (e.mount || e.trash || e.past) && (e.path === path || e.path.startsWith(path.replace(/\/$/, "") + "/")))
 }
 
 // Delete = a journal rm; the entry waits in trash for RETENTION, its object untouched.
@@ -1086,7 +1194,7 @@ function cols(path, entries, isWide) {
 
 function crumbs(path) {
   const segs = path.split("/").filter(Boolean)
-  const parts = [{ name: drive.link?.name ?? "Drive", path: "/" }]
+  const parts = [{ name: drive.link?.name ?? (state.past ? pastLabel(state.past.at) : "Drive"), path: "/" }]
   let acc = ""
   for (const s of segs) {
     acc += "/" + s
@@ -1151,6 +1259,7 @@ function previewHTML(id, closable = false) {
     <div class="pv-head">
       <div class="body"><div class="pv-name">${esc(name)}</div><div class="pv-meta">${esc(pretty(e.size))}${when ? " · " + esc(when) : ""}</div></div>
       ${e.trash ? `<button class="go" data-act="restore" data-id="${esc(id)}">Restore</button>`
+      : e.past ? `<button class="go" data-act="restore-past" data-id="${esc(id)}">Restore</button>`
       : drive.mk && !e.mount ? `<button class="go" data-act="share-file" data-id="${esc(id)}">Share</button><button class="alt" data-act="rm" data-id="${esc(id)}">Delete</button>` : ""}
       <button class="go" data-act="download" data-id="${esc(id)}" data-name="${esc(name)}">Download</button>
       ${closable ? `<button class="ghost" data-act="pv-close" aria-label="Close">✕</button>` : ""}
@@ -1911,6 +2020,13 @@ function onAct(t) {
   }
   if (act === "restore") { doRestore(t.dataset.id).catch((e) => alert(e.message)); return }
   if (act === "trash") { dispatch({ type: "go", app: "files", path: "/Trash" }); return }
+  if (act === "activity") { dispatch({ type: "sheet", sheet: { kind: "activity" } }); return }
+  if (act === "view-at") { viewAt(Number(t.dataset.at)); return }
+  if (act === "view-at-input") { const v = document.getElementById("ac-at").value; if (v) viewAt(new Date(v).getTime()); return }
+  if (act === "back-now") { leavePast(); return }
+  if (act === "revert") { dispatch({ type: "sheet", sheet: { kind: "revert", at: state.past.at, entries: state.past.entries } }); return }
+  if (act === "revert-go") { doRevert(state.sheet); return }
+  if (act === "restore-past") { doRestorePast(t.dataset.id).catch((e) => alert(e.message)); return }
   if (act === "shares") { dispatch({ type: "sheet", sheet: { kind: "shares" } }); return }
   if (act === "sheet-off") { dispatch({ type: "sheet", sheet: null }); return }
   if (act === "share-create") {
