@@ -1,13 +1,18 @@
 import FileProvider
+import CryptoKit
 import UniformTypeIdentifiers
 import Foundation
+import os.log
+
+let fplog = Logger(subsystem: "com.vbrajon.drive", category: "fp")
 
 final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
     required init(domain: NSFileProviderDomain) { super.init() }
     func invalidate() {}
 
     func item(for identifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest, completionHandler: @escaping (NSFileProviderItem?, Error?) -> Void) -> Progress {
-        completionHandler(item(for: identifier), nil)
+        if let item = item(for: identifier) { completionHandler(item, nil) }
+        else { completionHandler(nil, NSFileProviderError(.noSuchItem)) }
         return Progress()
     }
 
@@ -55,39 +60,111 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         }
         return prog
     }
+    // Rename/reparent = journal "mv" (a prefix rewrite; objects stay put). Identifiers are
+    // paths, so the moved item comes back under a new id — the next working-set diff
+    // reconciles the replica (old paths deleted, new paths added).
     func modifyItem(_ item: NSFileProviderItem, baseVersion version: NSFileProviderItemVersion, changedFields: NSFileProviderItemFields, contents url: URL?, options: NSFileProviderModifyItemOptions = [], request: NSFileProviderRequest, completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
-        completionHandler(item, [], false, nil)
-        return Progress()
+        let prog = Progress()
+        guard !changedFields.intersection([.filename, .parentItemIdentifier]).isEmpty else {
+            completionHandler(item, [], false, nil)
+            return prog
+        }
+        DispatchQueue.global().async {
+            do {
+                guard var ses = DiskSession.load() else { throw NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.notAuthenticated.rawValue) }
+                let oldPath = item.itemIdentifier.rawValue
+                let parent = item.parentItemIdentifier == .rootContainer ? "" : item.parentItemIdentifier.rawValue
+                let newPath = (parent == "/" ? "" : parent) + "/" + item.filename
+                if newPath != oldPath {
+                    try DriveStore.journal(ses, mk: DriveStore.b64u(ses["mk"] as? String ?? ""), rec: ["op": "mv", "from": oldPath, "to": newPath])
+                    var entries = ses["entries"] as? [String: Any] ?? [:]
+                    for (oid, raw) in entries {
+                        guard var e = raw as? [String: Any], let p = e["path"] as? String,
+                              p == oldPath || p.hasPrefix(oldPath + "/") else { continue }
+                        e["path"] = newPath + p.dropFirst(oldPath.count)
+                        entries[oid] = e
+                    }
+                    ses["entries"] = entries
+                    DiskSession.save(ses)
+                    Self.retargetTree(from: oldPath, to: newPath)
+                }
+                let t = Enumerator.tree()
+                let out: NSFileProviderItem
+                if let v = t.files[newPath] { out = Enumerator.fileItem(newPath, v) }
+                else if let s = t.stats[newPath] { out = Enumerator.dirItem(newPath, s) }
+                else { out = Item(id: NSFileProviderItemIdentifier(newPath), parent: item.parentItemIdentifier, name: item.filename, dir: true, size: 0, mtime: Date()) }
+                completionHandler(out, [], false, nil)
+            } catch { completionHandler(nil, [], false, error) }
+        }
+        return prog
     }
 
+    // Recursive: one "rm" record with every oid under the path; objects deleted best-effort
+    // (a missed DELETE leaves an invisible orphan, never a ghost listing). Deleting a pinned
+    // tree's mirror also drops the sync, or it would recreate the folder next pass.
     func deleteItem(identifier: NSFileProviderItemIdentifier, baseVersion version: NSFileProviderItemVersion, options: NSFileProviderDeleteItemOptions = [], request: NSFileProviderRequest, completionHandler: @escaping (Error?) -> Void) -> Progress {
         DispatchQueue.global().async {
             do {
-                guard var ses = DiskSession.load(), let (oid, _) = DriveStore.find(ses, path: identifier.rawValue) else { completionHandler(nil); return }
-                try DriveStore.http(ses, method: "DELETE", path: "/o/\(oid)")
-                try DriveStore.journal(ses, mk: DriveStore.b64u(ses["mk"] as? String ?? ""), rec: ["op": "rm", "id": oid])
-                if var entries = ses["entries"] as? [String: Any] { entries.removeValue(forKey: oid); ses["entries"] = entries }
-                DiskSession.save(ses)
+                let path = identifier.rawValue
+                guard var ses = DiskSession.load() else { completionHandler(nil); return }
+                var entries = ses["entries"] as? [String: Any] ?? [:]
+                let victims = entries.keys.filter {
+                    let p = (entries[$0] as? [String: Any])?["path"] as? String ?? ""
+                    return p == path || p.hasPrefix(path + "/")
+                }
+                fplog.notice("deleteItem \(path, privacy: .public): \(victims.count) entries")
+                if !victims.isEmpty {
+                    try DriveStore.journal(ses, mk: DriveStore.b64u(ses["mk"] as? String ?? ""), rec: ["op": "rm", "ids": victims])
+                    var tomb = ses["tomb"] as? [String: Any] ?? [:]
+                    let now = Date().timeIntervalSince1970 * 1000
+                    for oid in victims {
+                        if let p = (entries[oid] as? [String: Any])?["path"] as? String { tomb[p] = now }
+                        try? DriveStore.http(ses, method: "DELETE", path: "/o/\(oid)")
+                        entries.removeValue(forKey: oid)
+                    }
+                    ses["entries"] = entries
+                    ses["tomb"] = tomb // native backup honors these before the page republishes
+                    DiskSession.save(ses)
+                }
+                Self.dropTree(at: path)
                 completionHandler(nil)
             } catch { completionHandler(error) }
         }
         return Progress()
     }
 
+    // Pinned-tree bookkeeping: the mirror folder at /<name> IS the sync.
+    static func dropTree(at path: String) {
+        guard path.hasPrefix("/"), !path.dropFirst().contains("/") else { return }
+        let name = String(path.dropFirst())
+        let trees = DiskTrees.load()
+        let kept = trees.filter { ($0["name"] as? String) != name }
+        if kept.count != trees.count { DiskTrees.save(kept) }
+    }
+    static func retargetTree(from: String, to: String) {
+        guard from.hasPrefix("/"), !from.dropFirst().contains("/") else { return }
+        var trees = DiskTrees.load()
+        guard let i = trees.firstIndex(where: { ($0["name"] as? String) == String(from.dropFirst()) }) else { return }
+        if to.hasPrefix("/"), !to.dropFirst().contains("/") { trees[i]["name"] = String(to.dropFirst()) }
+        else { trees.remove(at: i) } // mirror nested away: the tree contract (/<name>/…) is gone
+        DiskTrees.save(trees)
+    }
+
     func enumerator(for containerItemIdentifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest) throws -> NSFileProviderEnumerator {
         Enumerator(parent: containerItemIdentifier)
     }
 
-    private func item(for id: NSFileProviderItemIdentifier) -> NSFileProviderItem {
-        if id == .rootContainer { return Item(id: id, parent: .rootContainer, name: "Drive", dir: true, size: 0, mtime: Date()) }
-        if id == .trashContainer { return Item(id: id, parent: .trashContainer, name: ".Trash", dir: true, size: 0, mtime: Date()) }
-        let path = id.rawValue
-        if let ses = DiskSession.load(), let (_, e) = DriveStore.find(ses, path: path) {
-            let size = (e["size"] as? NSNumber)?.int64Value ?? 0
-            let ms = (e["mtime"] as? NSNumber)?.doubleValue ?? 0
-            return Item(id: id, parent: Self.parentId(path), name: (path as NSString).lastPathComponent, dir: false, size: size, mtime: Date(timeIntervalSince1970: ms / 1000))
+    private func item(for id: NSFileProviderItemIdentifier) -> NSFileProviderItem? {
+        if id == .trashContainer { return Item(id: id, parent: .trashContainer, name: ".Trash", dir: true, size: 0, mtime: Date(timeIntervalSince1970: 0)) }
+        let t = Enumerator.tree()
+        if id == .rootContainer {
+            let s = t.stats["/"] ?? (0, 0)
+            return Item(id: id, parent: .rootContainer, name: "Drive", dir: true, size: 0, mtime: Date(timeIntervalSince1970: s.ms / 1000), children: s.n)
         }
-        return Item(id: id, parent: Self.parentId(path), name: (path as NSString).lastPathComponent, dir: true, size: 0, mtime: Date())
+        let path = id.rawValue
+        if let v = t.files[path] { return Enumerator.fileItem(path, v) }
+        if path != "/", let s = t.stats[path] { return Enumerator.dirItem(path, s) }
+        return nil
     }
 
     static func parentId(_ path: String) -> NSFileProviderItemIdentifier {
@@ -95,52 +172,146 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         return parent == "/" || parent.isEmpty ? .rootContainer : NSFileProviderItemIdentifier(parent)
     }
 
+    // Replicated-extension sync: materialized folders (root included) only refresh through
+    // working-set changes, so the working set enumerates the whole drive. The anchor digests
+    // the published entries; a snapshot of the last enumeration turns the next anchor
+    // mismatch into didUpdate/didDeleteItems diffs instead of a full re-import.
     final class Enumerator: NSObject, NSFileProviderEnumerator {
         let parent: NSFileProviderItemIdentifier
         init(parent: NSFileProviderItemIdentifier) { self.parent = parent }
         func invalidate() {}
-        func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
-            if parent == .workingSet {
-                observer.didEnumerate([])
-                observer.finishEnumerating(upTo: nil)
-                return
-            }
-            let parentPath = parent == .rootContainer ? "/" : parent.rawValue
-            let prefix = parentPath == "/" ? "/" : parentPath.hasSuffix("/") ? parentPath : parentPath + "/"
-            var dirs = Set<String>()
-            var files: [(String, [String: Any])] = []
+
+        static func tree() -> (files: [String: (size: Int64, ms: Double)], stats: [String: (n: Int, ms: Double)]) {
+            var files: [String: (size: Int64, ms: Double)] = [:]
             let entries = DiskSession.load()?["entries"] as? [String: Any] ?? [:]
-            for (oid, raw) in entries {
-                guard let e = raw as? [String: Any], let path = e["path"] as? String else { continue }
-                if parentPath == "/" {
-                    let rest = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                    guard !rest.isEmpty else { continue }
-                    if let i = rest.firstIndex(of: "/") { dirs.insert(String(rest[..<i])) }
-                    else { files.append((path, e.merging(["_oid": oid]) { $1 })) }
-                } else {
-                    guard path != parentPath, path.hasPrefix(prefix) else { continue }
-                    let rest = String(path.dropFirst(prefix.count))
-                    if let i = rest.firstIndex(of: "/") { dirs.insert(String(rest[..<i])) }
-                    else { files.append((path, e.merging(["_oid": oid]) { $1 })) }
+            for (_, raw) in entries {
+                guard let e = raw as? [String: Any], let path = e["path"] as? String, path.hasPrefix("/"), path.count > 1 else { continue }
+                files[path] = ((e["size"] as? NSNumber)?.int64Value ?? 0, (e["mtime"] as? NSNumber)?.doubleValue ?? 0)
+            }
+            return (files, stats(of: files))
+        }
+
+        // Per-directory direct-children count and deep max mtime; includes "/" for the root item.
+        static func stats(of files: [String: (size: Int64, ms: Double)]) -> [String: (n: Int, ms: Double)] {
+            var stats: [String: (n: Int, ms: Double)] = [:]
+            var seen = Set<String>()
+            for (path, v) in files {
+                var child = path
+                while true {
+                    let dir = (child as NSString).deletingLastPathComponent
+                    guard dir.hasPrefix("/") else { break }
+                    var s = stats[dir] ?? (0, 0)
+                    if seen.insert(dir + "|" + (child as NSString).lastPathComponent).inserted { s.n += 1 }
+                    s.ms = max(s.ms, v.ms)
+                    stats[dir] = s
+                    if dir == "/" { break }
+                    child = dir
                 }
             }
-            var items: [NSFileProviderItem] = dirs.sorted().map { name in
-                let p = parentPath == "/" ? "/\(name)" : "\(parentPath)/\(name)"
-                return Item(id: NSFileProviderItemIdentifier(p), parent: parent, name: name, dir: true, size: 0, mtime: Date())
-            }
-            items += files.sorted { $0.0 < $1.0 }.map { path, e in
-                let size = (e["size"] as? NSNumber)?.int64Value ?? 0
-                let ms = (e["mtime"] as? NSNumber)?.doubleValue ?? 0
-                return Item(id: NSFileProviderItemIdentifier(path), parent: parent, name: (path as NSString).lastPathComponent, dir: false, size: size, mtime: Date(timeIntervalSince1970: ms / 1000))
-            }
-            observer.didEnumerate(items)
-            observer.finishEnumerating(upTo: nil)
+            return stats
         }
+
+        static func anchor(_ t: (files: [String: (size: Int64, ms: Double)], stats: [String: (n: Int, ms: Double)])) -> NSFileProviderSyncAnchor {
+            let lines = t.files.map { "\($0.key)\t\($0.value.size)\t\(Int64($0.value.ms))" }.sorted()
+            return NSFileProviderSyncAnchor(Data([4]) + Data(SHA256.hash(data: Data(lines.joined(separator: "\n").utf8))))
+        }
+
+        static func fileItem(_ path: String, _ v: (size: Int64, ms: Double)) -> Item {
+            Item(id: NSFileProviderItemIdentifier(path), parent: parentId(path), name: (path as NSString).lastPathComponent, dir: false, size: v.size, mtime: Date(timeIntervalSince1970: v.ms / 1000))
+        }
+        static func dirItem(_ path: String, _ s: (n: Int, ms: Double)) -> Item {
+            Item(id: NSFileProviderItemIdentifier(path), parent: parentId(path), name: (path as NSString).lastPathComponent, dir: true, size: 0, mtime: Date(timeIntervalSince1970: s.ms / 1000), children: s.n)
+        }
+
+        static var snapshotURL: URL { DiskSession.dir.appendingPathComponent("fp-workingset.json") }
+        static func saveSnapshot(_ t: (files: [String: (size: Int64, ms: Double)], stats: [String: (n: Int, ms: Double)]), anchor: NSFileProviderSyncAnchor) {
+            let files = t.files.mapValues { [NSNumber(value: $0.size), NSNumber(value: $0.ms)] }
+            let json: [String: Any] = ["v": 5, "anchor": anchor.rawValue.base64EncodedString(), "files": files]
+            try? JSONSerialization.data(withJSONObject: json).write(to: snapshotURL, options: .atomic)
+        }
+        static func loadSnapshot() -> (anchor: Data, files: [String: (size: Int64, ms: Double)])? {
+            guard let data = try? Data(contentsOf: snapshotURL),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  (json["v"] as? Int) == 5, // older snapshots predate the metadata schema: full re-import once
+                  let anchor = Data(base64Encoded: json["anchor"] as? String ?? ""),
+                  let raw = json["files"] as? [String: [NSNumber]] else { return nil }
+            var files: [String: (size: Int64, ms: Double)] = [:]
+            for (p, v) in raw where v.count == 2 { files[p] = (v[0].int64Value, v[1].doubleValue) }
+            return (anchor, files)
+        }
+
+        // One monolithic XPC reply with ~10k items invalidates the connection; page it.
+        static let pageSize = 500
+
+        func items(_ t: (files: [String: (size: Int64, ms: Double)], stats: [String: (n: Int, ms: Double)])) -> [Item] {
+            let dirs: [String]
+            let files: [String: (size: Int64, ms: Double)]
+            if parent == .workingSet {
+                dirs = t.stats.keys.filter { $0 != "/" }
+                files = t.files
+            } else {
+                let parentPath = parent == .rootContainer ? "/" : parent.rawValue
+                let prefix = parentPath == "/" ? "/" : parentPath + "/"
+                dirs = t.stats.keys.filter { $0 != "/" && $0.hasPrefix(prefix) && !$0.dropFirst(prefix.count).contains("/") }
+                files = t.files.filter { $0.key.hasPrefix(prefix) && !$0.key.dropFirst(prefix.count).contains("/") }
+            }
+            return dirs.sorted().map { Self.dirItem($0, t.stats[$0]!) }
+                + files.sorted { $0.key < $1.key }.map { Self.fileItem($0.key, $0.value) }
+        }
+
+        func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
+            let t = Self.tree()
+            let all = items(t)
+            let start = min(Int(String(decoding: page.rawValue, as: UTF8.self)) ?? 0, all.count)
+            let end = min(start + Self.pageSize, all.count)
+            fplog.notice("enumerateItems \(self.parent.rawValue, privacy: .public): \(start)..<\(end) of \(all.count)")
+            observer.didEnumerate(Array(all[start..<end]))
+            if parent == .workingSet, start == 0 {
+                let sample = all.prefix(4).map { "\($0.filename)=\($0.contentModificationDate.map { Int($0.timeIntervalSince1970) } ?? -1)/\($0.childItemCount ?? -1)" }
+                fplog.notice("workingSet dir sample: \(sample.joined(separator: " "), privacy: .public)")
+            }
+            if end < all.count {
+                observer.finishEnumerating(upTo: NSFileProviderPage(Data("\(end)".utf8)))
+            } else {
+                observer.finishEnumerating(upTo: nil)
+                if parent == .workingSet { Self.saveSnapshot(t, anchor: Self.anchor(t)) }
+            }
+        }
+
         func enumerateChanges(for observer: NSFileProviderChangeObserver, from anchor: NSFileProviderSyncAnchor) {
-            observer.finishEnumeratingChanges(upTo: anchor, moreComing: false)
+            let t = Self.tree()
+            let current = Self.anchor(t)
+            if anchor.rawValue == current.rawValue {
+                fplog.notice("enumerateChanges \(self.parent.rawValue, privacy: .public): up to date")
+                observer.finishEnumeratingChanges(upTo: current, moreComing: false)
+                return
+            }
+            guard parent == .workingSet, let snap = Self.loadSnapshot(), snap.anchor == anchor.rawValue else {
+                fplog.notice("enumerateChanges \(self.parent.rawValue, privacy: .public): anchor expired")
+                observer.finishEnumeratingWithError(NSFileProviderError(.syncAnchorExpired))
+                return
+            }
+            let prevStats = Self.stats(of: snap.files)
+            let changedFiles = t.files.filter { p, v in snap.files[p].map { $0 != v } ?? true }
+            let changedDirs = t.stats.filter { p, s in p != "/" && (prevStats[p].map { $0 != s } ?? true) }
+            let updates = changedDirs.sorted { $0.key < $1.key }.map { Self.dirItem($0.key, $0.value) }
+                + changedFiles.sorted { $0.key < $1.key }.map { Self.fileItem($0.key, $0.value) }
+            let deletions = (snap.files.keys.filter { t.files[$0] == nil }
+                + prevStats.keys.filter { $0 != "/" && t.stats[$0] == nil }.sorted())
+                .map { NSFileProviderItemIdentifier($0) }
+            for i in stride(from: 0, to: updates.count, by: Self.pageSize) {
+                observer.didUpdate(Array(updates[i..<min(i + Self.pageSize, updates.count)]))
+            }
+            for i in stride(from: 0, to: deletions.count, by: Self.pageSize) {
+                observer.didDeleteItems(withIdentifiers: Array(deletions[i..<min(i + Self.pageSize, deletions.count)]))
+            }
+            fplog.notice("enumerateChanges workingSet: \(updates.count) updates, \(deletions.count) deletions")
+            observer.finishEnumeratingChanges(upTo: current, moreComing: false)
+            Self.saveSnapshot(t, anchor: current)
         }
+
         func currentSyncAnchor(completionHandler: @escaping (NSFileProviderSyncAnchor?) -> Void) {
-            completionHandler(NSFileProviderSyncAnchor(Data("1".utf8)))
+            completionHandler(Self.anchor(Self.tree()))
         }
     }
 
@@ -150,20 +321,28 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         let filename: String
         let contentType: UTType
         let documentSize: NSNumber?
+        let childItemCount: NSNumber?
         let contentModificationDate: Date?
         let itemVersion: NSFileProviderItemVersion
         let capabilities: NSFileProviderItemCapabilities
-        init(id: NSFileProviderItemIdentifier, parent: NSFileProviderItemIdentifier, name: String, dir: Bool, size: Int64, mtime: Date) {
+        init(id: NSFileProviderItemIdentifier, parent: NSFileProviderItemIdentifier, name: String, dir: Bool, size: Int64, mtime: Date, children: Int? = nil) {
             itemIdentifier = id
             parentItemIdentifier = parent
             filename = name.isEmpty ? "item" : name
             contentType = dir ? .folder : .data
             documentSize = dir ? nil : NSNumber(value: size)
+            childItemCount = children.map { NSNumber(value: $0) }
             contentModificationDate = mtime
-            itemVersion = NSFileProviderItemVersion(contentVersion: Data([1]), metadataVersion: Data([1]))
+            itemVersion = NSFileProviderItemVersion(
+                contentVersion: dir ? Data([1]) : Data("\(size):\(Int(mtime.timeIntervalSince1970))".utf8),
+                // "2|" = metadata schema (capabilities, dir stats); bump with the anchor byte
+                // so a schema change re-applies metadata to every replica item.
+                metadataVersion: dir
+                    ? Data("2|\(id.rawValue)|\(children ?? 0)|\(Int(mtime.timeIntervalSince1970))".utf8)
+                    : Data("2|\(id.rawValue)".utf8))
             capabilities = dir
-                ? [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems]
-                : [.allowsReading, .allowsDeleting]
+                ? [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems, .allowsDeleting, .allowsRenaming, .allowsReparenting]
+                : [.allowsReading, .allowsDeleting, .allowsRenaming, .allowsReparenting]
             super.init()
         }
     }
