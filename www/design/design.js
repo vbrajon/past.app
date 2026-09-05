@@ -1,5 +1,11 @@
 // Design runtime: frames fit their slide, arrows walk the deck, T cycles the palette, D the device.
 // Every frame is the app on the demo drive; palette and design reach it by postMessage (app.js: dress()).
+// The frames unlock only on the demo drive (tools/demo.ts, /health answers). Elsewhere, every ?code= frame stays on the lock screen: go there if it runs, else say so.
+if (!(await fetch('/health').then(r => r.ok, () => false))) {
+  const demo = 'http://127.0.0.1:8091'
+  if (await fetch(demo + '/health', { mode: 'no-cors' }).then(() => true, () => false)) location.replace(demo + location.pathname + location.search)
+  else document.body.insertAdjacentHTML('afterbegin', `<p class="nodemo">Every frame stays locked on this server. Run <code>bun tools/demo.ts</code>, then open <a href="${demo}/design/">${demo}/design/</a></p>`)
+}
 const scheme = () => document.body.classList.contains('palette-b') ? 'dark' : 'light'
 const sync = () => {
   for (const j of document.querySelectorAll('.journey'))
@@ -7,9 +13,9 @@ const sync = () => {
 }
 document.addEventListener('load', e => { if (e.target.tagName === 'IFRAME') e.target.contentWindow.postMessage({ deck: { scheme: scheme(), design: e.target.closest('.journey').dataset.design } }, location.origin) }, true)
 
-const fit = () => {
-  const phone = document.body.classList.contains('device-b') ? [412, 915] : [393, 852]
-  const [w, h] = document.body.classList.contains('device-c') ? [1366, 1024] : phone
+const fit = () => { // outer sizes, bezel included (design.css): iPhone 15 Pro, Pixel 8, iPad Pro 13"
+  const phone = document.body.classList.contains('device-b') ? [453, 959] : [429, 888]
+  const [w, h] = document.body.classList.contains('device-c') ? [1458, 1116] : phone
   for (const j of document.querySelectorAll('.journey')) {
     const r = j.getBoundingClientRect()
     j.style.setProperty('--k', Math.min((r.width - 48) / w, (r.height - 48) / h, 1))
