@@ -53,6 +53,7 @@ let nativeMiss = false
 const $app = document.getElementById("app")
 const painted = { shell: "", app: "", path: "", sel: "", pal: null, query: "", entries: null }
 window.addEventListener("drive-lock", () => dispatch({ type: "session", session: "locked" }))
+matchMedia("(min-width: 768px)").addEventListener("change", () => { painted.app = ""; render() }) // phone ↔ wide: columns appear or fold
 
 function fromPath() {
   const seg = (location.pathname.replace(/\/$/, "") || "/").slice(1)
@@ -159,9 +160,9 @@ function tint(id) {
   return (h >>> 0) % 8
 }
 
-// Triforce mark — placeholder logo for now.
+// Past mark: three triangles, Drive palette. Same paths as www/icon.svg and the marketing sprite.
 function slot(n = 56) {
-  return `<svg width="${n}" height="${n}" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3 16.5 12 7.5 12zM7.5 12 12 21 3 21zM16.5 12 21 21 12 21z"/></svg>`
+  return `<svg width="${n}" height="${n}" viewBox="0 0 24 24"><path fill="#fbbc04" d="M12 2.2 7.4 10.6h9.2z"/><path fill="#34a853" d="M6.8 11.6 2.2 20h9.2z"/><path fill="#4285f4" d="M17.2 11.6 12.6 20h9.2z"/></svg>`
 }
 
 const ICONS = {
@@ -227,7 +228,7 @@ function paintLock() {
   const code = state.session === "code"
   $app.innerHTML = `<div class="lock">
     ${slot()}
-    <div class="name">Drive</div>
+    <div class="name">Past</div>
     ${state.lockErr ? `<div class="err">${esc(state.lockErr)}</div>` : ""}
     ${drive.link
     ? code ? `<input class="field" type="password" autocomplete="off" placeholder="password" />
@@ -285,7 +286,7 @@ function paintChrome(hdr) {
   hdr.innerHTML = `
     <button class="ghost" data-act="up">${back ? icon("back") : slot(20)}</button>
     <div class="ttl">
-      <span class="app">${esc(apps[state.app]?.title ?? "Drive")}</span>
+      <span class="app">${esc(apps[state.app]?.title ?? "Past")}</span>
       <span class="place">${place}</span>
     </div>
     <div class="acts">
@@ -328,7 +329,7 @@ function paintPalette(overlay) {
       <input class="q" type="search" placeholder="Search" value="${esc(state.query)}" />
       ${hits}
     </div>`
-  overlay.querySelector(".q")?.focus()
+  if (!framed) overlay.querySelector(".q")?.focus() // a deck frame never grabs focus: the keys belong to the deck
   for (const a of Object.values(apps)) a.fillPalette?.(overlay)
 }
 
@@ -468,7 +469,7 @@ async function boot() {
   } catch {}
   let cached = null
   try { cached = await (await indexStore.match("/index")).json() } catch {}
-  if (cached?.entries) { owned = state.entries = cached.entries; render(); performance.mark("boot:cache-paint") } // instant paint; store truth below
+  if (cached?.entries) { trash = cached.trash ?? {}; adopt(cached.entries); performance.mark("boot:cache-paint") } // instant paint, same view as the store truth below (no late /Trash pop-in)
   const res = await drive.loadDrive()
   driveVersion = res.version
   tombstones = res.tomb
@@ -932,9 +933,10 @@ async function doRestore(id) {
 
 // Index cache write: Cache API, not localStorage — a photo library's index passes
 // WebKit's 5MB quota, and a silently failed write leaves a stale cache that every
-// boot repaints (folders picked since then pop in ~1s late, forever).
+// boot repaints (folders picked since then pop in ~1s late, forever). Carries the
+// trash: the cached paint shows /Trash exactly when the store truth will.
 async function saveIndex(entries, version) {
-  try { await indexStore.put("/index", new Response(JSON.stringify({ entries, version }))) } catch {}
+  try { await indexStore.put("/index", new Response(JSON.stringify({ entries, trash, version }))) } catch {}
 }
 
 // Journal carries the object keys (k, tk): a later share needs no head read.
@@ -1216,7 +1218,7 @@ function cols(path, entries, isWide) {
 
 function crumbs(path) {
   const segs = path.split("/").filter(Boolean)
-  const parts = [{ name: drive.link?.name ?? (state.past ? pastLabel(state.past.at) : "Drive"), path: "/" }]
+  const parts = [{ name: drive.link?.name ?? (state.past ? pastLabel(state.past.at) : "Past"), path: "/" }]
   let acc = ""
   for (const s of segs) {
     acc += "/" + s
@@ -2106,6 +2108,32 @@ window.addEventListener("keydown", (e) => {
 document.getElementById("pick").addEventListener("change", upload)
 
 state.app = fromPath()
+
+// Deck (www/design): the same app, framed. ?scene= paints one screen of the demo drive; ?scheme= / ?design= and the
+// deck's postMessage pick the palette and the design variant (body.design-b rules live in app.css).
+const deckQ = new URLSearchParams(location.search)
+const dress = ({ scheme, design }) => {
+  if (scheme) document.documentElement.dataset.scheme = scheme
+  if (design) document.body.className = design === "a" ? "" : "design-" + design
+}
+const framed = parent !== window
+dress({ scheme: deckQ.get("scheme"), design: deckQ.get("design") })
+addEventListener("message", (e) => { if (e.origin === location.origin && e.data?.deck) dress(e.data.deck) })
+// the deck's keys still work while a frame has focus: hand them up unless the user is typing
+if (framed) addEventListener("keydown", (e) => {
+  if (e.target.matches("input, textarea") || !/^(Arrow(Left|Right|Up|Down)|[tdTD])$/.test(e.key)) return
+  e.preventDefault(); parent.postMessage({ deckKey: e.key }, location.origin)
+})
+function paintScene(q) {
+  const byPath = (p) => Object.keys(state.entries).find((id) => state.entries[id].path === p) || ""
+  const scene = q.get("scene"), path = q.get("path") || "/"
+  if (scene === "photos") state.app = "photos"
+  else { state.app = "files"; state.path = path }
+  if (scene === "preview") state.sel = byPath(q.get("file"))
+  if (scene === "search") state.palette = true
+  if (scene === "share") state.sheet = { kind: "share", src: { prefix: path } }
+  history.replaceState({}, "", state.app === "files" ? "/" : "/" + state.app)
+}
 const linkSid = location.pathname.match(/^\/s\/([0-9a-f]{32})$/)?.[1]
 if (linkSid) {
   try { await bootLink(linkSid) }
@@ -2122,13 +2150,16 @@ if (linkSid) {
     state.lockErr = ""
     state.code = ""
     await boot()
-    void offerPasskey()
+    if (deckQ.has("scene")) paintScene(deckQ)
+    else void offerPasskey()
   } catch (e) {
     stripCodeParam()
     state.session = "code"
     state.lockErr = e.message || String(e)
   }
   render()
+} else if (deckQ.get("scene") === "lock") {
+  render() // the deck's lock frame: no session restore, no auto-unlock
 } else if (await drive.restore()) {
   state.session = "unlocked"
   try { await boot() } catch {} // offline/expired: cached paint stands, 401 locks via drive-lock
