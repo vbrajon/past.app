@@ -1,20 +1,27 @@
-data/
+# secrets
+.env
+.env.local
+.dev.vars
+
+# local drives (fs store, design demo)
+.data/
+.demo/
+
+# experiments: models, caches, ingest logs, box secrets
+tools/data/
+tools/models/
+__pycache__/
+
+# builds and tool caches
+node_modules/
+.wrangler/
 android/.gradle/
 android/local.properties
 android/build/
 android/app/build/
-ios/build/
+ios/build*/
 ios/Drive.xcodeproj/
 ios/Drive/Info.plist
-node_modules/
-.wrangler/
-dev.vars
-.env
-.env.local
 
-# tmp
-mockups
-tools
-ios/build-device/
-ios/build-sim/
-.demo/
+# design scratch
+www/design/mockups/
