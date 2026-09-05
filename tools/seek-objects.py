@@ -22,7 +22,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 TOOLS = Path(__file__).resolve().parent
-MODEL_PT = TOOLS / "models" / "yolov8s-worldv2.pt"
+MODEL_PT = TOOLS / "data" / "models" / "yolov8s-worldv2.pt"
 VOCAB = ["person", "baby", "dog", "cat", "bicycle", "stroller", "car", "high chair",
          "spoon", "plate of food", "bottle", "toy", "book", "laptop", "phone",
          "swimming pool", "birthday cake", "guitar", "christmas tree", "shoe"]
@@ -40,8 +40,8 @@ def load_model(vocab: list[str]):
     from ultralytics import YOLOWorld, settings
 
     # CLIP text encoder cache: settings persists for future runs, the patch covers this one
-    settings.update({"weights_dir": str(TOOLS / "models")})
-    uu.WEIGHTS_DIR = TOOLS / "models"
+    settings.update({"weights_dir": str(TOOLS / "data" / "models")})
+    uu.WEIGHTS_DIR = TOOLS / "data" / "models"
     model = YOLOWorld(str(MODEL_PT))
     model.set_classes(vocab)
     return model
