@@ -10,6 +10,8 @@
     { "pattern": "past.app/*", "zone_name": "past.app" },
     { "pattern": "*.past.app/*", "zone_name": "past.app" },
     { "pattern": "drive.past.app", "custom_domain": true },
+    { "pattern": "photos.past.app", "custom_domain": true },
+    { "pattern": "copy.past.app", "custom_domain": true },
     { "pattern": "box.past.app", "custom_domain": true }
   ],
   // OWNER: the handle the WEBDAV_* secrets place when it has no stored placement (the original drive).
