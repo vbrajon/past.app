@@ -15,6 +15,8 @@ export type Env = {
   AUTHZ: DurableObjectNamespace<Authz>
   APEX: string
   OWNER: string
+  DEMO?: string // handle of the public read-only demo, stored in `.demo/` beside the owner's drive
+  DEMO_CODE?: string
   WEBDAV_URL?: string
   WEBDAV_USER?: string
   WEBDAV_PASS?: string
@@ -47,8 +49,10 @@ export function handleOf(pathname: string): string | null {
 }
 
 export function envPlacement(env: Env, handle: string): Placement | undefined {
-  if (handle !== env.OWNER || !env.WEBDAV_URL || !env.WEBDAV_USER || !env.WEBDAV_PASS) return undefined
-  return { box: "env", url: env.WEBDAV_URL, user: env.WEBDAV_USER, pass: env.WEBDAV_PASS }
+  if (!env.WEBDAV_URL || !env.WEBDAV_USER || !env.WEBDAV_PASS) return undefined
+  if (handle === env.OWNER) return { box: "env", url: env.WEBDAV_URL, user: env.WEBDAV_USER, pass: env.WEBDAV_PASS }
+  if (env.DEMO && handle === env.DEMO) return { box: "env", url: `${env.WEBDAV_URL.replace(/\/$/, "")}/.demo`, user: env.WEBDAV_USER, pass: env.WEBDAV_PASS }
+  return undefined
 }
 
 // n workers over `items` until `until`; returns how many were handled.

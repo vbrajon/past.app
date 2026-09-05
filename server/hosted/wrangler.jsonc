@@ -15,7 +15,7 @@
     { "pattern": "box.past.app", "custom_domain": true }
   ],
   // OWNER: the handle the WEBDAV_* secrets place when it has no stored placement (the original drive).
-  "vars": { "APEX": "past.app", "OWNER": "vbrajon" },
+  "vars": { "APEX": "past.app", "OWNER": "vbrajon", "DEMO": "demo", "DEMO_CODE": "1234-5678-9abc-def0-1234-5678-9abc-def0" },
   // Secrets, `wrangler secret put <NAME>`:
   //   WEBDAV_URL, WEBDAV_USER, WEBDAV_PASS  · placement of accounts without a stored one (the original drive)
   //   HETZNER_TOKEN, ADMIN_TOKEN            · fleet.ts only
