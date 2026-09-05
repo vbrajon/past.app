@@ -54,6 +54,7 @@ export type AuthzOpts = {
   origins: string[]
   serveWww: (pathname: string) => Promise<Response | null>
   kv?: AuthzKv
+  user?: string // WebAuthn user handle and name; a host with several accounts on one rpId passes the account's
 }
 
 const te = new TextEncoder()
@@ -135,12 +136,29 @@ type ShareStats = { visits: number; reads: number; last: number; devices: Record
 const STATE_PATH = ".auth/state.json"
 const SHARE_PATH = (sid: string) => `.auth/share/${sid}.json`
 const SHARE_ID = /^[0-9a-f]{32}$/
-const USER_ID = b64u.enc(te.encode("drive-owner"))
+// WebAuthn user handle. Passkeys are unique per (rpId, user.id) on an authenticator:
+// a host serving several accounts under one rpId names each one (`opts.user`).
+const OWNER = "drive-owner"
 // Android app signing cert (debug keystore for now). Credential Manager validates the RP ID
 // against assetlinks.json and stamps clientData.origin with the cert hash instead of the web origin.
 const ANDROID_CERT = "FB:36:CF:4F:61:B2:BB:CB:F1:BB:CC:20:C5:62:FE:2E:76:63:C9:E7:E2:AA:15:D4:BF:9B:64:F7:1F:8B:FB:F0"
 const ANDROID_ORIGIN = "android:apk-key-hash:" + b64u.enc(new Uint8Array(Buffer.from(ANDROID_CERT.replaceAll(":", ""), "hex")))
 
+
+// Static app-association files, served by the core and by any host that fronts several
+// accounts on one rpId (the files are per rpId, not per account).
+export function wellKnown(method: string, pathname: string): Response | null {
+  if ((method === "GET" || method === "HEAD") && (pathname === "/.well-known/apple-app-site-association" || pathname === "/apple-app-site-association")) {
+    return Response.json({ webcredentials: { apps: ["WM79663592.com.vbrajon.drive"] } }, { headers: { "cache-control": "max-age=300" } })
+  }
+  if (method === "GET" && pathname === "/.well-known/assetlinks.json") {
+    return Response.json([{
+      relation: ["delegate_permission/common.handle_all_urls", "delegate_permission/common.get_login_creds"],
+      target: { namespace: "android_app", package_name: "com.vbrajon.drive", sha256_cert_fingerprints: [ANDROID_CERT] },
+    }], { headers: { "cache-control": "max-age=300" } })
+  }
+  return null
+}
 // Range GET without driver support: pull only up to `end`, cancel the rest. Header
 // reads (64 B) cost one chunk whatever the store; S3 presign serves ranges itself.
 async function slice(body: ReadableStream<Uint8Array>, start: number, end: number): Promise<Response> {
@@ -163,6 +181,8 @@ export type Authz = { fetch(req: Request): Promise<Response>; session(req: Reque
 export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
   const { store, origins, serveWww } = opts
   const kv: AuthzKv = opts.kv ?? memoryKv()
+  const user = opts.user ?? OWNER
+  const userId = b64u.enc(te.encode(user))
   const rpIds = [...new Set(origins.map((o) => new URL(o).hostname))]
   const rpHashes = await Promise.all(rpIds.map((r) => sha256(te.encode(r))))
   let capRaw = await kv.get<ArrayBuffer | Uint8Array>("capSecret")
@@ -332,17 +352,9 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
           const page = await serveWww("/")
           if (page) return page
         }
+        const known = wellKnown(req.method, url.pathname)
+        if (known) return known
         switch (`${req.method} ${url.pathname}`) {
-          case "GET /.well-known/apple-app-site-association":
-          case "HEAD /.well-known/apple-app-site-association":
-          case "GET /apple-app-site-association":
-          case "HEAD /apple-app-site-association":
-            return Response.json({ webcredentials: { apps: ["WM79663592.com.vbrajon.drive"] } }, { headers: { "cache-control": "max-age=300" } })
-          case "GET /.well-known/assetlinks.json":
-            return Response.json([{
-              relation: ["delegate_permission/common.handle_all_urls", "delegate_permission/common.get_login_creds"],
-              target: { namespace: "android_app", package_name: "com.vbrajon.drive", sha256_cert_fingerprints: [ANDROID_CERT] },
-            }], { headers: { "cache-control": "max-age=300" } })
           case "GET /health": {
             const all = await loadCreds()
             let passkeys = 0
@@ -381,7 +393,7 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
             const allowCredentials = type === "get"
               ? Object.entries(await loadCreds()).filter(([, c]) => c.pub).map(([id]) => id)
               : undefined
-            return Response.json({ challenge, rpId: rpIds[0], user: USER_ID, ...(allowCredentials ? { allowCredentials } : {}) })
+            return Response.json({ challenge, rpId: rpIds[0], user: userId, name: user, ...(allowCredentials ? { allowCredentials } : {}) })
           }
           case "POST /register": {
             if (Object.keys(await loadCreds()).length) throw err(401, "already set up: enroll instead")

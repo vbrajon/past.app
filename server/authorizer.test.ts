@@ -245,8 +245,8 @@ test("GET / and /photos serve the same app", async () => {
   const b = await fetch(`http://127.0.0.1:${portSeeded}/photos`)
   const js = await fetch(`http://127.0.0.1:${portSeeded}/app.js`)
   expect(a.headers.get("content-type")).toContain("text/html")
-  expect(await a.text()).toContain("/app.js")
-  expect(await b.text()).toContain("/app.js")
+  expect(await a.text()).toContain(`src="app.js"`)
+  expect(await b.text()).toContain(`src="app.js"`)
   expect(js.ok).toBe(true)
   expect(js.headers.get("content-type")).toContain("javascript")
 })
@@ -292,7 +292,7 @@ test("share scope: GET on listed ids only, Range slices, expiry and revoke close
   expect((await fetch(`${base}/ls?prefix=/`, { headers: share })).status).toBe(401)
   const page = await fetch(`${base}/s/${sid}`)
   expect(page.headers.get("content-type")).toContain("text/html")
-  expect(await page.text()).toContain("/app.js")
+  expect(await page.text()).toContain(`src="app.js"`)
   // Access trace: 2 granted sign calls so far (o/aaa, share/<sid>), one manifest open, one device.
   const stats = await (await fetch(`${base}/share?id=${sid}`, { headers: owner })).json() as Record<string, unknown>
   expect(stats).toMatchObject({ ids: 1, exp: null, visits: 1, reads: 2, devices: 1 })

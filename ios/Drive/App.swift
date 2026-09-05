@@ -12,7 +12,7 @@ import Photos
 #if targetEnvironment(simulator)
 let defaultDriveURL = "http://localhost:8090"
 #else
-let defaultDriveURL = "https://drive.past.app"
+let defaultDriveURL = "https://past.app/vbrajon"
 #endif
 let DRIVE_URL = URL(string: ProcessInfo.processInfo.environment["DRIVE_URL"] ?? defaultDriveURL)!
 let driveBg = UIColor { t in

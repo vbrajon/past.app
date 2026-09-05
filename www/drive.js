@@ -60,13 +60,17 @@ const json = { enc: (v) => new TextEncoder().encode(JSON.stringify(v)), dec: (b)
 async function each(list, fn, n = 8) {
   for (let i = 0; i < list.length; i += n) await Promise.all(list.slice(i, i + n).map((x, j) => fn(x, i + j)))
 }
+// The app may live under a path (`<base href="/vbrajon/">` set by a host): every authorizer
+// call and every per-account browser key carries it, so accounts share an origin safely.
+export const BASE = typeof document !== "undefined" ? new URL(document.baseURI).pathname.replace(/\/$/, "") : ""
+const K = (k) => (BASE ? `${k}@${BASE}` : k)
 
 export const drive = {
   token: null,
   mk: null, // Uint8Array(32) — memory + sessionStorage (this tab), never on the network
   storeInfo: null, // {kind:"s3"|"fs"} | {kind:"webdav", url, user, pass}
   link: null, // reader of one share link: { sid, key, name, files } — no token, no mk
-  origin: "", // authorizer origin; "" = the page's own, a mounted share's reader points at its host
+  origin: BASE, // authorizer origin; the page's own base, a mounted share's reader points at its host
 
   // ---- session ----
   async api(path, opts = {}) {
@@ -86,14 +90,14 @@ export const drive = {
   },
   adoptStore(info) { if (info) this.storeInfo = info },
   save() {
-    try { sessionStorage.driveSession = JSON.stringify({ token: this.token, mk: this.mk ? b64u.enc(this.mk) : null }) } catch {}
+    try { sessionStorage.setItem(K("driveSession"), JSON.stringify({ token: this.token, mk: this.mk ? b64u.enc(this.mk) : null })) } catch {}
     this.cacheMk().catch(() => {})
   },
-  lock() { this.token = this.mk = this.storeInfo = this._keys = null; this._viaNative = false; try { sessionStorage.removeItem("driveSession") } catch {} },
+  lock() { this.token = this.mk = this.storeInfo = this._keys = null; this._viaNative = false; try { sessionStorage.removeItem(K("driveSession")) } catch {} },
   // Revoked: this device's credential is gone. Nothing cached here may outlive it —
   // MK cache, index, thumbs, vectors, and the shell's Keychain device code.
   async forget() {
-    try { for (const k of Object.keys(localStorage)) if (k.startsWith("drive")) localStorage.removeItem(k) } catch {}
+    try { for (const k of Object.keys(localStorage)) if (k.startsWith("drive") && k.endsWith(BASE ? `@${BASE}` : "")) localStorage.removeItem(k) } catch {}
     try { for (const k of await caches.keys()) if (k.startsWith("drv-")) await caches.delete(k) } catch {}
     if (this.hasFiles()) await this.nativeCall("sessionForget").catch(() => {})
   },
@@ -103,7 +107,7 @@ export const drive = {
   // blocking validation: /store steers their WebDAV bridge before first transfer.
   async restore() {
     let s = null
-    try { s = JSON.parse(sessionStorage.driveSession || "null") } catch {}
+    try { s = JSON.parse(sessionStorage.getItem(K("driveSession")) || "null") } catch {}
     if (!s?.mk) return false
     this.token = s.token
     this.mk = b64u.dec(s.mk)
@@ -178,23 +182,25 @@ export const drive = {
     try { localStorage.setItem(`driveWrap:${credId}`, b64u.enc(bytes)) } catch {}
     return bytes
   },
+  // This device's passkey for this account; the MK cache below is sealed to it.
+  credId() { try { return localStorage.getItem(K("driveCredId")) || null } catch { return null } },
   wrapSecret(cred, prf) {
     const id = b64u.enc(new Uint8Array(cred.rawId))
-    try { localStorage.driveCredId = id } catch {}
+    try { localStorage.setItem(K("driveCredId"), id) } catch {}
     const local = this.readDeviceSecret(id) || this.writeDeviceSecret(id)
     return prf?.length ? prf : local
   },
   async cacheMk() {
     if (!this.mk) return
-    let id = null
-    try { id = localStorage.driveCredId } catch {}
+    const id = this.credId()
     if (!id) return
     const secret = this.readDeviceSecret(id) || this.writeDeviceSecret(id)
-    try { localStorage.driveLocal = await this.sealMK(secret) } catch {}
+    try { localStorage.setItem(K("driveLocal"), await this.sealMK(secret)) } catch {}
   },
   async loadCachedMk() {
-    let id = null, env = null
-    try { id = localStorage.driveCredId; env = localStorage.driveLocal } catch {}
+    let env = null
+    const id = this.credId()
+    try { env = localStorage.getItem(K("driveLocal")) } catch {}
     if (!id || !env) return null
     const secret = this.readDeviceSecret(id)
     if (!secret) return null
@@ -223,18 +229,18 @@ export const drive = {
     return { cred, prf: this.prfFrom(cred) }
   },
   async createCredential(type) {
-    const { challenge, user } = await this.api(`/challenge?type=${type}`)
+    const { challenge, user, name = "drive" } = await this.api(`/challenge?type=${type}`)
     const cred = this.nativeKind()
       ? this.credFromJSON(await this.nativeCeremony("create", {
           challenge, rp: { id: location.hostname, name: "Drive" },
-          user: { id: user, name: "drive", displayName: "Drive" },
+          user: { id: user, name, displayName: name },
           pubKeyCredParams: [{ type: "public-key", alg: -7 }],
           authenticatorSelection: { residentKey: "required", userVerification: "required" },
           extensions: { prf: {} },
         }))
       : await navigator.credentials.create({ publicKey: {
           challenge: b64u.dec(challenge), rp: { id: location.hostname, name: "Drive" },
-          user: { id: b64u.dec(user), name: "drive", displayName: "Drive" },
+          user: { id: b64u.dec(user), name, displayName: name },
           pubKeyCredParams: [{ type: "public-key", alg: -7 }],
           authenticatorSelection: { residentKey: "required", userVerification: "required" },
           extensions: { prf: {} },
@@ -458,8 +464,7 @@ export const drive = {
     if (!this.hasFiles() || !this.mk || this._viaNative) return
     const label = `device-${this.deviceId()}`
     await this.revoke(this.deviceCodeId()).catch((e) => { if (e?.status !== 404) throw e })
-    let forCred = null
-    try { forCred = localStorage.driveCredId || null } catch {}
+    const forCred = this.credId()
     const code = await this.makeRecovery(label, forCred)
     try { await this.nativeCall("sessionSave", { code }) }
     catch (e) { await this.revoke(this.deviceCodeId()).catch(() => {}); throw e }
@@ -562,7 +567,7 @@ export const drive = {
       return
     }
     const url = await this.sign("PUT", path)
-    await this.nativeCall("tempPut", { id: tmpId, url: url.startsWith("http") ? url : location.origin + url })
+    await this.nativeCall("tempPut", { id: tmpId, url: url.startsWith("http") ? url : location.origin + this.origin + url })
   },
   async putReader(path, size, read) {
     const ctx = await this.beginSeal()
@@ -606,7 +611,7 @@ export const drive = {
     if (!this.hasFiles() || !this.mk) return
     await this.nativeCall("publishDisk", {
       mk: b64u.enc(this.mk), token: this.token, store: this.storeInfo,
-      origin: location.origin, entries, tomb,
+      origin: location.origin + BASE, entries, tomb,
       ...(this._deviceCode ? { code: this._deviceCode } : {}), // File Provider re-mints 1h tokens on 401
     })
   },
@@ -855,7 +860,7 @@ export const drive = {
       : src.ids.filter((id) => entries[id])
     return ids.sort()
   },
-  shareUrl(s) { return `${location.origin}/s/${s.sid}#${s.key}` },
+  shareUrl(s) { return `${location.origin}${BASE}/s/${s.sid}#${s.key}` },
   // Sealing key of a link: the fragment key, or PBKDF2(password, salt = fragment key) —
   // a leaked URL alone then costs a brute force at 200k iterations per guess.
   async shareWrap(key, password) {
@@ -957,9 +962,10 @@ export const drive = {
   },
   async followLink(url, password = "") {
     const u = new URL(url)
-    const sid = u.pathname.match(/^\/s\/([0-9a-f]{32})$/)?.[1]
-    if (!sid || !u.hash.slice(1)) throw new Error("not a share link")
-    const r = await this.mountShare(u.origin, sid, u.hash.slice(1), password)
-    return { op: "follow", sid, key: b64u.enc(r.link.key), host: u.origin, name: r.link.name }
+    const m = u.pathname.match(/^(.*)\/s\/([0-9a-f]{32})$/) // the link's authorizer may live under a path
+    if (!m || !u.hash.slice(1)) throw new Error("not a share link")
+    const host = u.origin + m[1], sid = m[2]
+    const r = await this.mountShare(host, sid, u.hash.slice(1), password)
+    return { op: "follow", sid, key: b64u.enc(r.link.key), host, name: r.link.name }
   },
 }

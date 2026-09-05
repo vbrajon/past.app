@@ -1,28 +1,49 @@
-// Hosted entry: `<handle>.<APEX>` → that account's Durable Object; the apex serves
-// the marketing site and whatever layers register (fleet.ts: /_admin). Drop the
-// `export * from "./fleet"` line and the FLEET binding for a one-drive worker.
+// Hosted entry. Accounts live at `<APEX>/<handle>/…`: the worker strips the handle,
+// forwards to that account's Durable Object with `x-handle`, and remembers the handle
+// in a cookie so `<APEX>/` opens this device's drive. Every other host under the apex
+// is an alias: `drive.<APEX>/<h>` → `/<h>`, `photos.<APEX>/<h>` → `/<h>/photos`.
+// Drop `export * from "./fleet"` and the FLEET binding for a one-drive worker.
 import hostJs from "./host.js"
+import { PAGE, wellKnown } from "../authz"
 import { Authz, handleOf, layers, type Env } from "./account"
 
 export { Authz }
 export * from "./fleet"
 
+const COOKIE = /(?:^|;\s*)handle=([a-z0-9-]+)/
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url)
-    if (url.hostname === `box.${env.APEX}`) return Response.redirect(`https://drive.${env.APEX}${url.pathname}${url.search}`, 308)
+    if (url.hostname !== env.APEX) {
+      const sub = url.hostname.endsWith(`.${env.APEX}`) ? url.hostname.slice(0, -env.APEX.length - 1) : ""
+      const h = handleOf(url.pathname)
+      const path = sub === "photos" && h ? `/${h}/photos` : url.pathname
+      return Response.redirect(`https://${env.APEX}${path}${url.search}`, 308)
+    }
     for (const l of layers) {
       const r = await l.route?.(req, env, url)
       if (r) return r
     }
-    if (url.hostname === env.APEX || url.hostname === `www.${env.APEX}`) {
-      if (url.pathname === "/") return Response.redirect(`https://${env.APEX}/marketing/`, 302)
-      if (/^\/(marketing|board)\//.test(url.pathname)) return env.ASSETS.fetch(new Request(new URL(url.pathname.endsWith("/") ? `${url.pathname}index.html` : url.pathname, `https://${env.APEX}`)))
-      return Response.json({ error: "no such route" }, { status: 404 })
+    const known = wellKnown(req.method, url.pathname)
+    if (known) return known
+    if (url.pathname === "/") {
+      const mine = req.headers.get("cookie")?.match(COOKIE)?.[1]
+      return Response.redirect(`https://${env.APEX}${mine && handleOf(`/${mine}`) ? `/${mine}` : "/marketing/"}`, 302)
     }
-    const handle = handleOf(url.hostname, env.APEX)
+    if (/^\/(marketing|board)\//.test(url.pathname)) {
+      return env.ASSETS.fetch(new Request(new URL(url.pathname.endsWith("/") ? `${url.pathname}index.html` : url.pathname, url.origin)))
+    }
+    const handle = handleOf(url.pathname)
     if (!handle) return Response.json({ error: "no such drive" }, { status: 404 })
-    if (url.pathname === "/host.js") return new Response(hostJs, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" } })
-    return env.AUTHZ.get(env.AUTHZ.idFromName(handle)).fetch(req)
+    const rest = url.pathname.slice(handle.length + 1) || "/"
+    if (rest === "/host.js") return new Response(hostJs, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" } })
+    const inner = new Request(new URL(rest + url.search, url.origin), req)
+    inner.headers.set("x-handle", handle)
+    const res = await env.AUTHZ.get(env.AUTHZ.idFromName(handle)).fetch(inner)
+    if (!PAGE[rest] || !res.ok) return res
+    const out = new Response(res.body, res)
+    out.headers.append("set-cookie", `handle=${handle}; Path=/; Max-Age=31536000; Secure; SameSite=Lax`)
+    return out
   },
 }

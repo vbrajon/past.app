@@ -5,13 +5,15 @@
   "compatibility_flags": ["nodejs_compat"],
   "account_id": "3d3f46827085de8edf79447130568aa4",
   "workers_dev": false,
-  // past.app/* stays off this Worker while another site holds the apex; admin lives on fleet.past.app (needs its DNS record).
+  // The apex serves accounts at past.app/<handle>; every other host under the zone is a 308 alias.
   "routes": [
+    { "pattern": "past.app/*", "zone_name": "past.app" },
+    { "pattern": "*.past.app/*", "zone_name": "past.app" },
     { "pattern": "drive.past.app", "custom_domain": true },
-    { "pattern": "box.past.app", "custom_domain": true },
-    { "pattern": "*.past.app/*", "zone_name": "past.app" }
+    { "pattern": "box.past.app", "custom_domain": true }
   ],
-  "vars": { "APEX": "past.app" },
+  // OWNER: the handle the WEBDAV_* secrets place when it has no stored placement (the original drive).
+  "vars": { "APEX": "past.app", "OWNER": "vbrajon" },
   // Secrets, `wrangler secret put <NAME>`:
   //   WEBDAV_URL, WEBDAV_USER, WEBDAV_PASS  · placement of accounts without a stored one (the original drive)
   //   HETZNER_TOKEN, ADMIN_TOKEN            · fleet.ts only
