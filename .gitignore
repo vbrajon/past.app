@@ -3,7 +3,7 @@
 .dev.vars
 
 # experiments
-tools/
+data/
 mockups/
 
 # builds and tool caches
