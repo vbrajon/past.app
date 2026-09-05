@@ -40,7 +40,7 @@ const PARALLEL = 4
 
 // First path segment that may be a handle: lowercase label, not a route the apex means
 // something else by (worker paths, core routes, app files, alias hosts).
-export const RESERVED = ["marketing", "board", "design", "importer", "vendor", "photos", "files", "drive", "s", "o", "t", "j", "x", "health", "store", "challenge", "register", "enroll", "login", "envelope", "creds", "cred", "recovery", "recover", "sign", "share", "ls", "fleet", "www", "box", "host"]
+export const RESERVED = ["marketing", "board", "design", "importer", "vendor", "photos", "files", "drive", "s", "o", "t", "j", "x", "health", "store", "challenge", "register", "enroll", "login", "envelope", "creds", "cred", "recovery", "recover", "sign", "share", "ls", "fleet", "www", "box", "copy", "host", "img", "variants", "api", "models"]
 export function handleOf(pathname: string): string | null {
   const seg = pathname.split("/")[1] ?? ""
   return /^[a-z0-9][a-z0-9-]{0,31}$/.test(seg) && !RESERVED.includes(seg) && !/\.(js|css|svg|html|json)$/.test(seg) ? seg : null

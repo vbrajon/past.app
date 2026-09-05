@@ -17,6 +17,9 @@ export default {
     const url = new URL(req.url)
     if (url.hostname !== env.APEX) {
       const sub = url.hostname.endsWith(`.${env.APEX}`) ? url.hostname.slice(0, -env.APEX.length - 1) : ""
+      // Another product (the Clipboard, Pages project `pastx`): this worker owns the hostname's DNS
+      // as a custom domain and hands the request over; its own API routes on copy.* are more specific and win.
+      if (sub === "copy") return fetch(new Request(`https://pastx.pages.dev${url.pathname}${url.search}`, req))
       const h = handleOf(url.pathname)
       const path = sub === "photos" && h ? `/${h}/photos` : url.pathname
       return Response.redirect(`https://${env.APEX}${path}${url.search}`, 308)
