@@ -5,7 +5,7 @@
   "compatibility_flags": ["nodejs_compat"],
   "account_id": "3d3f46827085de8edf79447130568aa4",
   "workers_dev": false,
-  // past.app/* stays off this Worker until the marketing site moves here; /_admin is unreachable meanwhile.
+  // past.app/* stays off this Worker while another site holds the apex; admin lives on fleet.past.app (needs its DNS record).
   "routes": [
     { "pattern": "drive.past.app", "custom_domain": true },
     { "pattern": "box.past.app", "custom_domain": true },

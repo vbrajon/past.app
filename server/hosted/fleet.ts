@@ -14,6 +14,7 @@ export type Job = Omit<JobRow, "to" | "from"> & { to: Placement; from: Placement
 export type Advice = { handle: string; from: number; to: number; bytes: number }
 
 const HIGH = 0.85, TARGET = 0.8, SPARE = 2, MEASURE_MS = 24 * 3600_000, PURGE_MS = 30 * 86400_000
+const RESERVED = ["fleet", "www", "box"] // hosts the worker means something else by
 const err = (status: number, message: string) => Object.assign(new Error(message), { status })
 
 // New account: the box with the most free bytes that still has sub-accounts to give.
@@ -88,17 +89,19 @@ export class Fleet extends DurableObject<FleetEnv> {
     const job = this.jobs().find((j) => j.handle === handle)
     return { handle, box: box?.name ?? String(a.box), bytes: a.bytes, files: a.files, at: a.at, moving: !!job && job.phase !== "done" }
   }
-  async create(handle: string, boxId?: number): Promise<{ handle: string; box: string; url: string }> {
-    if (!handleOf(`${handle}.${this.env.APEX}`, this.env.APEX)) throw err(400, "bad handle")
+  // The claim link is shown once; whoever opens it first registers the first passkey.
+  async create(handle: string, boxId?: number): Promise<{ handle: string; box: string; url: string; claim: string }> {
+    if (!handleOf(`${handle}.${this.env.APEX}`, this.env.APEX) || RESERVED.includes(handle)) throw err(400, "bad handle")
     if (this.sql.exec(`SELECT 1 FROM account WHERE handle = ?`, handle).toArray().length) throw err(409, "handle taken")
     if ((await this.authz(handle).status()).placed) throw err(409, "handle placed outside the fleet")
     const boxes = await this.refreshBoxes()
     const box = boxId ? boxes.find((b) => b.id === boxId) : pick(boxes, this.accounts())
     if (!box) throw err(boxId ? 404 : 507, boxId ? "no such box" : "no box with room")
     const { sub, placement } = await this.subaccount(box.id, handle)
-    await this.authz(handle).place(placement)
+    const claim = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("base64url")
+    await this.authz(handle).place(placement, claim)
     this.sql.exec(`INSERT INTO account (handle, box, sub, created) VALUES (?, ?, ?, ?)`, handle, box.id, sub, Date.now())
-    return { handle, box: box.name, url: `https://${handle}.${this.env.APEX}` }
+    return { handle, box: box.name, url: `https://${handle}.${this.env.APEX}/?claim=${claim}`, claim }
   }
   // Every job transition runs under one queue: an outgoing RPC does not hold the DO's
   // input gate, so tick and cancel would otherwise interleave around their awaits.
@@ -235,7 +238,7 @@ export class Fleet extends DurableObject<FleetEnv> {
 
 layers.push({
   async route(req, env, url) {
-    if (url.hostname !== env.APEX || !url.pathname.startsWith("/_admin/")) return null
+    if (url.hostname !== `fleet.${env.APEX}` || !url.pathname.startsWith("/_admin/")) return null
     const fleet = env as FleetEnv // binding declared in wrangler.jsonc next to this file
     return fleet.FLEET.get(fleet.FLEET.idFromName("fleet")).fetch(req)
   },

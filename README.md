@@ -187,8 +187,10 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
   - your own credential cannot be deleted (409); rotate it with `POST /recovery` on the same slot. One concurrent rotation wins (`rev` compared under `withCreds`), and the winner gets a token for the new revision
 
 - **Fleet** · one DO, SQLite: accounts, jobs; boxes read from the Hetzner API, no box registry to maintain
-  - `POST /_admin/accounts` picks the box with the most free bytes that still has sub-accounts (2 spare), creates the sub-account, places the DO
-  - `GET /_admin/fleet` = boxes, accounts, jobs, `advice`: a box past 85 % sheds the smallest account that brings it under 80 %. A human runs `POST /_admin/move`; nothing moves on its own
+  - admin = `fleet.past.app/_admin/*`, one `ADMIN_TOKEN` bearer; `fleet`, `www`, `box` are reserved handles. Operator surface = `bun tools/fleet.ts` (`ls`, `create`, `move`, `cancel`, `measure`, `tick`), no UI
+  - `create <handle>` picks the box with the most free bytes that still has sub-accounts (2 spare), creates the sub-account, places the DO with a **claim** token and prints the link once
+  - claim: `/?claim=<token>` sets an HttpOnly cookie; `/challenge?type=create` and `POST /register` require it until the first passkey lands. Layer-only: the client is unchanged, the core's `already set up` takes over after
+  - `GET /_admin/fleet` = boxes, accounts, jobs, `advice`: a box past 85 % sheds the smallest account that brings it under 80 %. A human runs `move`; nothing moves on its own
   - usage: nightly `usage()` per account = one `list("")` over its sub-account, no client trust, no VM
   - billing hooks (Stripe) not wired yet; `advice` and usage are the inputs
 
