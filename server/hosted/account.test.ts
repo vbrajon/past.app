@@ -101,3 +101,30 @@ test("frozen DO answers 503 to every request, unplaced 404", async () => {
   expect(r.status).toBe(503)
   expect(r.headers.get("retry-after")).toBe("30")
 })
+
+test("claim: first-passkey routes need the cookie the claim link sets; a successful register burns it", async () => {
+  const ctx = fakeCtx()
+  const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } as unknown as Fetcher, AUTHZ: {} as never, APEX: "past.app" }
+  const authz = new Authz(ctx as never, env)
+  await authz.place({ box: "1", url: "https://claim", user: "u", pass: "p" }, "tok3n")
+  const at = (path: string, init?: RequestInit) => authz.fetch(new Request(`https://new.past.app${path}`, init))
+
+  expect((await at("/challenge?type=create")).status).toBe(401)
+  expect((await at("/register", { method: "POST", body: "{}" })).status).toBe(401)
+  expect((await at("/challenge?type=get")).status).toBe(200) // only the first-passkey routes are gated
+  expect((await at("/?claim=wrong")).status).toBe(401)
+
+  const link = await at("/?claim=tok3n")
+  expect(link.status).toBe(302)
+  const cookie = link.headers.get("set-cookie")!.split(";")[0]!
+  expect(cookie).toBe("claim=tok3n")
+  expect((await at("/challenge?type=create", { headers: { cookie } })).status).toBe(200)
+  const bad = await at("/register", { method: "POST", body: "{}", headers: { cookie } })
+  expect(bad.status).toBe(500) // core rejects an empty body; the claim survives a failed register
+  expect((await at("/challenge?type=create")).status).toBe(401)
+
+  // Once a passkey exists the core itself refuses `create`, claim or not.
+  await memStore("https://claim").put(".auth/state.json", bytes(`{"k":{"pub":"AA","label":"t","counter":0,"at":0}}`))
+  const authz2 = new Authz(ctx as never, env)
+  expect((await authz2.fetch(new Request("https://new.past.app/challenge?type=create", { headers: { cookie } }))).status).toBe(401)
+})

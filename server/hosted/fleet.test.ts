@@ -72,7 +72,9 @@ test("move: copy until idle, freeze + final copy, cut over when verified, purge 
   const fleet = new Fleet(fakeCtx() as never, env)
   stubs.alice = { placed: false, box: undefined, frozen: false, copy: null, calls: [] }
   const created = await fleet.create("alice")
-  expect(created).toEqual({ handle: "alice", box: "hel-1", url: "https://alice.past.app" })
+  expect(created).toMatchObject({ handle: "alice", box: "hel-1" })
+  expect(created.url).toBe(`https://alice.past.app/?claim=${created.claim}`)
+  expect(created.claim.length).toBeGreaterThanOrEqual(32)
   expect(stubs.alice!.calls).toEqual(["place 20"])
   expect(stubs.alice!.placement).toMatchObject({ box: "20", url: "https://u-alice.box20", user: "u-alice" })
 
@@ -191,6 +193,7 @@ test("cancel thaws, purges the half-copied target and drops its sub-account", as
 test("create refuses bad handles, taken handles and handles placed outside the fleet", async () => {
   const fleet = new Fleet(fakeCtx() as never, env)
   await expect(fleet.create("Bad_Handle")).rejects.toMatchObject({ status: 400 })
+  await expect(fleet.create("fleet")).rejects.toMatchObject({ status: 400 }) // reserved: the admin host
   await expect(fleet.create("drive")).rejects.toMatchObject({ status: 409 }) // stub defaults to placed
 })
 

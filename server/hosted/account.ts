@@ -3,6 +3,7 @@
 // place, usage, copy — a layer (fleet.ts) decides when to call them. Without a
 // stored placement the WEBDAV_* secrets place the account: one drive, as before.
 import { DurableObject } from "cloudflare:workers"
+import { timingSafeEqual } from "node:crypto"
 import { createAuthz, PAGE, pruneExpired, type Authz as Core, type AuthzKv } from "../authz"
 import type { BlobStore } from "../store"
 import { webdavStore } from "../webdav"
@@ -62,6 +63,11 @@ async function digest(store: BlobStore, key: string): Promise<string> {
   return Buffer.from(await crypto.subtle.digest("SHA-256", await r.arrayBuffer())).toString("base64")
 }
 
+function same(a: string, b: string): boolean {
+  const x = Buffer.from(a), y = Buffer.from(b)
+  return x.length === y.length && timingSafeEqual(x, y)
+}
+
 export class Authz extends DurableObject<Env> {
   private impl: Promise<Core> | null = null
   private readonly kv: AuthzKv
@@ -107,6 +113,26 @@ export class Authz extends DurableObject<Env> {
     })
     const core = await this.impl
     if (await this.ctx.storage.getAlarm() == null) await this.ctx.storage.setAlarm(Date.now() + 60_000)
+    // A fresh account is claimed by whoever holds its claim token: the link sets a cookie,
+    // the two first-passkey routes require it. The first successful register burns it.
+    const claim = await this.ctx.storage.get<string>("claim")
+    if (claim) {
+      const given = url.searchParams.get("claim")
+      if (given && url.pathname === "/") {
+        if (!same(given, claim)) return Response.json({ error: "bad claim" }, { status: 401 })
+        return new Response(null, { status: 302, headers: { location: "/", "set-cookie": `claim=${claim}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=86400` } })
+      }
+      const firstPasskey = (url.pathname === "/challenge" && url.searchParams.get("type") === "create") || (req.method === "POST" && url.pathname === "/register")
+      if (firstPasskey) {
+        const cookie = req.headers.get("cookie")?.match(/(?:^|;\s*)claim=([^;]+)/)?.[1] ?? ""
+        if (!same(cookie, claim)) return Response.json({ error: "claim required" }, { status: 401 })
+        if (url.pathname === "/register") {
+          const res = await core.fetch(req)
+          if (res.ok) await this.ctx.storage.delete("claim")
+          return res
+        }
+      }
+    }
     if (url.pathname !== "/_account") return core.fetch(req)
     try { await core.session(req) }
     catch (e) {
@@ -127,11 +153,11 @@ export class Authz extends DurableObject<Env> {
   // Returns the placement it replaces, so a layer can purge it later. Idempotent:
   // placing the current placement again returns the same `previous`, so a caller
   // whose first reply was lost can retry and still learn what to purge.
-  async place(p: Placement): Promise<Placement | undefined> {
+  async place(p: Placement, claim?: string): Promise<Placement | undefined> {
     const cur = await this.ctx.storage.get<Placement>("placement")
     if (cur && cur.url === p.url && cur.user === p.user) return this.ctx.storage.get<Placement>("previous")
     const prev = await this.placement()
-    await this.ctx.storage.put(prev ? { placement: p, previous: prev } : { placement: p })
+    await this.ctx.storage.put({ placement: p, ...(prev ? { previous: prev } : {}), ...(claim ? { claim } : {}) })
     await this.ctx.storage.delete(["frozen", "copy"])
     this.impl = null
     return prev
