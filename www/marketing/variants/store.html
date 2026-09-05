@@ -1,0 +1,65 @@
+<div class="v" id="store-a"><span class="tag">STORE · A</span>
+  <p class="note">2+2 grid</p>
+  <section>
+    <h3 class="h3">Where your bytes live is your call.</h3>
+    <div class="grid parts">
+      <div class="card tall bottom"><div class="art"><img src="img/globe.png" alt=""></div><h5>Hosted, in Germany</h5><p>One Hetzner Storage Box, one sub-account per customer, $5/TB. We hold the box, not the keys.</p></div>
+      <div class="card tall bottom"><div class="art"><img src="img/snapshot.png" alt=""></div><h5>30 days of history</h5><p>A snapshot a day, trash for 30 days, every change in a journal. Restore one file or revert the whole day.</p></div>
+      <div class="card bottom"><div class="art"><img src="img/loop.png" alt=""></div><h5>No server at home</h5><p>Nothing needs to stay on. Phones talk to the store directly.</p></div>
+      <div class="card bottom"><div class="art"><img src="img/volumes.png" alt=""></div><h5>Your own store</h5><p>Point Past at your Storage Box, S3, R2, B2 or a folder on a NAS. The authorizer signs; it never proxies bytes.</p></div>
+    </div>
+  </section>
+</div>
+
+<div class="v" id="store-b"><span class="tag">STORE · B</span>
+  <p class="note">hosted / your own toggle</p>
+  <section>
+    <h3 class="h3">Ours or yours.<span>Same app, same keys, your choice.</span></h3>
+    <div class="toggle"><span class="on">Hosted by us</span><span>Your own bucket</span></div>
+    <div class="grid g3">
+      <div class="card"><h5>Germany</h5><p>Hetzner Storage Box, Falkenstein. One sub-account with your name on it. Snapshots on.</p><div class="art"><img src="img/globe.png" alt=""></div></div>
+      <div class="card"><h5>$5 per TB</h5><p>Billed on usage, floor 1 TB. Annual is 10 months. 30-day trial.</p><div class="art"><img src="img/cube-green.png" alt=""></div></div>
+      <div class="card"><h5>Leave with a copy</h5><p>Your sub-account speaks WebDAV. rclone it out any day.</p><div class="art"><img src="img/feat-nodb.png" alt=""></div></div>
+    </div>
+  </section>
+</div>
+
+<div class="v" id="store-c"><span class="tag">STORE · C</span>
+  <p class="note">diagram, tech</p>
+  <section>
+    <h3 class="h3">Nothing in the middle.</h3>
+    <div class="split" style="grid-template-columns:1fr 416px">
+      <div class="code" style="border-left:0;border-right:1px solid var(--line)">
+        <div class="dots"><i></i><i></i><i></i></div>
+<pre>  iPhone ─┐                              ┌─ MacBook
+    │  <span class="g">encrypt</span>          <span class="g">decrypt</span>  │
+    ▼                              ▼
+     ┌──────────────────────────────────────┐
+     │  your store · Storage Box / S3 / fs  │   blobs, sizes, dates
+     └──────────────────────────────────────┘
+                  ▲
+            <span class="y">authorizer</span>
+     passkey in · signed URL out
+     never proxies · never sees a key</pre>
+      </div>
+      <div class="list">
+        <div><h5>No proxy</h5><p>Bytes go device ↔ store. The authorizer only signs requests.</p></div>
+        <div><h5>No database</h5><p>An append-only journal in the store is the truth. The index is a cache.</p></div>
+        <div><h5>No machine at home</h5><p>Nothing of yours stays on. Ever.</p></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="v" id="store-d"><span class="tag">STORE · D</span>
+  <p class="note">v1</p>
+  <section>
+    <h3 class="h3"><span>More than a folder.</span>The parts that make it a drive.</h3>
+    <div class="grid parts">
+      <div class="card tall bottom"><div class="art"><img src="img/snapshot.png" alt=""></div><h5>Daily snapshots</h5><p>First compaction of the day writes one. 30 kept. That is the time-travel window.</p></div>
+      <div class="card tall bottom"><div class="art"><img src="img/globe.png" alt=""></div><h5>Your store, your region</h5><p>Storage Box in Falkenstein or Helsinki, S3 in any region, or a NAS in your living room.</p></div>
+      <div class="card bottom"><div class="art"><img src="img/loop.png" alt=""></div><h5>Files are the truth</h5><p>No database. Index, thumbnails, vectors are disposable caches, rebuilt from the journal.</p></div>
+      <div class="card bottom"><div class="art"><img src="img/volumes.png" alt=""></div><h5>Trash, 30 days</h5><p><code>rm</code> moves the entry, the bytes stay. They die only once nothing references them for 30 days.</p></div>
+    </div>
+  </section>
+</div>

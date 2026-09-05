@@ -1,0 +1,46 @@
+<div class="v" id="pillars-a"><span class="tag">PILLARS · A</span>
+  <section>
+    <h3 class="h3">Three things a cloud should promise.<span>None of the big ones do.</span></h3>
+    <div class="grid g3">
+      <div class="card"><h5>They can't read it</h5><p>One key per file, generated on your phone, wrapped under a master key that never leaves your devices. The host stores blobs, sizes and dates.</p><div class="art"><img src="img/feat-encrypt.png" alt=""></div></div>
+      <div class="card"><h5>You can leave</h5><p>Your files are objects in a store: ours, a Hetzner Storage Box, or an S3 bucket you own. The format is documented. Leaving is <code>cp</code>.</p><div class="art"><img src="img/feat-nodb.png" alt=""></div></div>
+      <div class="card"><h5>It still feels like a disk</h5><p>iPhone and Android mount it in the Files app. Mac and Windows mount it over WebDAV. No sync folder, no upload button.</p><div class="art"><img src="img/feat-devices.png" alt=""></div></div>
+    </div>
+  </section>
+</div>
+
+<div class="v" id="pillars-b"><span class="tag">PILLARS · B</span>
+  <p class="note">four "no"s</p>
+  <section>
+    <h3 class="h3">Four things Past doesn't have.</h3>
+    <div class="grid g4">
+      <div class="card"><h5 class="mono">No reading</h5><p>Encrypted on the device. The host sees blobs, sizes, dates.</p></div>
+      <div class="card"><h5 class="mono">No password</h5><p>Face ID or Touch ID on each device. A paper code in a drawer.</p></div>
+      <div class="card"><h5 class="mono">No server</h5><p>Nothing of yours stays on. Phones talk to the store directly.</p></div>
+      <div class="card"><h5 class="mono">No lock-in</h5><p>Plain objects in a bucket you can point rclone at. Leaving is a copy.</p></div>
+    </div>
+  </section>
+</div>
+
+<div class="v" id="pillars-c"><span class="tag">PILLARS · C</span>
+  <p class="note">problem / solution</p>
+  <section>
+    <h3 class="h3">What you give up with iCloud.<span>What you get back.</span></h3>
+    <div class="two">
+      <div class="bad"><h4>The big clouds</h4><ul><li>Photos scanned for faces, places, text. Readable by the company and by court order.</li><li>Leaving is an export request and a weekend of zips.</li><li>Price goes up; the files are hostage.</li><li>Your account is your password. Phish it, lose everything.</li></ul></div>
+      <div class="good"><h4>Past</h4><ul><li>Encrypted on the phone. The host stores blobs, sizes, dates.</li><li>Leaving is copying a bucket. The format is documented.</li><li>Your own Storage Box or S3 if you want. Price is Hetzner's.</li><li>Face ID per device. A paper code. Nothing to phish.</li></ul></div>
+    </div>
+  </section>
+</div>
+
+<div class="v" id="pillars-d"><span class="tag">PILLARS · D</span>
+  <p class="note">v1 wording, technical</p>
+  <section>
+    <h3 class="h3">Private by construction.<span>Yours by design.</span></h3>
+    <div class="grid g3">
+      <div class="card"><h5 class="mono">Encrypted before it leaves</h5><p>One key per file, AES-GCM, 64 KiB chunks. File keys wrapped under one master key. Plaintext exists on your device only.</p><div class="art"><img src="img/feat-encrypt.png" alt=""></div></div>
+      <div class="card"><h5 class="mono">No database. No gateway.</h5><p>Files are the truth. The store holds opaque objects and an append-only journal. The index is a cache; lose it, replay it.</p><div class="art"><img src="img/feat-nodb.png" alt=""></div></div>
+      <div class="card"><h5 class="mono">Every device, one tree</h5><p>iPhone and Android mount it as a disk. Mac, Windows and Linux mount WebDAV. The web app runs everywhere else.</p><div class="art"><img src="img/feat-devices.png" alt=""></div></div>
+    </div>
+  </section>
+</div>

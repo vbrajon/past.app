@@ -1,0 +1,14 @@
+<div class="v" id="security-a"><span class="tag">SECURITY · A</span>
+  <p class="note">v1</p>
+  <section>
+    <div class="head">
+      <h3 class="h3">Built so the host cannot read.<span>Your keys. Your store. Your call.</span></h3>
+      <a class="btn ghost" href="https://github.com/vbrajon/drive#decisions">Read the doctrine ↗</a>
+    </div>
+    <div class="grid g3">
+      <div class="card"><h5>Keys never leave your device</h5><p>The master key is unwrapped by a passkey, on the device. The authorizer hands out access tokens; it never sees a key.</p><div class="art"><img src="img/secrets.png" alt=""></div></div>
+      <div class="card"><h5>Bring your own store</h5><p>Folder, Storage Box, S3. The authorizer signs, never proxies. No decrypting gateway, no doubled bandwidth.</p><div class="art"><img src="img/cube-green.png" alt=""></div></div>
+      <div class="card"><h5 class="mono">What the host can see</h5><p>Object ids, sizes, dates. On shares, reader IPs. Nothing else.</p><div class="chips"><span>AES-256-GCM</span><span>WebAuthn PRF</span><span>DRV1 open format</span></div></div>
+    </div>
+  </section>
+</div>

@@ -1,0 +1,41 @@
+<div class="v" id="share-a"><span class="tag">SHARE · A</span>
+  <section>
+    <h3 class="h3">Share a folder. Keep the keys.</h3>
+    <div class="grid g3">
+      <div class="card"><h5>A link</h5><p>The key rides in the link after <code>#</code>; the host never receives it. It sees an id and the reader's IP, nothing else.</p><div class="art"><img src="img/loop.png" alt=""></div></div>
+      <div class="card"><h5>A password</h5><p>Optional. The link alone opens nothing.</p><div class="art"><img src="img/cube-green.png" alt=""></div></div>
+      <div class="card"><h5>A follow</h5><p>Paste someone's link into your drive; it appears under <code>/Shared</code>, read-only, kept fresh.</p>
+        <div class="term" style="margin-top:auto"><div class="dots"><i></i><i></i><i></i></div><pre>$ past share Photos/2024/Corsica --password
+<span class="g">https://drive.past.app/s/8f3a2c#k=…</span>
+expires: never   readers: 0</pre></div></div>
+    </div>
+  </section>
+</div>
+
+<div class="v" id="share-b"><span class="tag">SHARE · B</span>
+  <p class="note">one sentence per fact</p>
+  <section>
+    <h3 class="h3">Sharing, honestly.</h3>
+    <div class="manifesto">
+      <div><span>link</span>One link, one folder or album. The key is in the link. The host never gets it.</div>
+      <div><span>password</span>Optional. Derived on the reader's device, 200 000 rounds. We never see it.</div>
+      <div><span>follow</span>Paste a friend's link into your drive. It shows up under <code>/Shared</code>, read-only, refreshed every minute.</div>
+      <div><span>revoke</span>Closes the door. Does not un-read what was read. We do not pretend otherwise.</div>
+    </div>
+  </section>
+</div>
+
+<div class="v" id="share-c"><span class="tag">SHARE · C</span>
+  <p class="note">v1</p>
+  <section>
+    <h3 class="h3">Sharing without a middleman.<span>The key travels in the link. The host never holds it.</span></h3>
+    <div class="grid g3">
+      <div class="card"><h5>Share a link</h5><p><code>https://…/s/&lt;id&gt;#&lt;key&gt;</code>. The host learns opaque ids and reader IPs. Not names, not bytes.</p><div class="art"><img src="img/ssh.png" alt=""></div></div>
+      <div class="card"><h5>Add a password</h5><p>Sealing key derived with PBKDF2, 200 000 rounds. The recipient types it once.</p><div class="art"><img src="img/vscode.png" alt=""></div></div>
+      <div class="card"><h5>Follow a share</h5><p>Mount someone's link under <code>/Shared</code>. Read-only. One GET per minute keeps it fresh.</p>
+        <div class="term"><div class="dots"><i></i><i></i><i></i></div><pre>$ past share Photos/2024/Corsica --password
+<span class="g">https://drive.past.app/s/8f3a2c#k=…</span>
+expires: never   readers: 0</pre></div></div>
+    </div>
+  </section>
+</div>
