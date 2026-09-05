@@ -111,7 +111,7 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
 - **One store, three drivers** · `STORE=s3|fs|webdav`, no dual-mount
   - switching store = copy the objects
   - `s3`: presign, client↔bucket, `S3_*`
-  - `fs`: authorizer pumps `/o/` with 5 min caps, `DRIVE_ROOT` (default `.data`)
+  - `fs`: authorizer pumps `/o/` with 5 min caps, `DRIVE_ROOT` required
   - `webdav`: shell talks WebDAV after `GET /store`; bun `/o/` for bare web and `.auth`; `WEBDAV_URL` `WEBDAV_USER` `WEBDAV_PASS`
 
 - **DRV1** · `"DRV1" | nonce | fileKey under wrap | AES-GCM 64 KiB chunks`
