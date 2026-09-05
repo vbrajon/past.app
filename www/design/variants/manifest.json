@@ -1,0 +1,16 @@
+[
+  {
+    "id": "palette",
+    "title": "Palette",
+    "global": true
+  },
+  {
+    "id": "device",
+    "title": "Device",
+    "global": true
+  },
+  {
+    "id": "design",
+    "title": "Design"
+  }
+]

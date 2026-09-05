@@ -1,0 +1,74 @@
+/* Board chrome. Shared by every board; the shell adds its own <name>/board.css for block compaction. */
+body.board { --bg: #0a0a0a; --fg: #fff; --muted: #8c8c8c; --body: #a2a2a2; --line: #232323; --green: #2ecc71; --mono: "Geist Mono", "Berkeley Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
+body.board { padding-left: 200px; }
+body.folded { padding-left: 0; }
+body.folded .idx { transform: translateX(-100%); }
+#fold { position: fixed; z-index: 21; left: 200px; top: 8px; width: 22px; height: 22px; border: 1px solid var(--line); border-left: 0; border-radius: 0 4px 4px 0; background: var(--bg); color: var(--muted); font: 14px var(--mono); cursor: pointer; padding: 0; }
+body.folded #fold { left: 0; }
+.v.hidden { padding: 14px 32px; opacity: .55; border-style: dotted; }
+.v.hidden > :not(.tags) { display: none; }
+.v.hidden .tag::after { content: " · removed"; }
+.v.hidden .rm::before { content: "↺ click to restore"; }
+.idx a.hidden { text-decoration: line-through; opacity: .5; }
+.idx { transition: transform .15s; position: fixed; left: 0; top: 0; bottom: 0; width: 200px; border-right: 1px solid var(--line); display: flex; flex-direction: column; font-family: var(--mono); font-size: 11px; background: var(--bg); z-index: 20; }
+.idx .list { flex: 1; overflow-y: auto; padding: 16px 12px; }
+.idx h6 { margin: 12px 0 4px; color: var(--muted); font: inherit; text-transform: uppercase; }
+.idx .g:not(.global) > h6 { cursor: grab; touch-action: none; user-select: none; }
+.idx .drag { opacity: .5; }
+.idx .picks pre a:not(.global) { cursor: grab; touch-action: none; user-select: none; }
+.idx .picks pre a.global { color: var(--muted); }
+
+.idx a { display: flex; align-items: center; padding: 3px 6px; color: var(--body); }
+.idx a.on { color: var(--green); }
+.idx a.star { color: #e0a92e; }
+.idx .picks { flex: none; border-top: 1px solid var(--line); padding: 10px 12px 12px; background: var(--bg); }
+.idx .picks kbd { float: right; font: inherit; opacity: .6; }
+.idx .picks pre { font-size: 11px; color: var(--green); white-space: pre-wrap; max-height: 30vh; overflow-y: auto; margin: 0 0 8px; }
+.group { padding: 96px 0 0; }
+.group > .gh { font-family: var(--mono); font-size: 12px; text-transform: uppercase; color: var(--muted); border-top: 1px solid var(--line); padding-top: 16px; margin-bottom: 8px; }
+.group > .gh b { color: var(--fg); font-weight: 400; }
+.v { position: relative; border: 1px dashed #333; border-radius: 6px; margin: 32px 0; padding: 40px 32px 32px; scroll-margin-top: 24px; }
+.v.on { border-color: var(--green); }
+.v > .tags { position: absolute; top: -12px; left: 16px; display: flex; gap: 6px; }
+.v .tag, .v .star, .v .rm { font: 11px var(--mono); background: var(--bg); border: 1px solid #333; padding: 3px 8px; border-radius: 3px; color: var(--fg); cursor: pointer; user-select: none; }
+.v .star { color: var(--muted); }
+.v .star::before { content: "☆ click to star"; }
+.v .rm { color: var(--muted); }
+.v .rm::before { content: "✕ click to remove"; }
+.v.on .tag { border-color: var(--green); color: var(--green); }
+.v .tag::after { content: " · click to pick"; color: var(--muted); }
+.v.on .tag::after { content: " · picked"; }
+.v.star { border-color: #e0a92e; border-style: solid; }
+.v.star .star { color: #e0a92e; border-color: #e0a92e; }
+.v.star .star::before { content: "★ starred"; }
+body.live .v > .tags { display: none; }
+.v .note { font-family: var(--mono); font-size: 11px; color: var(--muted); margin: -24px 0 24px; }
+body.live .v[data-global] { display: none; }
+body.commenting, body.commenting * { cursor: crosshair !important; }
+.hovered { outline: 2px solid var(--green); outline-offset: 2px; }
+.pin { position: absolute; z-index: 15; width: 20px; height: 20px; margin: -10px 0 0 -10px; border-radius: 50% 50% 50% 0; background: var(--green); color: #000; border: 0; font: 500 11px var(--mono); cursor: pointer; }
+.pop { position: absolute; z-index: 16; width: 300px; background: #111; border: 1px solid var(--green); border-radius: 6px; padding: 10px; display: grid; gap: 8px; }
+.pop small { font: 11px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pop textarea { min-height: 70px; padding: 8px; font: 13px/1.5 var(--mono); color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; resize: vertical; outline: none; }
+.pop div { display: flex; justify-content: space-between; }
+.pop button { font: 11px var(--mono); color: var(--fg); background: #1a1a1a; border: 1px solid var(--line); border-radius: 3px; padding: 5px 10px; cursor: pointer; }
+.pop [data-ok] { background: var(--green); color: #000; border-color: var(--green); }
+.pop div span { display: flex; gap: 6px; }
+.pop [data-del] { padding: 5px 7px; color: var(--muted); }
+.pin { touch-action: none; }
+.pin.drag { pointer-events: none; opacity: .7; }
+.idx a::before { content: ""; order: 1; margin-left: 6px; }
+.idx a[data-n="0"]::before { margin: 0; }
+.idx a[data-n]:not([data-n="0"])::before { content: attr(data-n); display: inline-flex; align-items: center; justify-content: center; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: #262626; color: var(--fg); font-size: 9px; line-height: 1; }
+.idx a.cur { background: #1a1a1a; }
+.idx .picks pre a { color: var(--green); padding: 2px 6px; }
+.pin.done { background: transparent; color: var(--muted); border: 1px solid #444; }
+.idx .picks button { display: block; width: 100%; margin-top: 6px; padding: 6px 8px; text-align: left; font: 11px var(--mono); color: var(--fg); background: #1a1a1a; border: 1px solid var(--line); border-radius: 3px; cursor: pointer; }
+.idx .picks button:hover { border-color: var(--body); }
+.idx .picks button.on { color: #000; background: var(--green); border-color: var(--green); }
+/* live: picked blocks only, in board order, as the real page */
+body.live .wrap { display: flex; flex-direction: column; }
+body.live .group { display: contents; }
+body.live .group > .gh, body.live .v:not(.on), body.live .v > .tag, body.live .v .note { display: none; }
+body.live .v { border: 0; border-radius: 0; margin: 0; padding: 0; scroll-margin-top: 80px; } /* under the sticky nav */
+@media (max-width: 1000px) { body { padding-left: 0; } .idx { display: none; } }
