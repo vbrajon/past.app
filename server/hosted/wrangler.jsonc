@@ -1,0 +1,34 @@
+{
+  "name": "drive",
+  "main": "worker.ts",
+  "compatibility_date": "2026-08-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "account_id": "3d3f46827085de8edf79447130568aa4",
+  "workers_dev": false,
+  // past.app/* stays off this Worker until the marketing site moves here; /_admin is unreachable meanwhile.
+  "routes": [
+    { "pattern": "drive.past.app", "custom_domain": true },
+    { "pattern": "box.past.app", "custom_domain": true },
+    { "pattern": "*.past.app/*", "zone_name": "past.app" }
+  ],
+  "vars": { "APEX": "past.app" },
+  // Secrets, `wrangler secret put <NAME>`:
+  //   WEBDAV_URL, WEBDAV_USER, WEBDAV_PASS  · placement of accounts without a stored one (the original drive)
+  //   HETZNER_TOKEN, ADMIN_TOKEN            · fleet.ts only
+  "rules": [{ "type": "Text", "globs": ["**/host.js"], "fallthrough": false }],
+  "assets": {
+    "directory": "../../www",
+    "binding": "ASSETS",
+    "html_handling": "none"
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "AUTHZ", "class_name": "Authz" },
+      { "name": "FLEET", "class_name": "Fleet" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Authz"] },
+    { "tag": "v2", "new_sqlite_classes": ["Fleet"] }
+  ]
+}

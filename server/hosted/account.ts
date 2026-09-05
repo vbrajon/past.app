@@ -1,0 +1,211 @@
+// One Durable Object per hosted account: the authorizer core over a `placement`
+// (which Storage Box sub-account holds `t/<handle>`). Mechanisms only — freeze,
+// place, usage, copy — a layer (fleet.ts) decides when to call them. Without a
+// stored placement the WEBDAV_* secrets place the account: one drive, as before.
+import { DurableObject } from "cloudflare:workers"
+import { createAuthz, PAGE, pruneExpired, type Authz as Core, type AuthzKv } from "../authz"
+import type { BlobStore } from "../store"
+import { webdavStore } from "../webdav"
+
+export type Placement = { box: string; url: string; user: string; pass: string }
+export type Env = {
+  ASSETS: Fetcher
+  AUTHZ: DurableObjectNamespace<Authz>
+  APEX: string
+  WEBDAV_URL?: string
+  WEBDAV_USER?: string
+  WEBDAV_PASS?: string
+}
+// Layers register here at import time. `route` runs in the Worker before any DO,
+// `account` answers GET /_account for an unlocked session.
+export type Layer = {
+  route?(req: Request, env: Env, url: URL): Promise<Response | null>
+  account?(env: Env, handle: string): Promise<Record<string, unknown> | null>
+}
+export const layers: Layer[] = []
+
+// A copy job towards another placement. `idle` = the last pass found nothing to do;
+// `verified` = idle while frozen, so B is byte-for-byte A and the cutover is safe.
+export type Copy = { to: Placement; passes: number; idle: boolean; verified: boolean; copied: number; deleted: number; at: number }
+export type Status = { placed: boolean; box?: string; frozen: boolean; copy: Copy | null }
+
+// Immutable by name: never rewritten, only deleted. Presence + size proves them.
+// Everything else (.auth/*, .index, .keys, x/*, share/*, .seek*, t/*) is compared by hash once frozen.
+const IMMUTABLE = /^(o|j|s|ocr)\//
+const STEP_MS = 8 * 60_000
+const PARALLEL = 4
+
+export const handleOf = (hostname: string, apex: string): string | null => {
+  if (!hostname.endsWith(`.${apex}`)) return null
+  const label = hostname.slice(0, -apex.length - 1)
+  return /^[a-z0-9][a-z0-9-]{0,31}$/.test(label) ? label : null
+}
+
+export function envPlacement(env: Env): Placement | undefined {
+  if (!env.WEBDAV_URL || !env.WEBDAV_USER || !env.WEBDAV_PASS) return undefined
+  return { box: "env", url: env.WEBDAV_URL, user: env.WEBDAV_USER, pass: env.WEBDAV_PASS }
+}
+
+// n workers over `items` until `until`; returns how many were handled.
+export async function each<T>(items: T[], n: number, until: number, fn: (t: T) => Promise<void>): Promise<number> {
+  let i = 0
+  const worker = async () => {
+    while (i < items.length && Date.now() < until) await fn(items[i++]!)
+  }
+  await Promise.all(Array.from({ length: n }, worker))
+  return Math.min(i, items.length)
+}
+
+async function digest(store: BlobStore, key: string): Promise<string> {
+  const r = await store.get(key)
+  if (!r.ok) throw Object.assign(new Error(`GET ${key}: ${r.status}`), { status: r.status })
+  return Buffer.from(await crypto.subtle.digest("SHA-256", await r.arrayBuffer())).toString("base64")
+}
+
+export class Authz extends DurableObject<Env> {
+  private impl: Promise<Core> | null = null
+  private readonly kv: AuthzKv
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env)
+    this.kv = {
+      get: (key) => ctx.storage.get(key),
+      put: (key, value) => ctx.storage.put(key, value),
+      delete: async (key) => { await ctx.storage.delete(key) },
+      take: <T>(key: string) => ctx.storage.transaction(async (txn) => {
+        const v = await txn.get<T>(key)
+        if (v !== undefined) await txn.delete(key)
+        return v
+      }),
+      list: async (prefix, limit = 64) => [...(await ctx.storage.list({ prefix, limit })).keys()],
+    }
+  }
+
+  private async placement(): Promise<Placement | undefined> {
+    return (await this.ctx.storage.get<Placement>("placement")) ?? envPlacement(this.env)
+  }
+  // `kind: fs`: clients go through /o/ caps, the DO pumps ciphertext. The box never
+  // sees a client, so a frozen DO is the whole write fence.
+  private store(p: Placement): BlobStore {
+    return webdavStore({ url: p.url, user: p.user, pass: p.pass, info: { kind: "fs" } })
+  }
+
+  async fetch(req: Request): Promise<Response> {
+    const url = new URL(req.url)
+    const p = await this.placement()
+    if (!p) return Response.json({ error: "no such drive" }, { status: 404 })
+    if (await this.ctx.storage.get("frozen")) return Response.json({ error: "moving, retry" }, { status: 503, headers: { "retry-after": "30" } })
+    this.impl ??= createAuthz({
+      store: this.store(p),
+      origins: [`https://${url.hostname}`],
+      kv: this.kv,
+      serveWww: async (pathname) => {
+        const u = new URL(pathname, url.origin)
+        if (PAGE[u.pathname]) u.pathname = "/index.html"
+        const r = await this.env.ASSETS.fetch(new Request(u))
+        return r.status === 404 ? null : r
+      },
+    })
+    const core = await this.impl
+    if (await this.ctx.storage.getAlarm() == null) await this.ctx.storage.setAlarm(Date.now() + 60_000)
+    if (url.pathname !== "/_account") return core.fetch(req)
+    try { await core.session(req) }
+    catch (e) {
+      const status = e && typeof e === "object" && "status" in e && typeof e.status === "number" ? e.status : 500
+      return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status })
+    }
+    const handle = handleOf(url.hostname, this.env.APEX) ?? ""
+    for (const l of layers) {
+      const a = await l.account?.(this.env, handle)
+      if (a) return Response.json(a)
+    }
+    return Response.json({ error: "no such route" }, { status: 404 })
+  }
+  async status(): Promise<Status> {
+    const p = await this.placement()
+    return { placed: !!p, box: p?.box, frozen: !!(await this.ctx.storage.get("frozen")), copy: (await this.ctx.storage.get<Copy>("copy")) ?? null }
+  }
+  // Returns the placement it replaces, so a layer can purge it later. Idempotent:
+  // placing the current placement again returns the same `previous`, so a caller
+  // whose first reply was lost can retry and still learn what to purge.
+  async place(p: Placement): Promise<Placement | undefined> {
+    const cur = await this.ctx.storage.get<Placement>("placement")
+    if (cur && cur.url === p.url && cur.user === p.user) return this.ctx.storage.get<Placement>("previous")
+    const prev = await this.placement()
+    await this.ctx.storage.put(prev ? { placement: p, previous: prev } : { placement: p })
+    await this.ctx.storage.delete(["frozen", "copy"])
+    this.impl = null
+    return prev
+  }
+  async abort(): Promise<void> {
+    await this.ctx.storage.delete(["frozen", "copy"])
+  }
+  async freeze(on = true): Promise<void> {
+    if (on) await this.ctx.storage.put("frozen", true)
+    else await this.ctx.storage.delete("frozen")
+  }
+  async usage(): Promise<{ bytes: number; files: number } | null> {
+    const p = await this.placement()
+    if (!p) return null
+    let bytes = 0, files = 0
+    for (const e of await this.store(p).list("")) { bytes += e.size; files++ }
+    return { bytes, files }
+  }
+  async copyTo(to: Placement): Promise<void> {
+    await this.ctx.storage.put<Copy>("copy", { to, passes: 0, idle: false, verified: false, copied: 0, deleted: 0, at: Date.now() })
+    await this.ctx.storage.setAlarm(Date.now())
+  }
+  // Empty a placement this account no longer uses (the old box after a move).
+  async purge(p: Placement): Promise<number> {
+    const store = this.store(p)
+    const keys = (await store.list("")).map((e) => e.key)
+    await each(keys, 8, Infinity, (k) => store.delete(k))
+    return keys.length
+  }
+
+  async alarm(): Promise<void> {
+    await pruneExpired(this.kv)
+    const copy = await this.ctx.storage.get<Copy>("copy")
+    const more = copy ? await this.copyStep(copy) : false
+    await this.ctx.storage.setAlarm(Date.now() + (more ? 0 : 60_000))
+  }
+
+  // One bounded pass: copy what B lacks or has at another size; once frozen also
+  // delete what A dropped and re-copy mutable keys whose bytes differ. Returns
+  // true while another pass is needed; a pass that changed nothing is the proof.
+  private async copyStep(copy: Copy): Promise<boolean> {
+    const p = await this.placement()
+    if (!p) return false
+    const frozen = !!(await this.ctx.storage.get("frozen"))
+    const src = this.store(p), dst = this.store(copy.to)
+    const until = Date.now() + STEP_MS
+    const [a, b] = await Promise.all([src.list(""), dst.list("")])
+    const have = new Map(b.map((e) => [e.key, e.size]))
+    const keep = new Set(a.map((e) => e.key))
+    const work: string[] = []
+    const check: string[] = []
+    for (const e of a) {
+      if (have.get(e.key) !== e.size) work.push(e.key)
+      else if (frozen && !IMMUTABLE.test(e.key)) check.push(e.key)
+    }
+    const extra = frozen ? b.filter((e) => !keep.has(e.key)).map((e) => e.key) : []
+    let touched = 0
+    const checked = await each(check, PARALLEL, until, async (k) => {
+      const [x, y] = await Promise.all([digest(src, k), digest(dst, k)])
+      if (x !== y) work.push(k)
+    })
+    const copied = await each(work, PARALLEL, until, async (k) => {
+      const r = await src.get(k)
+      if (!r.ok || !r.body) throw Object.assign(new Error(`GET ${k}: ${r.status}`), { status: r.status })
+      await dst.put(k, r.body)
+      touched++
+    })
+    const deleted = await each(extra, PARALLEL, until, async (k) => { await dst.delete(k); touched++ })
+    const pending = work.length - copied + extra.length - deleted + check.length - checked
+    const idle = touched === 0 && pending === 0
+    await this.ctx.storage.put<Copy>("copy", {
+      ...copy, passes: copy.passes + 1, idle, verified: idle && frozen,
+      copied: copy.copied + copied, deleted: copy.deleted + deleted, at: Date.now(),
+    })
+    return !idle
+  }
+}

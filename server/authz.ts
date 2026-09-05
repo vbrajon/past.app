@@ -158,7 +158,9 @@ async function slice(body: ReadableStream<Uint8Array>, start: number, end: numbe
   return new Response(out, { status: 206, headers: { "content-range": `bytes ${start}-${start + out.length - 1}/*` } })
 }
 
-export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Promise<Response>> {
+export type Authz = { fetch(req: Request): Promise<Response>; session(req: Request): Promise<{ cred: string; rev: number }> }
+
+export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
   const { store, origins, serveWww } = opts
   const kv: AuthzKv = opts.kv ?? memoryKv()
   const rpIds = [...new Set(origins.map((o) => new URL(o).hostname))]
@@ -311,7 +313,7 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
     return new Response(null, { status: 204 })
   }
 
-  return async function fetch(req: Request): Promise<Response> {
+  async function fetch(req: Request): Promise<Response> {
     const url = new URL(req.url)
     const q = (k: string) => url.searchParams.get(k)
     const t0 = Date.now()
@@ -574,4 +576,5 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
     out.headers.set("access-control-expose-headers", "content-range")
     return out
   }
+  return { fetch, session }
 }

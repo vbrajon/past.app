@@ -24,7 +24,7 @@ async function serveWww(pathname: string) {
   return new Response(file, { headers: { "content-type": MIME[ext] ?? "application/octet-stream", "cache-control": "no-cache" } })
 }
 
-const fetch = await createAuthz({ store, origins: ORIGINS, serveWww })
+const { fetch } = await createAuthz({ store, origins: ORIGINS, serveWww })
 console.log(`authz listening on :${PORT} (rp=${[...new Set(ORIGINS.map((o) => new URL(o).hostname))].join("|")}, store=${store.kind} ${store.label})`)
 Bun.serve({
   port: PORT,
