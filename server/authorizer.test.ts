@@ -94,34 +94,38 @@ test("POST /register {} is not 401 against empty DRIVE_ROOT", async () => {
 })
 
 const origProof = Buffer.from("original-proof").toString("base64url")
+const otherProof = Buffer.from("other-proof").toString("base64url")
 
+// A passkey, the paper code, and one labeled code: sessions from `recovery` own that
+// slot, sessions from `code:other` do not.
 function seedDummyAndRecovery() {
   const root = mkdtempSync(join(tmpdir(), "drive-authz-recov-"))
   mkdirSync(join(root, ".auth"), { recursive: true })
   writeFileSync(join(root, ".auth", "state.json"), JSON.stringify({
     dummy: { pub: "AA", label: "t", counter: 0, at: 0 },
     recovery: { pub: "", envelope: "orig-env", proof: origProof, label: "recovery", counter: 0, at: 0 },
+    "code:other": { pub: "", envelope: "other-env", proof: otherProof, label: "other", counter: 0, at: 0 },
   }))
   return root
 }
 
-async function spawnLoggedIn(driveRoot: string, port: number) {
+async function spawnLoggedIn(driveRoot: string, port: number, proof = origProof) {
   const proc = spawnServer({ port, driveRoot })
   await waitHealth(port, proc)
   const r = await fetch(`http://127.0.0.1:${port}/recover`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ proof: origProof }),
+    body: JSON.stringify({ proof }),
   })
   const body = await r.json() as { token?: string }
   if (!body.token) throw new Error("recover did not mint a token")
   return body.token
 }
 
-test("POST /recovery is 409 while the unlabeled slot exists", async () => {
+test("POST /recovery is 409 on a slot another session owns", async () => {
   const root = seedDummyAndRecovery()
   const port = 19000 + Math.floor(Math.random() * 400)
-  const token = await spawnLoggedIn(root, port)
+  const token = await spawnLoggedIn(root, port, otherProof)
   const r = await fetch(`http://127.0.0.1:${port}/recovery`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
@@ -133,22 +137,52 @@ test("POST /recovery is 409 while the unlabeled slot exists", async () => {
   expect(state.recovery.proof).toBe(origProof)
 })
 
-test("DELETE /cred?id=recovery then POST /recovery writes a new slot", async () => {
+test("own slot: DELETE is 409, POST /recovery rotates it and re-mints the session", async () => {
   const root = seedDummyAndRecovery()
   const port = 19400 + Math.floor(Math.random() * 400)
+  const base = `http://127.0.0.1:${port}`
   const token = await spawnLoggedIn(root, port)
-  const del = await fetch(`http://127.0.0.1:${port}/cred?id=recovery`, {
-    method: "DELETE",
-    headers: { authorization: `Bearer ${token}` },
-  })
-  expect(del.status).toBe(200)
-  const r = await fetch(`http://127.0.0.1:${port}/recovery`, {
+  const del = await fetch(`${base}/cred?id=recovery`, { method: "DELETE", headers: { authorization: `Bearer ${token}` } })
+  expect(del.status).toBe(409)
+  expect(await del.json()).toEqual({ error: "in use: rotate instead" })
+  const r = await fetch(`${base}/recovery`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
     body: JSON.stringify({ envelope: "new-env", proof: "new-proof" }),
   })
   expect(r.status).toBe(200)
-  expect(await r.json()).toEqual({ ok: true, id: "recovery" })
+  const body = await r.json() as { ok: boolean; id: string; token?: string }
+  expect(body.ok).toBe(true)
+  expect(body.id).toBe("recovery")
+  expect(typeof body.token).toBe("string")
+  const stale = await fetch(`${base}/creds`, { headers: { authorization: `Bearer ${token}` } })
+  expect(stale.status).toBe(401)
+  expect(await stale.json()).toEqual({ error: "revoked" })
+  const fresh = await fetch(`${base}/creds`, { headers: { authorization: `Bearer ${body.token}` } })
+  expect(fresh.status).toBe(200)
+  const oldCode = await fetch(`${base}/recover`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ proof: origProof }) })
+  expect(oldCode.status).toBe(401)
+  const newCode = await fetch(`${base}/recover`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ proof: "new-proof" }) })
+  expect(newCode.status).toBe(200)
+})
+
+test("revoked credential: its token dies at once, its device codes go with it", async () => {
+  const root = seedDummyAndRecovery()
+  const port = 20600 + Math.floor(Math.random() * 400)
+  const base = `http://127.0.0.1:${port}`
+  const token = await spawnLoggedIn(root, port)
+  const owner = { "content-type": "application/json", authorization: `Bearer ${token}` }
+  const made = await fetch(`${base}/recovery`, { method: "POST", headers: owner, body: JSON.stringify({ label: "device-x", envelope: "e", proof: "dev-proof", for: "dummy" }) })
+  expect(await made.json()).toEqual({ ok: true, id: "code:device-x" })
+  const dev = await (await fetch(`${base}/recover`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ proof: "dev-proof" }) })).json() as { token: string }
+  expect((await fetch(`${base}/creds`, { headers: { authorization: `Bearer ${dev.token}` } })).status).toBe(200)
+  const del = await fetch(`${base}/cred?id=dummy`, { method: "DELETE", headers: owner })
+  expect(del.status).toBe(200)
+  const dead = await fetch(`${base}/creds`, { headers: { authorization: `Bearer ${dev.token}` } })
+  expect(dead.status).toBe(401)
+  expect(await dead.json()).toEqual({ error: "revoked" })
+  const state = JSON.parse(readFileSync(join(root, ".auth", "state.json"), "utf8")) as Record<string, unknown>
+  expect(Object.keys(state).sort()).toEqual(["code:other", "recovery"])
 })
 
 test("POST /recovery labeled slots 409 on the same label", async () => {
@@ -179,16 +213,11 @@ test("POST /recovery labeled slots 409 on the same label", async () => {
   expect(await other.json()).toEqual({ ok: true, id: "code:cli2" })
 })
 
-test("concurrent POST /recovery: one 200, one 409, one proof persisted", async () => {
+test("concurrent rotation of the own slot: one 200, one 409, one proof persisted", async () => {
   const root = seedDummyAndRecovery()
   const port = 20200 + Math.floor(Math.random() * 400)
   const token = await spawnLoggedIn(root, port)
   const headers = { "content-type": "application/json", authorization: `Bearer ${token}` }
-  const del = await fetch(`http://127.0.0.1:${port}/cred?id=recovery`, {
-    method: "DELETE",
-    headers: { authorization: `Bearer ${token}` },
-  })
-  expect(del.status).toBe(200)
   const [a, b] = await Promise.all([
     fetch(`http://127.0.0.1:${port}/recovery`, {
       method: "POST",
@@ -202,9 +231,11 @@ test("concurrent POST /recovery: one 200, one 409, one proof persisted", async (
     }),
   ])
   const statuses = [a.status, b.status].sort((x, y) => x - y)
-  expect(statuses).toEqual([200, 409])
+  expect([[200, 401], [200, 409]]).toContainEqual(statuses)
   const winner = a.status === 200 ? a : b
-  expect(await winner.json()).toEqual({ ok: true, id: "recovery" })
+  const body = await winner.json() as { ok: boolean; id: string; token?: string }
+  expect(body.ok).toBe(true)
+  expect(body.id).toBe("recovery")
   const raw = readFileSync(join(root, ".auth", "state.json"), "utf8")
   expect(["proof-a", "proof-b"].filter((p) => raw.includes(p))).toHaveLength(1)
 })
