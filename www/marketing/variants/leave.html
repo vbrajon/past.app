@@ -1,0 +1,43 @@
+<div class="v" id="leave-a"><span class="tag">LEAVE · A</span>
+  <p class="note">three steps</p>
+  <section>
+    <h3 class="h3">Leaving takes an afternoon.<span>Not a weekend.</span></h3>
+    <div class="steps">
+      <div><div class="n">1</div><h5>Ask Google or Apple for your files</h5><p>Takeout at Google. Export from Photos on the Mac. Both give you folders of originals.</p></div>
+      <div><div class="n">2</div><h5>Drop them in Past</h5><p>Zips are read in the browser, encrypted on your device, uploaded. Stop and drop again; what's there is skipped.</p></div>
+      <div><div class="n">3</div><h5>Turn the old one off</h5><p>Your phone now backs up to Past. Turn iCloud Photos off.</p></div>
+    </div>
+  </section>
+</div>
+
+<div class="v" id="leave-b"><span class="tag">LEAVE · B</span>
+  <p class="note">in and out, two cards + terminal</p>
+  <section>
+    <h3 class="h3">Easy in. Easy out.<span>Both matter.</span></h3>
+    <div class="grid g3">
+      <div class="card"><h5>From Google</h5><p>Drop the Takeout zips in the browser. Read locally, encrypted, resumable. A 96 GB library is an afternoon.</p><div class="art"><img src="img/docker-3a.png" alt=""></div></div>
+      <div class="card"><h5>From iCloud</h5><p>Export originals from Photos on the Mac, drop the folder. Same importer, same afternoon.</p><div class="art"><img src="img/docker-2a.png" alt=""></div></div>
+      <div class="card"><h5>Out of Past</h5><p>Your files are plain objects in a store. Copy the bucket. No export request, no 48-hour wait.</p>
+        <div class="term"><div class="dots"><i></i><i></i><i></i></div>
+<pre>$ past import ~/Downloads/takeout-*.zip
+  7 zips · 8,412 photos · 1,231 videos · 96 GB
+  sealed on this Mac · 4 uploads at a time
+  <span class="g">████████████░░░░░░░░</span> 61 %   resumable</pre></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="v" id="leave-c"><span class="tag">LEAVE · C</span>
+  <p class="note">comparison table</p>
+  <section>
+    <h3 class="h3">Getting out.</h3>
+    <div class="compare">
+      <div class="row hd"><div></div><div>iCloud</div><div>Google Photos</div><div class="us">Past</div></div>
+      <div class="row"><div>Request export</div><div class="no">By hand, per album, or privacy.apple.com</div><div class="no">Takeout, wait up to 48 h</div><div class="ok us">No request. It's a bucket.</div></div>
+      <div class="row"><div>What you get</div><div>Originals + XMP</div><div>Zips + JSON sidecars</div><div class="us">Originals, one object each, format documented</div></div>
+      <div class="row"><div>Metadata</div><div class="no">Partly lost</div><div class="no">In sidecars, tools needed</div><div class="ok us">In the journal, replayable</div></div>
+      <div class="row"><div>Time for 1 TB</div><div>A weekend</div><div>A weekend</div><div class="us">One <code>rclone copy</code></div></div>
+    </div>
+  </section>
+</div>

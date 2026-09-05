@@ -1,0 +1,80 @@
+[
+  {
+    "id": "logo",
+    "title": "Logo",
+    "global": true
+  },
+  {
+    "id": "button",
+    "title": "Button",
+    "global": true
+  },
+  {
+    "id": "nav",
+    "title": "Nav"
+  },
+  {
+    "id": "hero",
+    "title": "Hero"
+  },
+  {
+    "id": "proof",
+    "title": "Under the hero"
+  },
+  {
+    "id": "pillars",
+    "title": "Pillars"
+  },
+  {
+    "id": "devices",
+    "title": "Devices · live demo"
+  },
+  {
+    "id": "photos",
+    "title": "Photos"
+  },
+  {
+    "id": "unlock",
+    "title": "Unlock / keys"
+  },
+  {
+    "id": "leave",
+    "title": "Leave iCloud / Google"
+  },
+  {
+    "id": "store",
+    "title": "Where it lives"
+  },
+  {
+    "id": "share",
+    "title": "Sharing"
+  },
+  {
+    "id": "security",
+    "title": "Security"
+  },
+  {
+    "id": "price",
+    "title": "Pricing"
+  },
+  {
+    "id": "why",
+    "title": "Doctrine"
+  },
+  {
+    "id": "format",
+    "title": "Format"
+  },
+  {
+    "id": "cta",
+    "title": "CTA"
+  },
+  {
+    "id": "faq",
+    "title": "FAQ"
+  },
+  {
+    "id": "footer",
+    "title": "Footer"
+  }
+]

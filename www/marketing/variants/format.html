@@ -1,0 +1,40 @@
+<div class="v" id="format-a"><span class="tag">FORMAT · A</span>
+  <section>
+    <h3 class="h3">Open format. Nothing to export.<span>DRV1 is four fields and a doctrine.</span></h3>
+    <div class="grid format">
+      <div class="card tall"><div class="art"><img src="img/docker-1.png" alt=""></div><h5>One file, one object</h5><p><code>"DRV1" | nonce | wrapped file key | chunks</code>. One PUT, no multipart.</p></div>
+      <div class="card"><div class="art"><img src="img/docker-2a.png" alt=""></div><h5>64 KiB chunks</h5><p>Chunk = unit of encryption and of partial read. Range GET a video without downloading it.</p></div>
+      <div class="card"><div class="art"><img src="img/docker-3a.png" alt=""></div><h5>Append-only journal</h5><p><code>put</code> · <code>rm</code> · <code>meta</code> · <code>share</code> · <code>follow</code>. 300 B per record. Replay it anywhere.</p></div>
+      <div class="card"><div class="art"><img src="img/docker-2b.png" alt=""></div><h5><code>.keys</code> sidecar</h5><p>90 bytes per file, read only when sharing. Never changes, so the union is the merge.</p></div>
+      <div class="card"><div class="art"><img src="img/docker-3b.png" alt=""></div><h5>Index is a cache</h5><p>300 KB gzipped for 9k entries. One GET cold, painted from Cache API warm.</p></div>
+    </div>
+  </section>
+</div>
+
+<div class="v" id="format-b"><span class="tag">FORMAT · B</span>
+  <p class="note">the spec, as a code block</p>
+  <section>
+    <h3 class="h3">The whole format fits here.</h3>
+    <div class="split" style="grid-template-columns:1fr 416px">
+      <div class="code" style="border-left:0;border-right:1px solid var(--line)"><div class="dots"><i></i><i></i><i></i></div>
+<pre><span class="c"># object  o/&lt;id&gt;</span>
+<span class="g">"DRV1"</span> | nonce | file key wrapped under MK | AES-GCM chunks × 64 KiB
+
+<span class="c"># journal  j/&lt;ts&gt;-&lt;rand&gt;   append-only, ~300 B a record</span>
+{ op: <span class="k">put</span>, id, path, size, mtime, k, tk }
+{ op: <span class="k">rm</span>,  id }
+{ op: <span class="k">meta</span>, id, … }
+{ op: <span class="k">share</span> | <span class="k">unshare</span> | <span class="k">follow</span> … }
+
+<span class="c"># snapshot  x/&lt;day&gt;   one a day, 30 kept</span>
+<span class="c"># index     .index    a cache — lose it, replay j/</span>
+<span class="c"># keys      .keys     90 B per file, read only when sharing</span>
+<span class="c"># thumbs    t/&lt;id&gt;    2 % of the originals, same encryption</span></pre></div>
+      <div class="list">
+        <div><h5>Read it with anything</h5><p>WebCrypto in a browser, or a hundred lines of Python.</p></div>
+        <div><h5>Nothing rewritten</h5><p>Objects are immutable. Trash and versions are journal entries.</p></div>
+        <div><h5>Lose the index, keep the drive</h5><p>Replay the journal. It is the only truth.</p></div>
+      </div>
+    </div>
+  </section>
+</div>

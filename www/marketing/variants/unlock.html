@@ -1,0 +1,78 @@
+<div class="v" id="unlock-a"><span class="tag">UNLOCK · A</span>
+  <p class="note">list + key diagram</p>
+  <section>
+    <h3 class="h3">No password.<span>Face ID and a sheet of paper.</span></h3>
+    <div class="split">
+      <div class="list">
+        <div><h5>Passkeys</h5><p>Each device opens the drive with its own passkey. Face ID, Touch ID, Windows Hello. Nothing to remember, nothing to phish.</p></div>
+        <div><h5>One paper code</h5><p>128 bits, shown once when you create the drive. Print it, put it in a drawer. The only way back if every device is gone.</p></div>
+        <div><h5>Lost phone</h5><p>Open the drive from another device, revoke the phone. Locked out at its next request.</p></div>
+        <div><h5>Lose everything</h5><p>Every device and the paper: the data is gone. Nobody, including us, can hand it back. That is what “nobody can read it” costs.</p></div>
+      </div>
+      <div class="code">
+        <div class="dots"><i></i><i></i><i></i></div>
+<pre><span class="y">master key</span> <span class="c">─ never leaves your devices</span>
+├── envelope · <span class="k">passkey</span> · iPhone 16       <span class="c">(Face ID)</span>
+├── envelope · <span class="k">passkey</span> · MacBook Pro     <span class="c">(Touch ID)</span>
+└── envelope · <span class="k">paper code</span> · 128 bits     <span class="c">(shown once)</span>
+
+<span class="y">file key</span> <span class="c">─ one per file, wrapped under the master key</span>
+<span class="g">DRV1</span> | nonce | wrapped file key | AES-GCM 64 KiB chunks
+
+<span class="y">authorizer</span> <span class="c">─ passkey in, access token out</span>
+       never sees a key, never sees a byte</pre>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="v" id="unlock-b"><span class="tag">UNLOCK · B</span>
+  <p class="note">three cards, plain</p>
+  <section>
+    <h3 class="h3">Two ways in. No third.</h3>
+    <div class="grid g3">
+      <div class="card"><h5>Face ID</h5><p>Every device you enrol opens the drive with its own passkey. Phone, laptop, tablet.</p><div class="art"><img src="img/secrets.png" alt=""></div></div>
+      <div class="card"><h5>A sheet of paper</h5><p>One recovery code, 128 bits, shown once. Print it. It's for the day every device is gone.</p><div class="art"><img src="img/ssh.png" alt=""></div></div>
+      <div class="card"><h5>Nothing else</h5><p>No password, no email reset, no support ticket that unlocks it. Lose both and the data is gone. We mean it.</p><div class="art"><img src="img/loop.png" alt=""></div></div>
+    </div>
+  </section>
+</div>
+
+<div class="v" id="unlock-c"><span class="tag">UNLOCK · C</span>
+  <p class="note">the honest anti-feature, alone</p>
+  <section>
+    <div class="two">
+      <div><h4>What we can do</h4><ul class="good"><li>Sign your device's requests to the store.</li><li>Close a lost device's access at its next request.</li><li>Delete your account and its blobs.</li></ul></div>
+      <div><h4>What we cannot do</h4><ul class="bad"><li>Read a photo.</li><li>Reset your access.</li><li>Hand the data to anyone, including you, without a key.</li></ul></div>
+    </div>
+  </section>
+</div>
+
+<div class="v" id="unlock-d"><span class="tag">UNLOCK · D</span>
+  <p class="note">v1</p>
+  <section>
+    <h3 class="h3">Unlock is Face ID.<span>Recovery is paper.</span></h3>
+    <div class="split">
+      <div class="list">
+        <div><h5>Passkeys</h5><p>Each device holds its own envelope of the master key, opened by WebAuthn PRF. No password to type, none to leak.</p></div>
+        <div><h5>One paper code</h5><p>128 bits, shown once. If every device burns, this is the way back in.</p></div>
+        <div><h5>Devices</h5><p>10 per account. Revoke one and it gets a 401 at the next request.</p></div>
+        <div><h5>Nothing to reset</h5><p>Lose every passkey and the paper, the data is dead. On purpose. Nobody, including us, can hand it back.</p></div>
+      </div>
+      <div class="code">
+        <div class="dots"><i></i><i></i><i></i></div>
+<pre><span class="y">master key</span> <span class="c">─ never leaves your device</span>
+├── envelope · <span class="k">passkey</span> · iPhone 16       <span class="c">(PRF)</span>
+├── envelope · <span class="k">passkey</span> · MacBook Pro     <span class="c">(PRF)</span>
+└── envelope · <span class="k">paper code</span> · 128 bits     <span class="c">(shown once)</span>
+
+<span class="y">file key</span> <span class="c">─ one per file, wrapped under the master key</span>
+<span class="g">DRV1</span> | nonce | wrapped file key | AES-GCM 64 KiB chunks
+
+<span class="y">authorizer</span> <span class="c">─ passkey in, access token out</span>
+       signs requests to your store
+       never proxies, never sees a key</pre>
+      </div>
+    </div>
+  </section>
+</div>

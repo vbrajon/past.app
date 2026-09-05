@@ -1,0 +1,13 @@
+/* Board-only compaction of marketing blocks; production values live in site.css. Dropped by the export. */
+.v section { padding: 0; }
+.v .hero.tight { min-height: 0; padding: 72px 0 56px; }
+.v .cta-wide, .v .cta-block, .v footer { margin-top: 0; }
+body.live .v:has(> nav.sticky) { position: sticky; top: 0; z-index: 10; } /* the block is the nav's only box in preview */
+body.live .v section { padding: 80px 0 0; }
+body.live .v .hero.tight { min-height: 600px; padding: 96px 0 80px; }
+body.live .v > .cta-block, body.live .v > .cta-wide { margin-top: 96px; }
+body.live .v > footer { margin-top: 96px; }
+body.live #footer-b footer { margin-top: 64px; }
+.logos-row { display: flex; align-items: center; gap: 20px; padding: 24px 0; }
+.big-mark { width: 72px; height: 72px; }
+.wordmark { font-size: 44px; font-weight: 500; letter-spacing: -0.03em; }
