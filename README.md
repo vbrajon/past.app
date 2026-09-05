@@ -179,9 +179,10 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
 
 - **Account = `past.app/<handle>`** · DO `idFromName(handle)`, directory `t/<handle>`, one sub-account
   - path like github.com/<user>, not subdomain: one rpId, one AASA, seek models downloaded once per device; accounts share an origin, so every per-account browser key carries the base (`driveSession@/vbrajon`, `driveCredId@…`, `forget` scoped) and `user.id` = handle keeps passkeys apart on one Keychain
-  - the worker strips `/<handle>`, forwards with `x-handle`, rewrites `<base href="/<handle>/">`, and remembers the handle in a cookie: `past.app/` → this device's drive, else `/marketing/`
-  - aliases: `drive.past.app/<h>` → 308 `past.app/<h>`, `photos.past.app/<h>` → 308 `past.app/<h>/photos`; redirects, never content — two hosts would be two rpIds
-  - handles are lowercase labels not in `RESERVED` (worker paths, core routes, app files, alias hosts)
+  - the worker strips `/<handle>`, forwards with `x-handle`, rewrites `<base href="/<handle>/">`, and remembers the handle in a cookie (`Domain=past.app`): `drive.past.app/` → this device's drive; `past.app/` is always the marketing site at the root (`/site.css`, `/img/*`, `/variants/*` map onto `www/marketing`)
+  - aliases: `drive.past.app/<h>` → 308 `past.app/<h>`, `photos.past.app/<h>` → 308 `past.app/<h>/photos`; redirects, never content — two hosts would be two rpIds. Both are Workers custom domains, so wrangler owns their DNS
+  - `copy.past.app` is another product (the Clipboard, Pages project `pastx`): a scriptless `copy.past.app/*` route keeps this worker out, its `/api/*`, `/Past*`, `/models/*` routes are mirrored there; on the apex those three prefixes still belong to it, so `api`, `models` are reserved handles
+  - handles are lowercase labels not in `RESERVED` (worker paths, core routes, app files, alias hosts, marketing dirs, the Clipboard's prefixes)
   - rpId moved from `drive.past.app` to `past.app`: passkeys enrolled before are dead, recover with the paper code and enrol again — once, for the owner, before any other account existed
   - `placement = { box, url, user, pass }` in DO storage; absent → `WEBDAV_*` secrets for the `OWNER` handle only, the original single drive
   - `kind: fs`: clients go through `/o/` caps, the DO pumps ciphertext. The box never sees a client, so the DO is the only writer

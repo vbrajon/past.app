@@ -20,6 +20,9 @@ export default {
       // Another product (the Clipboard, Pages project `pastx`): this worker owns the hostname's DNS
       // as a custom domain and hands the request over; its own API routes on copy.* are more specific and win.
       if (sub === "copy") return fetch(new Request(`https://pastx.pages.dev${url.pathname}${url.search}`, req))
+      // drive.<apex>/ is this device's drive when the cookie names one; every other path is an alias of the apex.
+      const mine = req.headers.get("cookie")?.match(COOKIE)?.[1]
+      if (sub === "drive" && url.pathname === "/" && mine && handleOf(`/${mine}`)) return Response.redirect(`https://${env.APEX}/${mine}`, 302)
       const h = handleOf(url.pathname)
       const path = sub === "photos" && h ? `/${h}/photos` : url.pathname
       return Response.redirect(`https://${env.APEX}${path}${url.search}`, 308)
@@ -30,11 +33,12 @@ export default {
     }
     const known = wellKnown(req.method, url.pathname)
     if (known) return known
-    if (url.pathname === "/") {
-      const mine = req.headers.get("cookie")?.match(COOKIE)?.[1]
-      return Response.redirect(`https://${env.APEX}${mine && handleOf(`/${mine}`) ? `/${mine}` : "/marketing/"}`, 302)
+    // The marketing site lives at the root with its assets (`/site.css`, `/img/…`) mapped onto www/marketing.
+    if (url.pathname === "/") return env.ASSETS.fetch(new Request(new URL("/marketing/index.html", url.origin)))
+    if (/^\/(img|variants)\//.test(url.pathname) || /^\/[^/]+\.\w+$/.test(url.pathname)) {
+      return env.ASSETS.fetch(new Request(new URL(`/marketing${url.pathname}`, url.origin)))
     }
-    if (/^\/(marketing|board)\//.test(url.pathname)) {
+    if (/^\/(marketing|board|design)\//.test(url.pathname)) {
       return env.ASSETS.fetch(new Request(new URL(url.pathname.endsWith("/") ? `${url.pathname}index.html` : url.pathname, url.origin)))
     }
     const handle = handleOf(url.pathname)
@@ -46,7 +50,7 @@ export default {
     const res = await env.AUTHZ.get(env.AUTHZ.idFromName(handle)).fetch(inner)
     if (!PAGE[rest] || !res.ok) return res
     const out = new Response(res.body, res)
-    out.headers.append("set-cookie", `handle=${handle}; Path=/; Max-Age=31536000; Secure; SameSite=Lax`)
+    out.headers.append("set-cookie", `handle=${handle}; Domain=${env.APEX}; Path=/; Max-Age=31536000; Secure; SameSite=Lax`)
     return out
   },
 }
