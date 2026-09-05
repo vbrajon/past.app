@@ -15,7 +15,7 @@ const MIME: Record<string, string> = {
 }
 
 async function serveWww(pathname: string) {
-  if (pathname === "/design" || pathname === "/design/") pathname = "/design/design.html"
+  if (pathname.endsWith("/")) pathname += "index.html" // /design/, /marketing/
   const rel = PAGE[pathname] ? "index.html" : decodeURIComponent(pathname.slice(1))
   if (!rel || rel.includes("..") || rel.startsWith("/") || rel.includes("\0")) return null
   const file = Bun.file(`${WWW}${rel}`)

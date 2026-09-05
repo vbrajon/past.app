@@ -44,6 +44,7 @@ export class Authz {
       serveWww: async (pathname) => {
         const url = new URL(pathname, `https://${host}`)
         if (PAGE[url.pathname]) url.pathname = "/index.html"
+        else if (url.pathname.endsWith("/")) url.pathname += "index.html" // /marketing/, /design/
         const r = await this.env.ASSETS.fetch(new Request(url))
         return r.status === 404 ? null : r
       },
