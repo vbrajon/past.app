@@ -3,6 +3,7 @@ body:not(.live) .v .journey { height: 70vh; margin: 0 -32px; }
 .v:has(> .journey) { scroll-margin-top: 0; }
 body.live .v:has(> .journey) { display: block; }
 body.live .journey { height: 100vh; }
-body.live .v:has(> .journey) > .tags { display: flex; top: 12px; left: 12px; z-index: 30; }
+body.live .v:has(> .journey) > .tags { display: flex; top: 0; left: 28px; z-index: 30; padding: 10px 12px; opacity: 0; transition: opacity .15s; } /* invisible until the corner is hovered: the screen is the point */
+body.live .v:has(> .journey) > .tags:hover { opacity: 1; }
 body.commenting iframe { pointer-events: none; }
 .idx { transition: none; }

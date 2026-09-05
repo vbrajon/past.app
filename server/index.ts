@@ -12,6 +12,7 @@ const MIME: Record<string, string> = {
   css: "text/css; charset=utf-8",
   svg: "image/svg+xml",
   json: "application/json",
+  webp: "image/webp",
 }
 
 async function serveWww(pathname: string) {
