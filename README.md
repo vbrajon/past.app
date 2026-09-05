@@ -8,7 +8,7 @@ Features: Storage, Encryption, Sync, Mount, Apps
 
 Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immich
 
-Pieces: authorizer (`server/index.ts`), client (`www/drive.js`), appstore (`www/app.js`), iOS/Android shells.
+Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client (`www/drive.js`), appstore (`www/app.js`), iOS/Android shells.
 
 ## Roadmap
 
@@ -24,7 +24,8 @@ Pieces: authorizer (`server/index.ts`), client (`www/drive.js`), appstore (`www/
 - [x] sharing
 - [x] trash, time travel 30d
 - [x] https://drive.past.app/ - storage box + worker + do
-- [ ] https://past.app/vbrajon - multi-tenant / hosting platform
+- [x] `<handle>.past.app` - hosting layer: accounts, placement, moves (`server/hosted/`)
+- [ ] signup + Stripe on the fleet
 - [ ] sync realtime, reactive
 - [ ] sync engine, rules, dispatch
 - [ ] collaboration
@@ -170,15 +171,35 @@ Pieces: authorizer (`server/index.ts`), client (`www/drive.js`), appstore (`www/
   - micro-entreprise first, SASU when revenue asks
   - new legal entity = new Stripe account: cards and Link migrate, Google Pay does not, Apple Pay by hand, SEPA needs a new mandate; so those stay off until the SASU
 
-- **Hosted** · one Storage Box, one sub-account per tenant, shells and bots on direct WebDAV; the Worker authorizes, never proxies
-  - `/o/` stays for the bare web (no CORS on the box) and for share readers
-  - tenant = directory `/t/<id>` + DO `idFromName(id)` + sub-account
-  - 100 sub-accounts per box, 10 concurrent connections each; keep one for the read-only SFTP backup
-  - limits: 10 accounts per payer, 10 devices per account; devices cost the box nothing
-  - revoke a device = `DELETE /cred` on its passkey, which takes its `code:device-<id>` along (`for`); then reset the sub-account password. The others take one 401 and redo `GET /store`
+- **Hosted is a layer** · `server/hosted/`, deletable as a directory; `server/` and `www/` never name it
+  - `account.ts` DO per account, `worker.ts` router, `fleet.ts` control plane, `hetzner.ts`, `host.js` client half
+  - `host.js` is served by the worker only; `app.js` imports `/host.js` dynamically, self-host 404s and registers nothing (`self-host carries no hosting` in `authorizer.test.ts`)
+  - core seam: `createAuthz` returns `{ fetch, session }`, so a layer can gate its own routes
+  - `fleet.ts` + `hetzner.ts` are deletable too: one `export *` in `worker.ts`, one binding in `wrangler.jsonc`; the worker then serves the one account the `WEBDAV_*` secrets place
+
+- **Account = `<handle>.past.app`** · DO `idFromName(handle)`, directory `t/<handle>`, one sub-account
+  - subdomain, not path: own origin (caches, sessionStorage), own rpId (no passkey collision on a shared Keychain), zero base-path code in the client. `drive.past.app` keeps its DO and state
+  - `placement = { box, url, user, pass }` in DO storage; absent → `WEBDAV_*` secrets, the original single drive
+  - `kind: fs`: clients go through `/o/` caps, the DO pumps ciphertext. The box never sees a client, so the DO is the only writer
+  - 100 sub-accounts per box, 10 connections each: the sub-account is the connection pool, the reason to keep one per account
+  - revoke a device = `DELETE /cred` on its passkey, which takes its `code:device-<id>` along (`for`)
   - a token is bound to its credential **and** its revision: `session()` answers `401 revoked` the moment either is gone. On that signal only, the app forgets `localStorage`, the `drv-*` caches and the shell's Keychain code (`forget`, `sessionForget`)
   - your own credential cannot be deleted (409); rotate it with `POST /recovery` on the same slot. One concurrent rotation wins (`rev` compared under `withCreds`), and the winner gets a token for the new revision
-  - not yet: the sub-account password reset itself (Hetzner API from the Worker)
+
+- **Fleet** · one DO, SQLite: accounts, jobs; boxes read from the Hetzner API, no box registry to maintain
+  - `POST /_admin/accounts` picks the box with the most free bytes that still has sub-accounts (2 spare), creates the sub-account, places the DO
+  - `GET /_admin/fleet` = boxes, accounts, jobs, `advice`: a box past 85 % sheds the smallest account that brings it under 80 %. A human runs `POST /_admin/move`; nothing moves on its own
+  - usage: nightly `usage()` per account = one `list("")` over its sub-account, no client trust, no VM
+  - billing hooks (Stripe) not wired yet; `advice` and usage are the inputs
+
+- **Move** · `copy → verify → cut → done`, driven by Fleet's alarm, executed by the account's alarm; no rsync, no VM, no main-account creds anywhere
+  - `copyTo(B)`: bounded passes of list A, list B, copy missing or size-changed; re-armed until a pass finds nothing (`idle`)
+  - then `freeze()` (503 on everything, the DO being the only writer) and `copyTo(B)` again: a frozen pass also deletes on B what A dropped and SHA-256-compares every key not under `o/ j/ s/ ocr/` — `.auth/state.json`, `.index`, `x/*`, `share/*`, `t/*` are rewritten in place, same size is not same bytes
+  - `verified` = an idle pass while frozen: B is A. Fleet persists `cut`, then `place(B)`, which thaws and returns the old placement
+  - every phase is written before the RPC it commands, and the mechanisms tolerate a repeat: `copyTo` restarts a pass, `place(B)` on an account already at B returns the same `previous`. A lost reply costs one tick, never a stuck job; one failing job never blocks the others
+  - `tick`, `move`, `cancel` run under one queue (`serial`): an outgoing RPC does not hold the DO input gate, so without it a cancel could purge the B a suspended tick was about to make live
+  - 30 d later `purge(old)` and the old sub-account goes. `DELETE /_admin/move` writes phase `cancel` while `copy`/`verify`; the tick thaws, purges the target, drops its sub-account, and resumes it after an eviction. From `cut` on it refuses (409): B may already be live
+  - cost: bytes go Hetzner → Cloudflare → Hetzner; mtimes are lost on B so unreferenced objects live 30 d longer, the safe direction
   - box snapshots on; off-site copy = home HDD, rsync monthly, unplugged in between
 
 ## Notes

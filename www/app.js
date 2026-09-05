@@ -1959,6 +1959,10 @@ import("/seek.js").then((m) => {
   setInterval(kickSeek, 300_000) // pick up freshly minted thumbs; no-op while busy or hidden
 }).catch(() => {})
 
+// --- § hosted: usage and placement of a hosted account (server/hosted/host.js) ---
+// Served only by the hosted worker; self-host 404s here and nothing registers.
+import("/host.js").then((m) => m.host({ apps, drive, render })).catch(() => {})
+
 let seekHits = { q: "", ids: [] }
 let seekTimer = null
 function seekSection(q) {
