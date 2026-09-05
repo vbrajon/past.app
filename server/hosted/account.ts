@@ -94,11 +94,16 @@ export class Authz extends DurableObject<Env> {
     }
   }
 
-  // The DO does not know its own name: `place` records it, the worker's header confirms it.
+  // The DO does not know its own name: `place`/`status` record it, the worker's header confirms it. Written once.
+  private name: string | null = null
+  private async remember(h: string): Promise<void> {
+    this.name ??= (await this.ctx.storage.get<string>("handle")) ?? ""
+    if (h !== this.name) { this.name = h; await this.ctx.storage.put("handle", h) }
+  }
   private async handle(req?: Request): Promise<string> {
     const h = req?.headers.get("x-handle")
-    if (h) { await this.ctx.storage.put("handle", h); return h }
-    return (await this.ctx.storage.get<string>("handle")) ?? ""
+    if (h) await this.remember(h)
+    return (this.name ??= (await this.ctx.storage.get<string>("handle")) ?? "")
   }
   private async placement(handle: string): Promise<Placement | undefined> {
     return (await this.ctx.storage.get<Placement>("placement")) ?? envPlacement(this.env, handle)
@@ -131,7 +136,6 @@ export class Authz extends DurableObject<Env> {
       },
     })
     const core = await this.impl
-    if (await this.ctx.storage.getAlarm() == null) await this.ctx.storage.setAlarm(Date.now() + 60_000)
     // A fresh account is claimed by whoever holds its claim token: the link sets a cookie,
     // the two first-passkey routes require it. The first successful register burns it.
     const claim = await this.ctx.storage.get<string>("claim")
@@ -165,7 +169,7 @@ export class Authz extends DurableObject<Env> {
     return Response.json({ error: "no such route" }, { status: 404 })
   }
   async status(handle?: string): Promise<Status> {
-    if (handle) await this.ctx.storage.put("handle", handle)
+    if (handle) await this.remember(handle)
     const p = await this.placement(await this.handle())
     return { placed: !!p, box: p?.box, frozen: !!(await this.ctx.storage.get("frozen")), copy: (await this.ctx.storage.get<Copy>("copy")) ?? null }
   }
@@ -173,7 +177,7 @@ export class Authz extends DurableObject<Env> {
   // placing the current placement again returns the same `previous`, so a caller
   // whose first reply was lost can retry and still learn what to purge.
   async place(p: Placement, opts: { handle?: string; claim?: string } = {}): Promise<Placement | undefined> {
-    if (opts.handle) await this.ctx.storage.put("handle", opts.handle)
+    if (opts.handle) await this.remember(opts.handle)
     const cur = await this.ctx.storage.get<Placement>("placement")
     if (cur && cur.url === p.url && cur.user === p.user) return this.ctx.storage.get<Placement>("previous")
     const prev = await this.placement(await this.handle())
@@ -208,10 +212,12 @@ export class Authz extends DurableObject<Env> {
     return keys.length
   }
 
+  // Alarms exist for copy jobs only: a pass, then the next right away while work remains, then
+  // once a minute while the job waits for the fleet. No job, no alarm — GET /challenge prunes kv.
   async alarm(): Promise<void> {
-    await pruneExpired(this.kv)
     const copy = await this.ctx.storage.get<Copy>("copy")
-    const more = copy ? await this.copyStep(copy) : false
+    if (!copy) return
+    const more = await this.copyStep(copy)
     await this.ctx.storage.setAlarm(Date.now() + (more ? 0 : 60_000))
   }
 

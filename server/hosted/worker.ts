@@ -60,6 +60,9 @@ export default {
     if (!handle) return Response.json({ error: "no such drive" }, { status: 404 })
     const rest = url.pathname.slice(handle.length + 1) || "/"
     if (rest === "/host.js") return new Response(hostJs, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" } })
+    // App files (app.js, drive.js, app.css, seek.js, icon.svg, vendor/…) are the same for every account:
+    // straight from assets. Only pages (they get their <base>) and the API reach the Durable Object.
+    if (!PAGE[rest] && !rest.startsWith("/o/") && /\.\w+$/.test(rest)) return env.ASSETS.fetch(new Request(new URL(rest, url.origin)))
     if (env.DEMO && handle === env.DEMO) {
       // Public demo: its recovery code rides the page URL, and nothing on it can be written.
       if (PAGE[rest] && env.DEMO_CODE && !url.searchParams.has("code")) return Response.redirect(`https://${env.APEX}/${handle}${rest === "/" ? "" : rest}?code=${env.DEMO_CODE}`, 302)
