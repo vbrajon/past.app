@@ -215,6 +215,20 @@ footer .legal { display: flex; gap: 24px; padding-top: 20px; font-family: var(--
   .carousel .card, .quotes .card { flex-basis: 85vw; }
   footer .links { grid-template-columns: 1fr; gap: 24px; }
 }
+@media (max-width: 600px) {
+  .hero h1 { font-size: 34px; }
+  .hero .sub { font-size: 17px; }
+  .hero .cta { flex-wrap: wrap; }
+  .h3 { font-size: 24px; }
+  .head { flex-direction: column; }
+  .logos .cells { grid-template-columns: 1fr; }
+  .logos .cell { height: auto; min-height: 72px; padding: 14px 16px; border-right: 0; text-align: center; }
+  .logos .cell:nth-child(n) { border-right: 0; border-bottom: 1px solid var(--line); }
+  .logos .cell:last-child { border-bottom: 0; }
+  .badge { white-space: normal; text-align: center; line-height: 1.5; }
+  .stats > div { border-right: 0; border-bottom: 1px solid var(--line); }
+  pre { font-size: 12px; }
+}
 
 /* nav */
 nav.sticky { position: sticky; top: 0; z-index: 10; background: var(--bg); }
@@ -260,15 +274,15 @@ body.logo-c { --m1: #ff5e5b; --m2: #ffb400; --m3: #2ec4b6; }
 .hero { background-image: none; position: relative; }
 .hero::before { content: ""; position: absolute; inset: -40px 0 0; pointer-events: none; background-image: radial-gradient(rgba(255,255,255,.18) 1.2px, transparent 1.5px); background-size: 24px 24px; -webkit-mask-image: radial-gradient(ellipse 60% 70% at 50% 45%, #000 30%, transparent 100%); mask-image: radial-gradient(ellipse 60% 70% at 50% 45%, #000 30%, transparent 100%); }
 .hero > * { position: relative; }
-/* device demo: journey chips, laptop full width, phone overlapping bottom-right */
+/* device demo: journey chips, one phone frame, caption beside it (below on phones) */
 .journey { display: flex; gap: 6px; flex-wrap: wrap; }
 .journey button { height: 36px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--body); font: 13px var(--mono); cursor: pointer; }
 .journey button.on { background: var(--fg); color: #000; border-color: var(--fg); }
-.stage { position: relative; padding: 32px 32px 0; }
-.stage .laptop { margin-right: 0; }
-.stage .handset { position: absolute; right: 72px; bottom: -36px; width: 232px; height: 480px; box-shadow: 0 30px 80px rgba(0,0,0,.7); }
-.stage-foot { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 64px 32px 32px; }
-.stage-foot .caption { font-size: 18px; color: var(--body); max-width: 640px; }
+.phone-stage { display: grid; grid-template-columns: 300px 1fr; gap: 48px; align-items: center; padding: 40px 32px; }
+.phone-stage .handset { box-shadow: 0 30px 80px rgba(0,0,0,.7); }
+.stage-foot { display: flex; flex-direction: column; align-items: flex-start; gap: 24px; }
+.stage-foot .caption { font-size: 18px; color: var(--body); max-width: 520px; margin: 0; }
+@media (max-width: 1000px) { .phone-stage { grid-template-columns: 1fr; justify-items: center; padding: 32px 16px; } .stage-foot { align-items: center; text-align: center; } }
 
 /* extra layouts for variants */
 .hero.center { grid-template-columns: 1fr; text-align: center; justify-items: center; min-height: 0; padding: 96px 0 64px; }

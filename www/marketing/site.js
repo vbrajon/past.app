@@ -9,10 +9,9 @@ document.body.insertAdjacentHTML('afterbegin', `<svg width="0" height="0" style=
   </symbol>
 </svg>`)
 
-// device demo: the real app in two frames, laptop and phone, same origin. Chips are URLs into it.
-// DEMO.code, a recovery code of a disposable demo drive, boots the frames unlocked (/files?code=…); without it the
-// visitor unlocks or creates a drive right there. Anyone with the code can write to that drive: reset it on a schedule.
-const DEMO = { app: 'https://drive.past.app', code: '' }
+// device demo: the real app in a phone frame, on the public read-only demo drive (past.app/demo). Chips are URLs into it;
+// the code unlocks the frame so the visitor lands on files, not on a lock screen.
+const DEMO = { app: "https://past.app/demo", code: "1234-5678-9abc-def0-1234-5678-9abc-def0" }
 const JOURNEY = [
   ['Unlock', 'Face ID. No password, nothing to remember. Unlock on the laptop, the phone follows.', '/'],
   ['Files', 'One tree. Folders, previews, the same paths everywhere.', '/files'],
@@ -20,7 +19,7 @@ const JOURNEY = [
   ['Search', '⌘K, then “boat at sunset”. The model runs on the device.', '/photos'],
   ['Share', 'Pick a folder, Share. A link, a password if you want. The host never sees the key.', '/files'],
 ]
-const demoUrl = path => DEMO.app + path + (DEMO.code && path !== '/' ? `?code=${DEMO.code}` : '')
+const demoUrl = path => `${DEMO.app}${path === '/' ? '' : path}?code=${DEMO.code}`
 for (const a of document.querySelectorAll('a[data-demo]')) a.href = demoUrl('/files') // “Try now”: the demo drive, new tab
 for (const demo of document.querySelectorAll('[data-journey]')) {
   const chips = demo.querySelector('.journey'), cap = demo.querySelector('.caption'), openBtn = demo.querySelector('[data-demo-open]')
