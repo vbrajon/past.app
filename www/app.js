@@ -1,4 +1,4 @@
-import { drive } from "/drive.js"
+import { BASE, drive } from "./drive.js"
 
 const IMAGE = /\.(jpe?g|png|gif|webp|heic|heif|tiff?|bmp)$/i
 const VIDEO = /\.(mov|mp4|m4v|avi)$/i
@@ -11,7 +11,7 @@ const CHIP = 26
 const bootCode = new URLSearchParams(location.search).get("code")
 // Lazy: only the lock/unlock flow needs creds/recovery — never block first paint on it.
 const HEALTH = { creds: 0, recovery: false }
-const healthReady = fetch("/health").then((r) => r.json()).then((h) => {
+const healthReady = fetch(`${BASE}/health`).then((r) => r.json()).then((h) => {
   Object.assign(HEALTH, h)
   state.creds = HEALTH.creds ?? 0
   if (state.session !== "unlocked") render()
@@ -56,7 +56,7 @@ window.addEventListener("drive-lock", () => dispatch({ type: "session", session:
 matchMedia("(min-width: 768px)").addEventListener("change", () => { painted.app = ""; render() }) // phone ↔ wide: columns appear or fold
 
 function fromPath() {
-  const seg = (location.pathname.replace(/\/$/, "") || "/").slice(1)
+  const seg = (location.pathname.slice(BASE.length).replace(/\/$/, "") || "/").slice(1)
   return apps[seg] ? seg : "files"
 }
 
@@ -437,7 +437,7 @@ async function offerPasskey() {
   try {
     await passkeyReady
     if (!state.canPasskey) return
-    const mine = localStorage.driveCredId
+    const mine = drive.credId()
     if (mine && (await drive.creds()).some((c) => c.id === mine)) return
     if (!confirm("Add a passkey on this device?")) return
     await drive.enroll(navigator.platform || "device")
@@ -1945,7 +1945,7 @@ apps.photos = {
 
 // Dynamic import ON PURPOSE: seek.js is a deletable layer — a static import
 // would crash the whole boot when the file is removed; this one just degrades.
-import("/seek.js").then((m) => {
+import("./seek.js").then((m) => {
   seek = m.seek
   if (!apps.photos) return
   seek.onchange = () => {
@@ -1961,7 +1961,7 @@ import("/seek.js").then((m) => {
 
 // --- § hosted: usage and placement of a hosted account (server/hosted/host.js) ---
 // Served only by the hosted worker; self-host 404s here and nothing registers.
-import("/host.js").then((m) => m.host({ apps, drive, render })).catch(() => {})
+import("./host.js").then((m) => m.host({ apps, drive, render })).catch(() => {})
 
 let seekHits = { q: "", ids: [] }
 let seekTimer = null
@@ -2136,9 +2136,9 @@ function paintScene(q) {
   if (scene === "preview") state.sel = byPath(q.get("file"))
   if (scene === "search") state.palette = true
   if (scene === "share") state.sheet = { kind: "share", src: { prefix: path } }
-  history.replaceState({}, "", state.app === "files" ? "/" : "/" + state.app)
+  history.replaceState({}, "", state.app === "files" ? `${BASE}/` : `${BASE}/${state.app}`)
 }
-const linkSid = location.pathname.match(/^\/s\/([0-9a-f]{32})$/)?.[1]
+const linkSid = location.pathname.slice(BASE.length).match(/^\/s\/([0-9a-f]{32})$/)?.[1]
 if (linkSid) {
   try { await bootLink(linkSid) }
   catch (e) {

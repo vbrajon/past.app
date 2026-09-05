@@ -62,7 +62,7 @@ function fakeCtx() {
   }
 }
 const env = {
-  ASSETS: {} as Fetcher, APEX: "past.app", HETZNER_TOKEN: "t", ADMIN_TOKEN: "admin",
+  ASSETS: {} as Fetcher, APEX: "past.app", OWNER: "owner", HETZNER_TOKEN: "t", ADMIN_TOKEN: "admin",
   AUTHZ: { idFromName: (n: string) => n, get: (id: string) => stub(id) } as never,
   FLEET: {} as never,
 }
@@ -73,7 +73,7 @@ test("move: copy until idle, freeze + final copy, cut over when verified, purge 
   stubs.alice = { placed: false, box: undefined, frozen: false, copy: null, calls: [] }
   const created = await fleet.create("alice")
   expect(created).toMatchObject({ handle: "alice", box: "hel-1" })
-  expect(created.url).toBe(`https://alice.past.app/?claim=${created.claim}`)
+  expect(created.url).toBe(`https://past.app/alice/?claim=${created.claim}`)
   expect(created.claim.length).toBeGreaterThanOrEqual(32)
   expect(stubs.alice!.calls).toEqual(["place 20"])
   expect(stubs.alice!.placement).toMatchObject({ box: "20", url: "https://u-alice.box20", user: "u-alice" })
@@ -194,7 +194,8 @@ test("create refuses bad handles, taken handles and handles placed outside the f
   const fleet = new Fleet(fakeCtx() as never, env)
   await expect(fleet.create("Bad_Handle")).rejects.toMatchObject({ status: 400 })
   await expect(fleet.create("fleet")).rejects.toMatchObject({ status: 400 }) // reserved: the admin host
-  await expect(fleet.create("drive")).rejects.toMatchObject({ status: 409 }) // stub defaults to placed
+  await expect(fleet.create("drive")).rejects.toMatchObject({ status: 400 }) // reserved: alias host
+  await expect(fleet.create("taken")).rejects.toMatchObject({ status: 409 }) // stub defaults to placed
 })
 
 test("pick and advise", () => {

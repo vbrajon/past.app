@@ -1,7 +1,8 @@
-// One Durable Object per hosted account: the authorizer core over a `placement`
-// (which Storage Box sub-account holds `t/<handle>`). Mechanisms only — freeze,
-// place, usage, copy — a layer (fleet.ts) decides when to call them. Without a
-// stored placement the WEBDAV_* secrets place the account: one drive, as before.
+// One Durable Object per hosted account, reached at `<apex>/<handle>/…`: the authorizer
+// core over a `placement` (which Storage Box sub-account holds `t/<handle>`). Mechanisms
+// only — freeze, place, usage, copy — a layer (fleet.ts) decides when to call them.
+// The worker strips `/<handle>` and passes it as `x-handle`; the OWNER handle without a
+// stored placement is placed by the WEBDAV_* secrets: the original single drive.
 import { DurableObject } from "cloudflare:workers"
 import { timingSafeEqual } from "node:crypto"
 import { createAuthz, PAGE, pruneExpired, type Authz as Core, type AuthzKv } from "../authz"
@@ -13,6 +14,7 @@ export type Env = {
   ASSETS: Fetcher
   AUTHZ: DurableObjectNamespace<Authz>
   APEX: string
+  OWNER: string
   WEBDAV_URL?: string
   WEBDAV_USER?: string
   WEBDAV_PASS?: string
@@ -36,14 +38,16 @@ const IMMUTABLE = /^(o|j|s|ocr)\//
 const STEP_MS = 8 * 60_000
 const PARALLEL = 4
 
-export const handleOf = (hostname: string, apex: string): string | null => {
-  if (!hostname.endsWith(`.${apex}`)) return null
-  const label = hostname.slice(0, -apex.length - 1)
-  return /^[a-z0-9][a-z0-9-]{0,31}$/.test(label) ? label : null
+// First path segment that may be a handle: lowercase label, not a route the apex means
+// something else by (worker paths, core routes, app files, alias hosts).
+export const RESERVED = ["marketing", "board", "design", "importer", "vendor", "photos", "files", "drive", "s", "o", "t", "j", "x", "health", "store", "challenge", "register", "enroll", "login", "envelope", "creds", "cred", "recovery", "recover", "sign", "share", "ls", "fleet", "www", "box", "host"]
+export function handleOf(pathname: string): string | null {
+  const seg = pathname.split("/")[1] ?? ""
+  return /^[a-z0-9][a-z0-9-]{0,31}$/.test(seg) && !RESERVED.includes(seg) && !/\.(js|css|svg|html|json)$/.test(seg) ? seg : null
 }
 
-export function envPlacement(env: Env): Placement | undefined {
-  if (!env.WEBDAV_URL || !env.WEBDAV_USER || !env.WEBDAV_PASS) return undefined
+export function envPlacement(env: Env, handle: string): Placement | undefined {
+  if (handle !== env.OWNER || !env.WEBDAV_URL || !env.WEBDAV_USER || !env.WEBDAV_PASS) return undefined
   return { box: "env", url: env.WEBDAV_URL, user: env.WEBDAV_USER, pass: env.WEBDAV_PASS }
 }
 
@@ -86,8 +90,14 @@ export class Authz extends DurableObject<Env> {
     }
   }
 
-  private async placement(): Promise<Placement | undefined> {
-    return (await this.ctx.storage.get<Placement>("placement")) ?? envPlacement(this.env)
+  // The DO does not know its own name: `place` records it, the worker's header confirms it.
+  private async handle(req?: Request): Promise<string> {
+    const h = req?.headers.get("x-handle")
+    if (h) { await this.ctx.storage.put("handle", h); return h }
+    return (await this.ctx.storage.get<string>("handle")) ?? ""
+  }
+  private async placement(handle: string): Promise<Placement | undefined> {
+    return (await this.ctx.storage.get<Placement>("placement")) ?? envPlacement(this.env, handle)
   }
   // `kind: fs`: clients go through /o/ caps, the DO pumps ciphertext. The box never
   // sees a client, so a frozen DO is the whole write fence.
@@ -97,18 +107,23 @@ export class Authz extends DurableObject<Env> {
 
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url)
-    const p = await this.placement()
+    const handle = await this.handle(req)
+    const p = await this.placement(handle)
     if (!p) return Response.json({ error: "no such drive" }, { status: 404 })
     if (await this.ctx.storage.get("frozen")) return Response.json({ error: "moving, retry" }, { status: 503, headers: { "retry-after": "30" } })
+    const base = `/${handle}/`
     this.impl ??= createAuthz({
       store: this.store(p),
       origins: [`https://${url.hostname}`],
+      user: handle,
       kv: this.kv,
       serveWww: async (pathname) => {
         const u = new URL(pathname, url.origin)
         if (PAGE[u.pathname]) u.pathname = "/index.html"
         const r = await this.env.ASSETS.fetch(new Request(u))
-        return r.status === 404 ? null : r
+        if (r.status === 404) return null
+        if (!r.headers.get("content-type")?.includes("text/html")) return r
+        return new HTMLRewriter().on("base", { element(e) { e.setAttribute("href", base) } }).transform(r)
       },
     })
     const core = await this.impl
@@ -120,7 +135,7 @@ export class Authz extends DurableObject<Env> {
       const given = url.searchParams.get("claim")
       if (given && url.pathname === "/") {
         if (!same(given, claim)) return Response.json({ error: "bad claim" }, { status: 401 })
-        return new Response(null, { status: 302, headers: { location: "/", "set-cookie": `claim=${claim}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=86400` } })
+        return new Response(null, { status: 302, headers: { location: base, "set-cookie": `claim=${claim}; Path=${base}; Secure; HttpOnly; SameSite=Strict; Max-Age=86400` } })
       }
       const firstPasskey = (url.pathname === "/challenge" && url.searchParams.get("type") === "create") || (req.method === "POST" && url.pathname === "/register")
       if (firstPasskey) {
@@ -139,25 +154,26 @@ export class Authz extends DurableObject<Env> {
       const status = e && typeof e === "object" && "status" in e && typeof e.status === "number" ? e.status : 500
       return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status })
     }
-    const handle = handleOf(url.hostname, this.env.APEX) ?? ""
     for (const l of layers) {
       const a = await l.account?.(this.env, handle)
       if (a) return Response.json(a)
     }
     return Response.json({ error: "no such route" }, { status: 404 })
   }
-  async status(): Promise<Status> {
-    const p = await this.placement()
+  async status(handle?: string): Promise<Status> {
+    if (handle) await this.ctx.storage.put("handle", handle)
+    const p = await this.placement(await this.handle())
     return { placed: !!p, box: p?.box, frozen: !!(await this.ctx.storage.get("frozen")), copy: (await this.ctx.storage.get<Copy>("copy")) ?? null }
   }
   // Returns the placement it replaces, so a layer can purge it later. Idempotent:
   // placing the current placement again returns the same `previous`, so a caller
   // whose first reply was lost can retry and still learn what to purge.
-  async place(p: Placement, claim?: string): Promise<Placement | undefined> {
+  async place(p: Placement, opts: { handle?: string; claim?: string } = {}): Promise<Placement | undefined> {
+    if (opts.handle) await this.ctx.storage.put("handle", opts.handle)
     const cur = await this.ctx.storage.get<Placement>("placement")
     if (cur && cur.url === p.url && cur.user === p.user) return this.ctx.storage.get<Placement>("previous")
-    const prev = await this.placement()
-    await this.ctx.storage.put({ placement: p, ...(prev ? { previous: prev } : {}), ...(claim ? { claim } : {}) })
+    const prev = await this.placement(await this.handle())
+    await this.ctx.storage.put({ placement: p, ...(prev ? { previous: prev } : {}), ...(opts.claim ? { claim: opts.claim } : {}) })
     await this.ctx.storage.delete(["frozen", "copy"])
     this.impl = null
     return prev
@@ -170,7 +186,7 @@ export class Authz extends DurableObject<Env> {
     else await this.ctx.storage.delete("frozen")
   }
   async usage(): Promise<{ bytes: number; files: number } | null> {
-    const p = await this.placement()
+    const p = await this.placement(await this.handle())
     if (!p) return null
     let bytes = 0, files = 0
     for (const e of await this.store(p).list("")) { bytes += e.size; files++ }
@@ -199,7 +215,7 @@ export class Authz extends DurableObject<Env> {
   // delete what A dropped and re-copy mutable keys whose bytes differ. Returns
   // true while another pass is needed; a pass that changed nothing is the proof.
   private async copyStep(copy: Copy): Promise<boolean> {
-    const p = await this.placement()
+    const p = await this.placement(await this.handle())
     if (!p) return false
     const frozen = !!(await this.ctx.storage.get("frozen"))
     const src = this.store(p), dst = this.store(copy.to)

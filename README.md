@@ -24,7 +24,7 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
 - [x] sharing
 - [x] trash, time travel 30d
 - [x] https://drive.past.app/ - storage box + worker + do
-- [x] `<handle>.past.app` - hosting layer: accounts, placement, moves (`server/hosted/`)
+- [x] past.app/<handle> - hosting layer: accounts, placement, moves, claim, CLI (`server/hosted/`)
 - [ ] signup + Stripe on the fleet
 - [ ] sync realtime, reactive
 - [ ] sync engine, rules, dispatch
@@ -173,13 +173,17 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
 
 - **Hosted is a layer** · `server/hosted/`, deletable as a directory; `server/` and `www/` never name it
   - `account.ts` DO per account, `worker.ts` router, `fleet.ts` control plane, `hetzner.ts`, `host.js` client half
-  - `host.js` is served by the worker only; `app.js` imports `/host.js` dynamically, self-host 404s and registers nothing (`self-host carries no hosting` in `authorizer.test.ts`)
-  - core seam: `createAuthz` returns `{ fetch, session }`, so a layer can gate its own routes
+  - `host.js` is served by the worker only; `app.js` imports `./host.js` dynamically, self-host 404s and registers nothing (`self-host carries no hosting` in `authorizer.test.ts`)
+  - core seams: `createAuthz` returns `{ fetch, session }` (a layer gates its own routes), takes `user` (WebAuthn handle per account on a shared rpId), exports `wellKnown` (the apex serves AASA/assetlinks); the app honours `<base href>` (`BASE` in `drive.js`)
   - `fleet.ts` + `hetzner.ts` are deletable too: one `export *` in `worker.ts`, one binding in `wrangler.jsonc`; the worker then serves the one account the `WEBDAV_*` secrets place
 
-- **Account = `<handle>.past.app`** · DO `idFromName(handle)`, directory `t/<handle>`, one sub-account
-  - subdomain, not path: own origin (caches, sessionStorage), own rpId (no passkey collision on a shared Keychain), zero base-path code in the client. `drive.past.app` keeps its DO and state
-  - `placement = { box, url, user, pass }` in DO storage; absent → `WEBDAV_*` secrets, the original single drive
+- **Account = `past.app/<handle>`** · DO `idFromName(handle)`, directory `t/<handle>`, one sub-account
+  - path like github.com/<user>, not subdomain: one rpId, one AASA, seek models downloaded once per device; accounts share an origin, so every per-account browser key carries the base (`driveSession@/vbrajon`, `driveCredId@…`, `forget` scoped) and `user.id` = handle keeps passkeys apart on one Keychain
+  - the worker strips `/<handle>`, forwards with `x-handle`, rewrites `<base href="/<handle>/">`, and remembers the handle in a cookie: `past.app/` → this device's drive, else `/marketing/`
+  - aliases: `drive.past.app/<h>` → 308 `past.app/<h>`, `photos.past.app/<h>` → 308 `past.app/<h>/photos`; redirects, never content — two hosts would be two rpIds
+  - handles are lowercase labels not in `RESERVED` (worker paths, core routes, app files, alias hosts)
+  - rpId moved from `drive.past.app` to `past.app`: passkeys enrolled before are dead, recover with the paper code and enrol again — once, for the owner, before any other account existed
+  - `placement = { box, url, user, pass }` in DO storage; absent → `WEBDAV_*` secrets for the `OWNER` handle only, the original single drive
   - `kind: fs`: clients go through `/o/` caps, the DO pumps ciphertext. The box never sees a client, so the DO is the only writer
   - 100 sub-accounts per box, 10 connections each: the sub-account is the connection pool, the reason to keep one per account
   - revoke a device = `DELETE /cred` on its passkey, which takes its `code:device-<id>` along (`for`)
@@ -187,7 +191,7 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
   - your own credential cannot be deleted (409); rotate it with `POST /recovery` on the same slot. One concurrent rotation wins (`rev` compared under `withCreds`), and the winner gets a token for the new revision
 
 - **Fleet** · one DO, SQLite: accounts, jobs; boxes read from the Hetzner API, no box registry to maintain
-  - admin = `fleet.past.app/_admin/*`, one `ADMIN_TOKEN` bearer; `fleet`, `www`, `box` are reserved handles. Operator surface = `bun tools/fleet.ts` (`ls`, `create`, `move`, `cancel`, `measure`, `tick`), no UI
+  - admin = `past.app/_admin/*`, one `ADMIN_TOKEN` bearer. Operator surface = `bun tools/fleet.ts` (`ls`, `create`, `move`, `cancel`, `measure`, `tick`), no UI
   - `create <handle>` picks the box with the most free bytes that still has sub-accounts (2 spare), creates the sub-account, places the DO with a **claim** token and prints the link once
   - claim: `/?claim=<token>` sets an HttpOnly cookie; `/challenge?type=create` and `POST /register` require it until the first passkey lands. Layer-only: the client is unchanged, the core's `already set up` takes over after
   - `GET /_admin/fleet` = boxes, accounts, jobs, `advice`: a box past 85 % sheds the smallest account that brings it under 80 %. A human runs `move`; nothing moves on its own

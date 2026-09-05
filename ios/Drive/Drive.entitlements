@@ -6,6 +6,7 @@
 	<key>com.apple.developer.associated-domains</key>
 	<array>
 		<string>webcredentials:drive.localhost?mode=developer</string>
+		<string>webcredentials:past.app</string>
 		<string>webcredentials:drive.past.app</string>
 		<string>webcredentials:box.past.app</string>
 		<string>webcredentials:box.past.app?mode=developer</string>

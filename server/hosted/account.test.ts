@@ -47,7 +47,7 @@ const dump = (url: string) => Object.fromEntries([...boxes[url]!].map(([k, v]) =
 
 test("move: live copy catches up, frozen passes reconcile rewrites and deletions, verified only when identical", async () => {
   const ctx = fakeCtx()
-  const env = { ASSETS: {} as Fetcher, AUTHZ: {} as never, APEX: "past.app" }
+  const env = { ASSETS: {} as Fetcher, AUTHZ: {} as never, APEX: "past.app", OWNER: "owner" }
   const authz = new Authz(ctx as never, env)
   const a = memStore(A.url)
   await a.put("o/1", bytes("object one"))
@@ -93,21 +93,21 @@ test("move: live copy catches up, frozen passes reconcile rewrites and deletions
 
 test("frozen DO answers 503 to every request, unplaced 404", async () => {
   const ctx = fakeCtx()
-  const authz = new Authz(ctx as never, { ASSETS: {} as Fetcher, AUTHZ: {} as never, APEX: "past.app" })
-  expect((await authz.fetch(new Request("https://x.past.app/health"))).status).toBe(404)
+  const authz = new Authz(ctx as never, { ASSETS: {} as Fetcher, AUTHZ: {} as never, APEX: "past.app", OWNER: "owner" })
+  expect((await authz.fetch(new Request("https://past.app/health", { headers: { "x-handle": "x" } }))).status).toBe(404)
   await authz.place(A)
   await authz.freeze()
-  const r = await authz.fetch(new Request("https://x.past.app/health"))
+  const r = await authz.fetch(new Request("https://past.app/health", { headers: { "x-handle": "x" } }))
   expect(r.status).toBe(503)
   expect(r.headers.get("retry-after")).toBe("30")
 })
 
 test("claim: first-passkey routes need the cookie the claim link sets; a successful register burns it", async () => {
   const ctx = fakeCtx()
-  const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } as unknown as Fetcher, AUTHZ: {} as never, APEX: "past.app" }
+  const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } as unknown as Fetcher, AUTHZ: {} as never, APEX: "past.app", OWNER: "owner" }
   const authz = new Authz(ctx as never, env)
-  await authz.place({ box: "1", url: "https://claim", user: "u", pass: "p" }, "tok3n")
-  const at = (path: string, init?: RequestInit) => authz.fetch(new Request(`https://new.past.app${path}`, init))
+  await authz.place({ box: "1", url: "https://claim", user: "u", pass: "p" }, { handle: "new", claim: "tok3n" })
+  const at = (path: string, init?: RequestInit) => authz.fetch(new Request(`https://past.app${path}`, { ...init, headers: { ...(init?.headers as Record<string, string>), "x-handle": "new" } }))
 
   expect((await at("/challenge?type=create")).status).toBe(401)
   expect((await at("/register", { method: "POST", body: "{}" })).status).toBe(401)
@@ -118,6 +118,8 @@ test("claim: first-passkey routes need the cookie the claim link sets; a success
   expect(link.status).toBe(302)
   const cookie = link.headers.get("set-cookie")!.split(";")[0]!
   expect(cookie).toBe("claim=tok3n")
+  expect(link.headers.get("location")).toBe("/new/")
+  expect(link.headers.get("set-cookie")).toContain("Path=/new/")
   expect((await at("/challenge?type=create", { headers: { cookie } })).status).toBe(200)
   const bad = await at("/register", { method: "POST", body: "{}", headers: { cookie } })
   expect(bad.status).toBe(500) // core rejects an empty body; the claim survives a failed register
@@ -126,5 +128,5 @@ test("claim: first-passkey routes need the cookie the claim link sets; a success
   // Once a passkey exists the core itself refuses `create`, claim or not.
   await memStore("https://claim").put(".auth/state.json", bytes(`{"k":{"pub":"AA","label":"t","counter":0,"at":0}}`))
   const authz2 = new Authz(ctx as never, env)
-  expect((await authz2.fetch(new Request("https://new.past.app/challenge?type=create", { headers: { cookie } }))).status).toBe(401)
+  expect((await authz2.fetch(new Request("https://past.app/challenge?type=create", { headers: { cookie, "x-handle": "new" } }))).status).toBe(401)
 })
