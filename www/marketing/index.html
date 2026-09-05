@@ -10,9 +10,117 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="site.css" />
 </head>
-<body id="top" class="board" data-board="board" data-runtime="site.js" data-picks="logo-b button-b nav-b hero-f proof-a devices-a photos-b leave-a leave-b share-a cta-b footer-b">
-  <!-- dev mode: the board. Export copies this file with the picked blocks as body -->
-  <div class="wrap" id="wrap"></div>
-  <script type="module" src="../board/board.js"></script>
+<body id="top" class="logo-b button-b">
+  <div class="wrap">
+    <nav id="nav-b" class="sticky">
+      <div class="left">
+        <a class="brand" href="#top"><svg><use href="#g-past"/></svg>Past</a>
+        <div class="links"><a href="#devices-a">Drive</a><a href="#photos-b">Photos</a><a href="https://copy.past.app/">Copy</a></div>
+      </div>
+      <div class="right"><a class="btn ghost sm icon" href="https://github.com/vbrajon/drive" title="GitHub"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a><a class="btn ghost sm" href="https://drive.past.app/">Sign in</a><a class="btn blue sm" data-cta href="https://buy.stripe.com/past-monthly">Start now</a></div>
+    </nav>
+
+    <header id="hero-f" class="hero center">
+      <div>
+        <h1><s>iCloud</s> <s>Google Photos</s><br>Past.</h1>
+        <p class="sub">Half the price. Same camera roll backup. Same Files app. Except nobody can read it, and you can leave with a copy.</p>
+        <div class="cta"><a class="btn blue" data-cta href="https://buy.stripe.com/past-monthly">Start now</a><a class="btn ghost" data-demo target="_blank" rel="noopener">Try now ↗</a></div>
+      </div>
+    </header>
+
+    <div id="proof-a" class="logos">
+      <div class="kicker">Who can read your photos</div>
+      <div class="cells">
+        <div class="cell">iCloud<span class="badge">Apple · subpoena</span></div>
+        <div class="cell">Google Photos<span class="badge">Google · models</span></div>
+        <div class="cell">Proton · Filen · Ente<span class="badge">nobody · their disks</span></div>
+        <div class="cell">Past<span class="badge" style="color:var(--green);border-color:var(--green)">nobody · your disks or ours</span></div>
+      </div>
+      <div class="note" style="margin:0;padding:14px 20px;border-top:1px solid var(--line)">iCloud Advanced Data Protection exists and is opt-in. Most people never turn it on.</div>
+    </div>
+
+    <section id="devices-a" class="devices-live" data-journey>
+      <div class="head">
+        <h3 class="h3">Test it yourself.<span>Not a video. The app, on the web, on iPhone, on Android. One drive.</span></h3>
+        <div class="platforms">
+          <a class="on" data-os="ios"><img src="img/os-apple.png" alt="">iOS</a>
+          <a data-os="android"><img src="img/os-linux.png" alt="">Android</a>
+        </div>
+      </div>
+      <div class="journey" style="margin-top:40px"></div>
+      <div class="phone-stage">
+        <div class="handset ios"><div class="screen"><img class="shot" data-role="phone" alt="Past on your phone"></div></div>
+        <div class="stage-foot">
+          <p class="caption"></p>
+          <a class="btn ghost" data-demo-open href="https://past.app/demo">Open the demo ↗</a>
+        </div>
+      </div>
+      <div class="grid g3" style="border-top:0">
+        <div class="card"><h5 class="mono">Web</h5><p>Any browser. Nothing to install. Unlock with the passkey of the device you're on.</p></div>
+        <div class="card"><h5 class="mono">iPhone &amp; iPad</h5><p>App Store. Shows up in the Files app. Face ID. Camera roll backup in the background.</p></div>
+        <div class="card"><h5 class="mono">Android</h5><p>Google Play. Shows up in the system file picker. Biometric unlock. Same backup, same free-up.</p></div>
+      </div>
+    </section>
+
+    <section id="photos-b">
+      <h3 class="h3">Everything Google Photos does.<span>On your device instead of theirs.</span></h3>
+      <div class="grid g4">
+        <div class="card"><h5 class="mono">Backup</h5><p>Every 6 h while the app is open. New photos only.</p></div>
+        <div class="card"><h5 class="mono">Free up</h5><p>Deletes local copies older than 30 days, only after re-verifying each on the drive.</p></div>
+        <div class="card"><h5 class="mono">Search</h5><p>“boat at sunset”, as you type. Or a photo, and the ones like it. On your device.</p></div>
+        <div class="card"><h5 class="mono">Text</h5><p>Words in your photos: receipts, boards, signs. Read on your device.</p></div>
+      </div>
+    </section>
+
+    <section id="leave-a">
+      <h3 class="h3">Leaving takes an afternoon.<span>Not a weekend.</span></h3>
+      <div class="steps">
+        <div><div class="n">1</div><h5>Ask Google or Apple for your files</h5><p>Takeout at Google. Export from Photos on the Mac. Both give you folders of originals.</p></div>
+        <div><div class="n">2</div><h5>Drop them in Past</h5><p>Zips are read in the browser, encrypted on your device, uploaded. Stop and drop again; what's there is skipped.</p></div>
+        <div><div class="n">3</div><h5>Turn the old one off</h5><p>Your phone now backs up to Past. Turn iCloud Photos off.</p></div>
+      </div>
+    </section>
+
+    <section id="leave-b">
+      <h3 class="h3">Easy in. Easy out.<span>Both matter.</span></h3>
+      <div class="grid g3">
+        <div class="card"><h5>From Google</h5><p>Drop the Takeout zips in the browser. Read locally, encrypted, resumable. A 96 GB library is an afternoon.</p><div class="art"><img src="img/docker-3a.png" alt=""></div></div>
+        <div class="card"><h5>From iCloud</h5><p>Export originals from Photos on the Mac, drop the folder. Same importer, same afternoon.</p><div class="art"><img src="img/docker-2a.png" alt=""></div></div>
+        <div class="card"><h5>Out of Past</h5><p>Your files are plain objects in a store. Copy the bucket. No export request, no 48-hour wait.</p>
+          <div class="term"><div class="dots"><i></i><i></i><i></i></div>
+    <pre>$ past import ~/Downloads/takeout-*.zip
+    7 zips · 8,412 photos · 1,231 videos · 96 GB
+    sealed on this Mac · 4 uploads at a time
+    <span class="g">████████████░░░░░░░░</span> 61 %   resumable</pre></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="share-a">
+      <h3 class="h3">Share a folder. Keep the keys.</h3>
+      <div class="grid g3">
+        <div class="card"><h5>A link</h5><p>The key rides in the link after <code>#</code>; the host never receives it. It sees an id and the reader's IP, nothing else.</p><div class="art"><img src="img/loop.png" alt=""></div></div>
+        <div class="card"><h5>A password</h5><p>Optional. The link alone opens nothing.</p><div class="art"><img src="img/cube-green.png" alt=""></div></div>
+        <div class="card"><h5>A follow</h5><p>Paste someone's link into your drive; it appears under <code>/Shared</code>, read-only, kept fresh.</p>
+          <div class="term" style="margin-top:auto"><div class="dots"><i></i><i></i><i></i></div><pre>$ past share Photos/2024/Corsica --password
+    <span class="g">https://drive.past.app/s/8f3a2c#k=…</span>
+    expires: never   readers: 0</pre></div></div>
+      </div>
+    </section>
+
+    <div id="cta-b" class="cta-wide">
+      <h2>1 TB for $5.</h2>
+      <p>Up to ten people, each with their own keys. 30 days free, card required, so we never have to ask twice.</p>
+      <div class="cta"><a class="btn blue" data-cta href="https://buy.stripe.com/past-monthly">Start now</a><a class="btn ghost" href="https://buy.stripe.com/past-yearly">Pay yearly, 2 months free</a></div>
+    </div>
+
+    <footer id="footer-b" style="margin-top:0;padding:28px 0">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-family:var(--mono);font-size:11px;color:var(--muted)">
+        <a class="brand" href="#top" style="font-size:16px;color:var(--fg)"><svg style="width:18px;height:18px"><use href="#g-past"/></svg>Past</a>
+        <span>© 2026 Past &nbsp;·&nbsp; <a href="#" title="page to write">Privacy</a> &nbsp;·&nbsp; <a href="#" title="page to write">Terms</a></span>
+      </div>
+    </footer>
+  </div>
+  <script type="module" src="site.js"></script>
 </body>
 </html>
