@@ -93,6 +93,9 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
                     if st == errSecSuccess { self.ok(cbId, ["ok": true]) } else { self.emit(cbId, nil, "keychain \(st)") }
                 case "sessionUnlock":
                     self.sessionUnlock(cbId: cbId) // blocks on Face ID via the keychain ACL; global queue
+                case "sessionForget":
+                    SecItemDelete(Self.sessionQuery() as CFDictionary)
+                    self.ok(cbId, ["ok": true])
                 default:
                     self.emit(cbId, nil, "unknown op: \(op)")
                 }

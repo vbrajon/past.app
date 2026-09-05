@@ -77,6 +77,7 @@ export const drive = {
     if (!r.ok) {
       if (r.status === 401 && this.token) {
         this.lock()
+        if (j?.error === "revoked") await this.forget()
         try { window.dispatchEvent(new Event("drive-lock")) } catch {}
       }
       throw Object.assign(new Error(`${path}: ${j?.error ?? r.status}`), { status: r.status })
@@ -89,6 +90,13 @@ export const drive = {
     this.cacheMk().catch(() => {})
   },
   lock() { this.token = this.mk = this.storeInfo = this._keys = null; this._viaNative = false; try { sessionStorage.removeItem("driveSession") } catch {} },
+  // Revoked: this device's credential is gone. Nothing cached here may outlive it —
+  // MK cache, index, thumbs, vectors, and the shell's Keychain device code.
+  async forget() {
+    try { for (const k of Object.keys(localStorage)) if (k.startsWith("drive")) localStorage.removeItem(k) } catch {}
+    try { for (const k of await caches.keys()) if (k.startsWith("drv-")) await caches.delete(k) } catch {}
+    if (this.hasFiles()) await this.nativeCall("sessionForget").catch(() => {})
+  },
   // Resume this tab's session (reload without touching the passkey).
   // Web: optimistic — adopt the cached session and paint from local caches now;
   // any stale token 401s on first store call and locks (drive-lock). Shells keep
@@ -336,15 +344,19 @@ export const drive = {
     return c
   },
   // Machine-generated (never chosen), shown once, never stored or sent back.
-  async makeRecovery(label) {
+  // `forCred` ties a device code to the passkey that provisioned it. Replacing the slot
+  // this session was minted from rotates it: the server answers with a token for the new revision.
+  async makeRecovery(label, forCred) {
     if (!this.mk) throw new Error("locked")
     const code = hex(crypto.getRandomValues(new Uint8Array(16)))
     const material = new TextEncoder().encode(code)
-    await this.api("/recovery", { method: "POST", body: JSON.stringify({
+    const res = await this.api("/recovery", { method: "POST", body: JSON.stringify({
       envelope: await this.sealMK(material),
       proof: b64u.enc(await hkdfBits(material, "drive-recovery-proof")),
       ...(label ? { label } : {}),
+      ...(forCred ? { for: forCred } : {}),
     }) })
+    if (res.token) { this.token = res.token; this.save() }
     return code.match(/.{4}/g).join("-")
   },
   async recover(codeInput) {
@@ -440,13 +452,15 @@ export const drive = {
   },
   // Quick unlock: a machine recovery code per device ("device code"), never shown,
   // kept biometry-bound in the shell keychain. Face ID trades it for a fresh 1h
-  // token via POST /recover. Revocable per device: DELETE /cred?id=code:device-<id>.
+  // token via POST /recover. Tied to this device's passkey (`for`): revoking either kills both.
   deviceCodeId() { return `code:device-${this.deviceId()}` },
   async nativeProvision() {
     if (!this.hasFiles() || !this.mk || this._viaNative) return
     const label = `device-${this.deviceId()}`
     await this.revoke(this.deviceCodeId()).catch((e) => { if (e?.status !== 404) throw e })
-    const code = await this.makeRecovery(label)
+    let forCred = null
+    try { forCred = localStorage.driveCredId || null } catch {}
+    const code = await this.makeRecovery(label, forCred)
     try { await this.nativeCall("sessionSave", { code }) }
     catch (e) { await this.revoke(this.deviceCodeId()).catch(() => {}); throw e }
     this._deviceCode = code

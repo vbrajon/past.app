@@ -4,7 +4,7 @@
 import { timingSafeEqual, createHmac, randomBytes } from "node:crypto"
 import type { BlobStore, Method } from "./store"
 
-export const PAGE: Record<string, true> = { "/": true, "/drive": true, "/drive/": true, "/photos": true, "/photos/": true }
+export const PAGE: Record<string, true> = { "/": true, "/drive": true, "/drive/": true, "/files": true, "/files/": true, "/photos": true, "/photos/": true }
 
 export type AuthzKv = {
   get<T>(key: string): Promise<T | undefined>
@@ -125,7 +125,9 @@ function err(status: number, message: string) {
   return Object.assign(new Error(message), { status })
 }
 
-type Cred = { pub: string; envelope?: string; label: string; counter: number; at: number; proof?: string }
+// `rev` bumps on every rotation of the slot; a session carries the rev it was minted for.
+// `for` ties a device code to the passkey that provisioned it: revoking the passkey takes it along.
+type Cred = { pub: string; envelope?: string; label: string; counter: number; at: number; proof?: string; rev?: number; for?: string }
 // Share ACL: the object ids one link may read. Keys travel in the link fragment and
 // never reach the authorizer — the host sees a group of opaque ids, nothing more.
 type Share = { ids: string[]; exp?: number; at: number }
@@ -201,12 +203,13 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
   }
 
   // 1h. Devices mint fresh tokens from their biometry-gated device code (POST /recover).
-  function newSession(cred: string): string {
-    const payload = `${cred}\n${Date.now() + 3600_000}`
+  // A token dies with its credential or its revision: revocation and rotation are immediate.
+  function newSession(cred: string, rev: number): string {
+    const payload = `${cred}\n${rev}\n${Date.now() + 3600_000}`
     const mac = createHmac("sha256", capSecret).update(payload).digest("base64url")
     return `${b64u.enc(te.encode(payload))}.${mac}`
   }
-  function session(req: Request): { cred: string } {
+  async function session(req: Request): Promise<{ cred: string; rev: number }> {
     const token = req.headers.get("authorization")?.replace(/^Bearer /, "") ?? ""
     const dot = token.lastIndexOf(".")
     if (dot < 1) throw err(401, "session required")
@@ -215,11 +218,12 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
     const want = createHmac("sha256", capSecret).update(payload).digest("base64url")
     const a = Buffer.from(mac), b = Buffer.from(want)
     if (a.length !== b.length || !timingSafeEqual(a, b)) throw err(401, "session required")
-    const nl = payload.lastIndexOf("\n")
-    const cred = payload.slice(0, nl)
-    const exp = Number(payload.slice(nl + 1))
-    if (!cred || !(exp > Date.now())) throw err(401, "session required")
-    return { cred }
+    const [cred, revStr, expStr] = payload.split("\n")
+    const rev = Number(revStr), exp = Number(expStr)
+    if (!cred || !Number.isInteger(rev) || !(exp > Date.now())) throw err(401, "session required")
+    const c = (await loadCreds())[cred]
+    if (!c || (c.rev ?? 0) !== rev) throw err(401, "revoked")
+    return { cred, rev }
   }
   async function shareOf(sid: string): Promise<Share> {
     if (!SHARE_ID.test(sid)) throw err(401, "session required")
@@ -236,7 +240,7 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
   type Scope = { allow(method: string, key: string): void; commit(): Promise<void> }
   async function signScope(req: Request): Promise<Scope> {
     const auth = req.headers.get("authorization") ?? ""
-    if (!auth.startsWith("Share ")) { session(req); return { allow() {}, async commit() {} } }
+    if (!auth.startsWith("Share ")) { await session(req); return { allow() {}, async commit() {} } }
     const sid = auth.slice(6)
     const ids = new Set((await shareOf(sid)).ids)
     const st = (await kv.get<ShareStats>(`sh:${sid}`)) ?? { visits: 0, reads: 0, last: 0, devices: {} }
@@ -348,7 +352,7 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
             return Response.json({ ok: true, creds: passkeys, recovery, store: store.kind })
           }
           case "GET /store":
-            session(req)
+            await session(req)
             return Response.json(store.info)
           case "GET /challenge": {
             const type = q("type") ?? "get"
@@ -381,10 +385,10 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
             if (Object.keys(await loadCreds()).length) throw err(401, "already set up: enroll instead")
             const body = await req.json()
             const id = await register(body, "create")
-            return Response.json({ ok: true, token: newSession(id), store: store.info })
+            return Response.json({ ok: true, token: newSession(id, 0), store: store.info })
           }
           case "POST /enroll": {
-            session(req)
+            await session(req)
             const body = await req.json()
             if (!body.envelope) throw err(400, "envelope required")
             await register(body, "enroll")
@@ -407,10 +411,10 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
               cred.counter = ad.counter
               await saveCreds()
             })
-            return Response.json({ token: newSession(body.credId), envelope: cred.envelope ?? null, store: store.info })
+            return Response.json({ token: newSession(body.credId, cred.rev ?? 0), envelope: cred.envelope ?? null, store: store.info })
           }
           case "POST /envelope": {
-            const s = session(req)
+            const s = await session(req)
             const envelope = (await req.json()).envelope
             await withCreds(async () => {
               const all = await loadCreds()
@@ -420,33 +424,45 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
             return Response.json({ ok: true })
           }
           case "GET /creds": {
-            session(req)
+            await session(req)
             const all = await loadCreds()
             return Response.json(Object.entries(all).map(([id, c]) => ({ id, label: c.label, at: c.at, hasEnvelope: !!c.envelope })))
           }
+          // Revoking a passkey takes its device codes along (`for`). Your own session's
+          // credential cannot be deleted: rotate it through POST /recovery instead.
           case "DELETE /cred": {
-            session(req)
+            const s = await session(req)
+            const id = q("id") ?? ""
+            if (id === s.cred) throw err(409, "in use: rotate instead")
             await withCreds(async () => {
               const all = await loadCreds()
-              const id = q("id") ?? ""
               if (!all[id]) throw err(404, "unknown credential")
               delete all[id]
+              for (const [k, c] of Object.entries(all)) if (c.for === id) delete all[k]
               await saveCreds()
             })
             return Response.json({ ok: true })
           }
+          // A slot is created once; only the session that owns it may replace it, and exactly
+          // one concurrent rotation wins (`rev` check under the lock). The winner gets a token
+          // for the new revision; every other token of that slot is dead.
           case "POST /recovery": {
-            session(req)
+            const s = await session(req)
             const body = await req.json()
             if (!body.envelope || !body.proof) throw err(400, "envelope required")
             const id = body.label ? `code:${String(body.label).replace(/[^\w-]/g, "")}` : "recovery"
+            let rev = 0
             await withCreds(async () => {
               const all = await loadCreds()
-              if (all[id]) throw err(409, "recovery exists: revoke first")
-              all[id] = { pub: "", envelope: body.envelope, proof: body.proof, label: body.label ?? "recovery", counter: 0, at: Date.now() }
+              const cur = all[id]
+              if (cur && id !== s.cred) throw err(409, "recovery exists: revoke first")
+              if (cur && (cur.rev ?? 0) !== s.rev) throw err(409, "rotated: unlock again")
+              rev = cur ? (cur.rev ?? 0) + 1 : 0
+              const link = body.for && all[body.for]?.pub ? { for: String(body.for) } : {} // a stale passkey id links nothing
+              all[id] = { pub: "", envelope: body.envelope, proof: body.proof, label: body.label ?? "recovery", counter: 0, at: Date.now(), rev, ...link }
               await saveCreds()
             })
-            return Response.json({ ok: true, id })
+            return Response.json({ ok: true, id, ...(id === s.cred ? { token: newSession(id, rev) } : {}) })
           }
           case "POST /recover": {
             const all = await loadCreds()
@@ -455,7 +471,7 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
               if (!c.proof || !c.envelope) continue
               const want = b64u.dec(c.proof)
               if (got.length === want.length && timingSafeEqual(got, want)) {
-                return Response.json({ token: newSession(id), envelope: c.envelope, store: store.info })
+                return Response.json({ token: newSession(id, c.rev ?? 0), envelope: c.envelope, store: store.info })
               }
             }
             throw err(401, "bad code")
@@ -492,7 +508,7 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
           }
           // Owner's view of one link: the ACL plus its access trace.
           case "GET /share": {
-            session(req)
+            await session(req)
             const sid = q("id") ?? ""
             if (!SHARE_ID.test(sid)) throw err(400, "bad share id")
             const r = await store.get(SHARE_PATH(sid))
@@ -504,7 +520,7 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
           // Share ACL: the owner names the object ids a link may read (o/<id>, t/<id>);
           // the sealed manifest share/<sid> is implied. Re-POST replaces the list.
           case "POST /share": {
-            session(req)
+            await session(req)
             const body = await req.json() as { id?: string; ids?: unknown; exp?: unknown }
             const sid = body.id ?? ""
             if (!SHARE_ID.test(sid)) throw err(400, "bad share id")
@@ -517,7 +533,7 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
             return Response.json({ ok: true })
           }
           case "DELETE /share": {
-            session(req)
+            await session(req)
             const sid = q("id") ?? ""
             if (!SHARE_ID.test(sid)) throw err(400, "bad share id")
             await store.delete(SHARE_PATH(sid))
@@ -525,7 +541,7 @@ export async function createAuthz(opts: AuthzOpts): Promise<(req: Request) => Pr
             return Response.json({ ok: true })
           }
           case "GET /ls": {
-            session(req)
+            await session(req)
             const p = q("prefix") ?? "/"
             const prefix = p === "/" ? "" : `${checkPath(p).slice(1)}/`
             const after = q("after") // journal delta: only keys strictly beyond this path
