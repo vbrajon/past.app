@@ -1,11 +1,11 @@
 # Past design
 
-Deck: `bun tools/demo.ts`, then `http://127.0.0.1:8091/design/`. Every frame is the app itself, unlocked on a seeded local demo drive (fixed recovery code in `tools/demo.ts`, store in `.demo/`). Opens in preview, first screen: → next screen, ↓ next design, **T** palette, **D** device, **P** board, **C** comment. Pick · star · remove sit in the top-left corner, shown on hover.
+Deck: `bun tools/demo.ts`, then `http://127.0.0.1:8091/design/`. Every frame is the app itself, unlocked on a seeded local demo drive (fixed recovery code in `tools/demo.ts`, store in `tools/data/demo/`). Opens in preview, first screen, snapping both ways: → next screen, ↓ next design, **T** palette, **D** device, **P** board, **C** comment. The sidebar's palette and device rows pick on click. Pick · star · remove sit in the top-left corner, shown on hover.
 
 ## Global picks
 
-- **Palette** - A light: paper `#efece6`, ink `#1a1916`, line `#ddd6cc` · B dark: void `#0c0c0b`, cream `#f3f1ec`, line `#3a3632`. Forced on the frames (`html[data-scheme]`); the app follows the OS.
-- **Device** - A iPhone 15 Pro 393 × 852 · B Pixel 8 412 × 915 · C iPad Pro 13" 1366 × 1024, the wide layout (columns, preview pane). Drawn like the emulators: Simulator bezel (`/Library/Developer/DeviceKit/Chrome`) for A and C, the emulator skin (`devices/pixel_8/back.webp`) for B, on a faint checker.
+- **Palette** - Light: paper `#efece6`, ink `#1a1916`, line `#ddd6cc` · Dark: void `#0c0c0b`, cream `#f3f1ec`, line `#3a3632`. Forced on the frames (`html[data-scheme]`); the app follows the OS.
+- **Device** - iPhone 15 Pro 393 × 852 · Pixel 8 412 × 915 · iPad Pro 13" 1366 × 1024, the wide layout (columns, preview pane). Drawn like the emulators: Simulator bezel (`/Library/Developer/DeviceKit/Chrome`) for the iPhone and iPad, the emulator skin (`devices/pixel_8/back.webp`) for the Pixel, on a faint checker. Status bars are the emulators' own (`devices/<device>/status-{light,dark}.png`: the app on a Simulator with `simctl status_bar override --time 9:41`, on an emulator in SystemUI demo mode); their height is the safe area the app starts under: 59 · 51.8 · 24.
 
 ## Designs, seven screens each: Lock · Files · Folder · Preview · Photos · Search · Share
 

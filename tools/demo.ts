@@ -1,12 +1,12 @@
 // Demo drive for the design deck: a local authorizer on a seeded fs store, unlocked by a fixed recovery code.
 //   bun tools/demo.ts            → http://127.0.0.1:8091/?code=1234-5678-9abc-def0-1234-5678-9abc-def0
-// The drive lives in .demo/ (gitignored) and is rebuilt when missing. www/design/design.js frames this origin.
+// The drive lives in tools/data/demo/ (gitignored) and is rebuilt when missing. www/design/design.js frames this origin.
 import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { drive } from "../www/drive.js"
 
 const ROOT = join(import.meta.dir, "..")
-const DRIVE = join(ROOT, ".demo")
+const DRIVE = join(import.meta.dir, "data", "demo")
 const PORT = Number(process.env.PORT ?? 8091)
 const ORIGIN = `http://127.0.0.1:${PORT}`
 export const CODE = "1234-5678-9abc-def0-1234-5678-9abc-def0"

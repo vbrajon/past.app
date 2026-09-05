@@ -90,7 +90,8 @@ function s3Store(): BlobStore {
 }
 
 function fsStore(): BlobStore {
-  const root = resolve(process.env.DRIVE_ROOT ?? ".data")
+  if (!process.env.DRIVE_ROOT) throw new Error("DRIVE_ROOT required")
+  const root = resolve(process.env.DRIVE_ROOT)
   const pathOf = (key: string) => {
     if (key.split("/").some((s) => s === "" || s === "." || s === "..")) {
       throw Object.assign(new Error("invalid path"), { status: 403 })
