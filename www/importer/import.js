@@ -1,4 +1,4 @@
-// Google Takeout importer — engine only, UI in importer.html.
+// Google Takeout importer — engine only, UI in index.html.
 // Zips are read locally (Blob random access), never uploaded raw: central
 // directory (+zip64) → per-entry inflate (DecompressionStream) → DRV1 seal
 // (chunks accumulated as Blob parts, never one big buffer) → PUT + journal.

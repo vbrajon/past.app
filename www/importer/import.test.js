@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { drive } from "./drive.js"
+import { drive } from "../drive.js"
 import { destPath, importTakeout, zipList } from "./import.js"
 
 // In-memory store behind drive.xfer/ls: engine + DRV1 + journal run for real.
