@@ -13,8 +13,8 @@ dev.vars
 .env.local
 
 # tmp
-flow
 mockups
 tools
 ios/build-device/
 ios/build-sim/
+.demo/
