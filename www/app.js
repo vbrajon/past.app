@@ -2154,8 +2154,7 @@ if (linkSid) {
     state.lockErr = ""
     state.code = ""
     await boot()
-    if (deckQ.has("scene")) paintScene(deckQ)
-    else void offerPasskey()
+    if (deckQ.has("scene")) paintScene(deckQ) // a ?code= link is a demo or a deck: never offer a passkey there
   } catch (e) {
     stripCodeParam()
     state.session = "code"
