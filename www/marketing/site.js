@@ -17,7 +17,7 @@ const JOURNEY = [
   ['unlock', 'Unlock', 'Face ID or Touch ID, no password. The passkey unwraps the master key on your device; the server only ever holds ciphertext. Lose every device? A paper recovery code, shown once.', '/?scene=lock', false],
   ['files', 'Files', 'One tree for every device: folders, previews, the same paths on the web, in the iOS Files app and the Android picker. Trash keeps 30 days; time travel shows any day as it was.', '/files'],
   ['photos', 'Photos', 'The camera roll, backed up every 6 hours while the app is open, month by month. Thumbnails and blur hashes paint the grid before a single photo downloads.', '/photos'],
-  ['search', 'Search', '⌘K, then “boat at sunset”. A vision model runs in your browser on decrypted thumbnails — the server never sees a pixel. Tap a photo for the ones like it. Words inside photos, too.', '/?scene=search'],
+  ['search', 'Search', '“sunset”, as you type. A vision model runs in your browser on decrypted thumbnails — the server never sees a pixel. Tap a photo for the ones like it. Words inside photos, too.', '/photos?scene=photos&q=sunset'],
   ['share', 'Share', 'Pick a folder, Share. The link carries the key in its fragment, with a password if you want; the host learns which objects a link may read, never what is in them. Revoke any time.', '/?scene=share&path=/Photos'],
 ]
 const DEFAULT = 2 // photos
