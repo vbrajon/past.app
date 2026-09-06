@@ -172,7 +172,7 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
   - new legal entity = new Stripe account: cards and Link migrate, Google Pay does not, Apple Pay by hand, SEPA needs a new mandate; so those stay off until the SASU
 
 - **Hosted is a layer** · `server/hosted/`, deletable as a directory; `server/` and `www/` never name it
-  - `account.ts` DO per account, `worker.ts` router + data plane + `fleet.<apex>/api`; `tools/box.ts` the operator CLI
+  - `account.ts` DO per account, `worker.ts` router + data plane, `fleet.ts` + `fleet.html` the operator surface at `fleet.<apex>`
   - core seams: `createAuthz` returns `{ fetch, session }` (a layer gates its own routes), takes `user` (WebAuthn handle per account on a shared rpId), exports `wellKnown` (the apex serves AASA/assetlinks); the app honours `<base href>` (`BASE` in `drive.js`)
   - `self-host carries no hosting` in `authorizer.test.ts`: the Bun bundle never reaches `hosted/`
 
@@ -196,16 +196,16 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
   - `capKey = HMAC(capSecret, store.label)`: the worker never holds the secret that signs sessions, and a cap minted after a re-place fails a stale key — the worker re-resolves, at most once per 10 s per handle, so forged caps cannot pump the DO
   - rejected: `frozen` asked of the DO on every write (an 8k-photo import = 24k DO requests), placement sealed inside every cap URL (150 KB per sign batch, creds in logs)
 
-- **Hetzner is the registry** · no fleet DO, no tables, no jobs; `hcloud` and the box's main account are the operator's tools
-  - `fleet.past.app` (`fleet.ts`) has two doors. A person comes through **Cloudflare Access**: the worker verifies the edge's JWT (team certs, `ACCESS_AUD`, `exp`, `iss`) and serves the read-only view — boxes and sub-accounts from the Hetzner API with a **read-only** `HETZNER_TOKEN`, bytes from each account's DO (`usage()`, one walk of its own sub-account, cached a day, `Measure now` refreshes). The CLI comes with `ADMIN_TOKEN`: `PUT|DELETE /api/accounts/<handle>`, the only writes. No main-account credential lives in Cloudflare; a leak of the view shows handles and sizes, nothing else
-  - Access app = `fleet.past.app`, allow your email; a second app `fleet.past.app/api/accounts` with a Bypass policy keeps the CLI's bearer path out of the login. `ACCESS_TEAM` + `ACCESS_AUD` empty → the view refuses everyone
-  - `bun tools/box.ts ls`: boxes (used, subs, snapshots, delete protection) and accounts from the Hetzner API; per-account bytes from one walk of the main account (`WEBDAV_*` in `.env`), grouped by home, stray bytes outside every home flagged
-  - `bun tools/box.ts create <handle> [box]`: picks the box with the most free bytes that still has sub-accounts, creates the sub-account via `hcloud`, `PUT` with a **claim**, prints the link once. A refused placement rolls the sub-account back
-  - `bun tools/box.ts reset <handle>`: new sub-account password, placed again, WebDAV creds printed once — the only way to hold an account's creds (the demo, for `demo-push.ts`); the DO is otherwise their sole keeper
-  - `bun tools/box.ts rm <handle>`: `DELETE` first (the drive answers 404), then the sub-account; the home stays on the box, `ls` shows it stray, the main account drops it — bytes never go on a single command
+- **Hetzner is the registry, `fleet.past.app` the console** · no fleet DO, no tables, no jobs, no CLI
+  - one door: **Cloudflare Access** (team `pastapp`, OTP on the owner's email). The worker verifies the edge's JWT itself — issuer certs, `ACCESS_AUD`, `exp` — so a misconfigured or removed Access policy fails closed, not open. Writes also require `Sec-Fetch-Site: same-origin`: the Access cookie would ride a cross-site form
+  - the view: boxes (used, subs, snapshots, delete protection, status) and sub-accounts from the Hetzner API (`HETZNER_TOKEN`, the project holds the boxes and nothing else); bytes per account from its own DO (`usage()`, one walk of its own sub-account, cached a day, `Measure now` refreshes). A sub-account whose name ≠ home is flagged, not an account
+  - **create**: the box with the most free bytes that still has sub-accounts (or the one picked), sub-account `name` = `home` = handle, password born in the worker and handed to the DO with a **claim**; the claim link is shown once. A refused placement drops the sub-account again. The new host resolves 1-3 min later: `unmeasured` until then
+  - **reset**: new password, the DO follows, WebDAV creds shown once — the only way to ever hold an account's creds (the demo, for `demo-push.ts`)
+  - **remove**: the drive answers 404 first, then the sub-account goes; the home stays on the box for the main account to drop — bytes never go on one click
   - claim: `/?claim=<token>` sets an HttpOnly cookie; `/challenge?type=create` and `POST /register` require it until the first passkey lands. Layer-only: the client is unchanged, the core's `already set up` takes over after
-  - move = a human, when a box fills: `hcloud` sub-account on the new box, copy with the main accounts, `place` again. Removed: the `copy → verify → cut` machine, its alarms and jobs — one box at 2 %, years away
-  - billing hooks (Stripe) not wired yet; `ls` is the input
+  - blast radius of a compromised worker or Access login: the Hetzner token is project-wide — every sub-account, and in two calls (drop protection, delete) the box with its snapshots; never the bytes' keys. The off-site HDD is the backup that survives it. Rejected: a bearer + CLI (two doors, the operator's laptop as a second secret store); a read-only token now and a read-write one at signup (the same change twice)
+  - move = a human, when a box fills: create on the new box, copy with the main accounts, re-place. Removed: the `copy → verify → cut` machine, its alarms and jobs — one box at 2 %, years away
+  - billing hooks (Stripe) not wired yet; signup will call `create`
   - box snapshots + delete protection on; off-site copy = home HDD, rsync monthly, unplugged in between
 
 ## Notes
