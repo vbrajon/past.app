@@ -25,7 +25,7 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
 - [x] trash, time travel 30d
 - [x] drive.past.app/ - storage box, worker, do
 - [x] past.app/<handle> - accounts, one sub-account each, claim, CLI
-- [ ] signup + Stripe
+- [ ] signup + stripe
 - [ ] sync realtime, reactive
 - [ ] sync engine, rules, dispatch
 - [ ] collaboration
@@ -197,7 +197,8 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
   - rejected: `frozen` asked of the DO on every write (an 8k-photo import = 24k DO requests), placement sealed inside every cap URL (150 KB per sign batch, creds in logs)
 
 - **Hetzner is the registry** · no fleet DO, no tables, no jobs; `hcloud` and the box's main account are the operator's tools
-  - `fleet.past.app/api/accounts/<handle>`: `PUT { url, user, pass, claim? }` places, `DELETE` unplaces; one `ADMIN_TOKEN` bearer, the one Cloudflare secret. The host is reserved for a supervision UI later; today it is API only
+  - `fleet.past.app` (`fleet.ts`) has two doors. A person comes through **Cloudflare Access**: the worker verifies the edge's JWT (team certs, `ACCESS_AUD`, `exp`, `iss`) and serves the read-only view — boxes and sub-accounts from the Hetzner API with a **read-only** `HETZNER_TOKEN`, bytes from each account's DO (`usage()`, one walk of its own sub-account, cached a day, `Measure now` refreshes). The CLI comes with `ADMIN_TOKEN`: `PUT|DELETE /api/accounts/<handle>`, the only writes. No main-account credential lives in Cloudflare; a leak of the view shows handles and sizes, nothing else
+  - Access app = `fleet.past.app`, allow your email; a second app `fleet.past.app/api/accounts` with a Bypass policy keeps the CLI's bearer path out of the login. `ACCESS_TEAM` + `ACCESS_AUD` empty → the view refuses everyone
   - `bun tools/box.ts ls`: boxes (used, subs, snapshots, delete protection) and accounts from the Hetzner API; per-account bytes from one walk of the main account (`WEBDAV_*` in `.env`), grouped by home, stray bytes outside every home flagged
   - `bun tools/box.ts create <handle> [box]`: picks the box with the most free bytes that still has sub-accounts, creates the sub-account via `hcloud`, `PUT` with a **claim**, prints the link once. A refused placement rolls the sub-account back
   - `bun tools/box.ts reset <handle>`: new sub-account password, placed again, WebDAV creds printed once — the only way to hold an account's creds (the demo, for `demo-push.ts`); the DO is otherwise their sole keeper

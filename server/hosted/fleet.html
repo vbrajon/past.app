@@ -1,0 +1,70 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Fleet</title>
+<style>
+  :root { color-scheme: light; --bg: #efece6; --fg: #1a1916; --muted: #6b6560; --line: #ddd6cc; --panel: #f6f3ed; --warn: #b4531a; }
+  @media (prefers-color-scheme: dark) { :root { color-scheme: dark; --bg: #0c0c0b; --fg: #f3f1ec; --muted: #8a847c; --line: #3a3632; --panel: #161513; --warn: #e8905a; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: var(--bg); color: var(--fg); font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: baseline; gap: 16px; margin-bottom: 20px; }
+  h1 { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: -0.02em; }
+  .at { color: var(--muted); font-size: 13px; }
+  button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; margin-left: auto; }
+  button:disabled { opacity: .5; cursor: default; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 4px 16px 8px; margin-bottom: 16px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 10px 0 4px; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 8px 12px 8px 0; border-top: 1px solid var(--line); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 500; font-size: 13px; border: 0; }
+  td.n, th.n { text-align: right; }
+  .bar { display: inline-block; width: 120px; height: 6px; background: var(--line); border-radius: 3px; vertical-align: middle; margin-right: 8px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--fg); }
+  .bar.hot i { background: var(--warn); }
+  .flag { color: var(--warn); }
+  .muted { color: var(--muted); }
+  a { color: inherit; }
+  .err { color: var(--warn); padding: 12px 0; }
+</style>
+<header><h1>Fleet</h1><span class="at" id="at"></span><button id="fresh">Measure now</button></header>
+<div id="out">Loading…</div>
+<script>
+  const size = (n) => n >= 2 ** 40 ? (n / 2 ** 40).toFixed(2) + " T" : n >= 2 ** 30 ? (n / 2 ** 30).toFixed(1) + " G" : Math.round(n / 2 ** 20) + " M"
+  const ago = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago` }
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c])
+  const out = document.getElementById("out"), at = document.getElementById("at"), fresh = document.getElementById("fresh")
+  async function load(q = "") {
+    fresh.disabled = true
+    try {
+      const r = await fetch("/api/fleet" + q)
+      const f = await r.json()
+      if (!r.ok) throw new Error(f.error || r.status)
+      at.textContent = new Date(f.at).toLocaleString()
+      out.innerHTML = f.boxes.map((b) => {
+        const mine = f.accounts.filter((a) => a.box === b.id)
+        const pct = Math.round(100 * b.used / b.cap)
+        const flags = [b.status !== "active" && b.status, !b.plan && "no snapshot plan", !b.protected && "deletable"].filter(Boolean)
+        return `<section>
+          <h2>${esc(b.name)} · ${esc(b.location)} · ${esc(b.server)}</h2>
+          <table><tr>
+            <td><span class="bar${pct > 85 ? " hot" : ""}"><i style="width:${pct}%"></i></span>${size(b.used)} / ${size(b.cap)} · ${pct} %</td>
+            <td>${mine.filter((a) => a.account).length} / ${b.limit} sub-accounts</td>
+            <td>snapshots ${size(b.snapshots)}</td>
+            <td class="flag">${flags.map(esc).join(", ")}</td>
+          </tr></table>
+          <h2>Accounts</h2>
+          <table>
+            <tr><th>handle</th><th>sub-account</th><th class="n">bytes</th><th class="n">files</th><th>measured</th></tr>
+            ${mine.map((a) => a.account
+              ? `<tr><td><a href="https://past.app/${esc(a.handle)}/">${esc(a.handle)}</a></td><td class="muted">${esc(a.username)}</td><td class="n">${a.usage ? size(a.usage.bytes) : "<span class=flag>unplaced</span>"}</td><td class="n">${a.usage ? a.usage.files : ""}</td><td class="muted">${a.usage ? ago(a.usage.at) : ""}</td></tr>`
+              : `<tr><td class="flag">${esc(a.handle)}</td><td class="muted">${esc(a.username)}</td><td colspan=3 class="flag">not an account: name ≠ home</td></tr>`).join("")}
+          </table>
+        </section>`
+      }).join("") || `<div class="err">no storage box</div>`
+    } catch (e) { out.innerHTML = `<div class="err">${esc(e.message)}</div>` }
+    fresh.disabled = false
+  }
+  fresh.onclick = () => load("?fresh")
+  load()
+</script>

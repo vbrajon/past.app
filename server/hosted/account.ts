@@ -20,6 +20,9 @@ export type Env = {
   DEMO_CODE?: string
 }
 
+export type Usage = { bytes: number; files: number; at: number }
+const USAGE_MS = 24 * 3600_000
+
 // First path segment that may be a handle: lowercase label, not a route the apex means
 // something else by (worker paths, core routes, app files, alias hosts).
 export const RESERVED = ["marketing", "board", "design", "importer", "vendor", "photos", "files", "drive", "s", "o", "t", "j", "x", "health", "store", "challenge", "register", "enroll", "login", "envelope", "creds", "cred", "recovery", "recover", "sign", "share", "ls", "www", "box", "copy", "img", "variants", "api", "models"]
@@ -116,5 +119,16 @@ export class Authz extends DurableObject<Env> {
   async unplace(): Promise<void> {
     await this.ctx.storage.delete(["placement", "claim"])
     this.impl = null
+  }
+  // Bytes and files on the sub-account, measured at most once a day unless asked fresh: one walk, no client trust.
+  async usage(fresh = false): Promise<Usage | null> {
+    const p = await this.ctx.storage.get<Placement>("placement")
+    if (!p) return null
+    const cached = await this.ctx.storage.get<Usage>("usage")
+    if (cached && !fresh && Date.now() - cached.at < USAGE_MS) return cached
+    const u: Usage = { bytes: 0, files: 0, at: Date.now() }
+    for (const e of await webdavStore({ ...p, info: { kind: "fs" } }).list("")) { u.bytes += e.size; u.files++ }
+    await this.ctx.storage.put("usage", u)
+    return u
   }
 }

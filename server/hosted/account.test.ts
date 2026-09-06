@@ -21,6 +21,7 @@ mock.module("../webdav", () => ({ webdavStore: (o: { url: string }) => memStore(
 mock.module("cloudflare:workers", () => ({
   DurableObject: class { constructor(readonly ctx: unknown, readonly env: unknown) {} },
 }))
+mock.module("./fleet.html", () => ({ default: "" })) // a wrangler Text rule in prod
 // Dynamic on purpose: the mocks above must be registered before account.ts resolves its imports.
 const { Authz } = await import("./account")
 const worker = (await import("./worker")).default
