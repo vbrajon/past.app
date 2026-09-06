@@ -1,6 +1,7 @@
 # hosting
 .wrangler/
 .dev.vars
+.env
 
 # experiments
 data/

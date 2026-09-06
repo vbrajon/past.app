@@ -1,7 +1,6 @@
 // One store at a time (STORE=s3|fs|webdav). get/put/delete/list — the journal lists, not the driver.
-// S3: /sign = presign, bytes client↔bucket. fs: bun pumps /o/ (the folder IS the host).
-// webdav: bun for .auth state and /o/ (bare web); shells speak WebDAV after passkey (GET /store).
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
+// S3: /sign = presign, bytes client↔bucket. fs: the authorizer pumps /o/ (the folder IS the host).
+// webdav: the authorizer for .auth state and /o/ (bare web); shells speak WebDAV after passkey (GET /store).
 import { mkdir, readdir, rm, stat } from "node:fs/promises"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import { S3Client } from "bun"
@@ -20,21 +19,6 @@ export type BlobStore = {
   delete(key: string): Promise<void>
   list(prefix: string): Promise<Entry[]>
   sign?(method: Method, key: string, https: boolean): string
-}
-
-const capSecret = randomBytes(32)
-
-export function mintCap(method: Method, key: string): string {
-  const e = String(Date.now() + 300_000)
-  const s = createHmac("sha256", capSecret).update(`${method}\n${key}\n${e}`).digest("base64url")
-  return `/o/${key.split("/").map(encodeURIComponent).join("/")}?m=${method}&e=${e}&s=${s}`
-}
-
-export function checkCap(method: string, key: string, e: string | null, s: string | null) {
-  if (!e || !s || Number(e) < Date.now()) throw Object.assign(new Error("expired"), { status: 401 })
-  const want = createHmac("sha256", capSecret).update(`${method}\n${key}\n${e}`).digest("base64url")
-  const a = Buffer.from(want), b = Buffer.from(s)
-  if (a.length !== b.length || !timingSafeEqual(a, b)) throw Object.assign(new Error("bad cap"), { status: 403 })
 }
 
 // Bun.file(dest).writer() does not truncate an existing file: a shorter overwrite

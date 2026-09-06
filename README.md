@@ -23,9 +23,9 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
 - [x] vector search
 - [x] sharing
 - [x] trash, time travel 30d
-- [x] https://drive.past.app/ - storage box + worker + do
-- [x] past.app/<handle> - hosting layer: accounts, placement, moves, claim, CLI (`server/hosted/`)
-- [ ] signup + Stripe on the fleet
+- [x] drive.past.app/ - storage box, worker, do
+- [x] past.app/<handle> - accounts, one sub-account each, claim, CLI
+- [ ] signup + Stripe
 - [ ] sync realtime, reactive
 - [ ] sync engine, rules, dispatch
 - [ ] collaboration
@@ -172,42 +172,37 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
   - new legal entity = new Stripe account: cards and Link migrate, Google Pay does not, Apple Pay by hand, SEPA needs a new mandate; so those stay off until the SASU
 
 - **Hosted is a layer** · `server/hosted/`, deletable as a directory; `server/` and `www/` never name it
-  - `account.ts` DO per account, `worker.ts` router, `fleet.ts` control plane, `hetzner.ts`, `host.js` client half
-  - `host.js` is served by the worker only; `app.js` imports `./host.js` dynamically, self-host 404s and registers nothing (`self-host carries no hosting` in `authorizer.test.ts`)
+  - `account.ts` DO per account, `worker.ts` router + data plane + `POST /_admin/place`; `tools/box.ts` the operator CLI
   - core seams: `createAuthz` returns `{ fetch, session }` (a layer gates its own routes), takes `user` (WebAuthn handle per account on a shared rpId), exports `wellKnown` (the apex serves AASA/assetlinks); the app honours `<base href>` (`BASE` in `drive.js`)
-  - `fleet.ts` + `hetzner.ts` are deletable too: one `export *` in `worker.ts`, one binding in `wrangler.jsonc`; the worker then serves the one account the `WEBDAV_*` secrets place
+  - `self-host carries no hosting` in `authorizer.test.ts`: the Bun bundle never reaches `hosted/`
 
-- **Account = `past.app/<handle>`** · DO `idFromName(handle)`, directory `t/<handle>`, one sub-account
+- **Account = `past.app/<handle>`** · DO `idFromName(handle)`, one Storage Box sub-account, `name` = `home` = handle
   - path like github.com/<user>, not subdomain: one rpId, one AASA, seek models downloaded once per device; accounts share an origin, so every per-account browser key carries the base (`driveSession@/vbrajon`, `driveCredId@…`, `forget` scoped) and `user.id` = handle keeps passkeys apart on one Keychain
-  - the worker strips `/<handle>`, forwards with `x-handle`, rewrites `<base href="/<handle>/">`, and remembers the handle in a cookie (`Domain=past.app`): `drive.past.app/` → this device's drive; `past.app/` is always the marketing site at the root (`/site.css`, `/img/*`, `/variants/*` map onto `www/marketing`)
+  - the worker strips `/<handle>`, serves pages (`<base href="/<handle>/">`), app files and `/o/` itself, forwards the API with `x-handle`, and remembers the handle in a cookie (`Domain=past.app`): `drive.past.app/` → this device's drive; `past.app/` is always the marketing site at the root (`/site.css`, `/img/*`, `/variants/*` map onto `www/marketing`)
   - aliases: `drive.past.app/<h>` → 308 `past.app/<h>`, `photos.past.app/<h>` → 308 `past.app/<h>/photos`; redirects, never content — two hosts would be two rpIds. Both are Workers custom domains, so wrangler owns their DNS
   - `copy.past.app` is another product (the Clipboard, Pages project `pastx`): a scriptless `copy.past.app/*` route keeps this worker out, its `/api/*`, `/Past*`, `/models/*` routes are mirrored there; on the apex those three prefixes still belong to it, so `api`, `models` are reserved handles
   - handles are lowercase labels not in `RESERVED` (worker paths, core routes, app files, alias hosts, marketing dirs, the Clipboard's prefixes)
   - rpId moved from `drive.past.app` to `past.app`: passkeys enrolled before are dead, recover with the paper code and enrol again — once, for the owner, before any other account existed
-  - `placement = { box, url, user, pass }` in DO storage; absent → `WEBDAV_*` secrets for the `OWNER` handle only, the original single drive
-  - `kind: fs`: clients go through `/o/` caps, the DO pumps ciphertext. The box never sees a client, so the DO is the only writer
-  - 100 sub-accounts per box, 10 connections each: the sub-account is the connection pool, the reason to keep one per account
+  - `placement = { url, user, pass }` in DO storage, written by `place`; nothing else places a drive — no env fallback, the owner and the demo are accounts like the others
+  - `kind: fs`: clients go through `/o/` caps; the worker pumps ciphertext. The box never sees a client
+  - 100 sub-accounts per box, 10 connections each: the sub-account is the connection pool, the reason to keep one per account. The box root holds homes only, so an account's `list("")` is its own drive
   - revoke a device = `DELETE /cred` on its passkey, which takes its `code:device-<id>` along (`for`)
   - a token is bound to its credential **and** its revision: `session()` answers `401 revoked` the moment either is gone. On that signal only, the app forgets `localStorage`, the `drv-*` caches and the shell's Keychain code (`forget`, `sessionForget`)
   - your own credential cannot be deleted (409); rotate it with `POST /recovery` on the same slot. One concurrent rotation wins (`rev` compared under `withCreds`), and the winner gets a token for the new revision
 
-- **Fleet** · one DO, SQLite: accounts, jobs; boxes read from the Hetzner API, no box registry to maintain
-  - admin = `past.app/_admin/*`, one `ADMIN_TOKEN` bearer. Operator surface = `bun tools/fleet.ts` (`ls`, `create`, `move`, `cancel`, `measure`, `tick`), no UI
-  - `create <handle>` picks the box with the most free bytes that still has sub-accounts (2 spare), creates the sub-account, places the DO with a **claim** token and prints the link once
-  - claim: `/?claim=<token>` sets an HttpOnly cookie; `/challenge?type=create` and `POST /register` require it until the first passkey lands. Layer-only: the client is unchanged, the core's `already set up` takes over after
-  - `GET /_admin/fleet` = boxes, accounts, jobs, `advice`: a box past 85 % sheds the smallest account that brings it under 80 %. A human runs `move`; nothing moves on its own
-  - usage: nightly `usage()` per account = one `list("")` over its sub-account, no client trust, no VM
-  - billing hooks (Stripe) not wired yet; `advice` and usage are the inputs
+- **DO = micro authorizer, worker = data plane** · the DO signs, the worker moves bytes
+  - Workers Free caps Durable Objects at 100 k requests and 100 k rows written per day; a DO on every thumb, object and page hit it in an afternoon (`1101` until midnight UTC)
+  - `route(handle)` → `{ placement, capKey }`, cached per isolate: one DO call per handle per isolate, then `/o/`, pages and app files never touch the DO. What remains per DO request: `/challenge`, `/login`, `/sign` (one batch per screenful), `/ls`, `/share`
+  - `capKey = HMAC(capSecret, store.label)`: the worker never holds the secret that signs sessions, and a cap minted after a re-place fails a stale key — the worker re-resolves, at most once per 10 s per handle, so forged caps cannot pump the DO
+  - rejected: `frozen` asked of the DO on every write (an 8k-photo import = 24k DO requests), placement sealed inside every cap URL (150 KB per sign batch, creds in logs)
 
-- **Move** · `copy → verify → cut → done`, driven by Fleet's alarm, executed by the account's alarm; no rsync, no VM, no main-account creds anywhere
-  - `copyTo(B)`: bounded passes of list A, list B, copy missing or size-changed; re-armed until a pass finds nothing (`idle`)
-  - then `freeze()` (503 on everything, the DO being the only writer) and `copyTo(B)` again: a frozen pass also deletes on B what A dropped and SHA-256-compares every key not under `o/ j/ s/ ocr/` — `.auth/state.json`, `.index`, `x/*`, `share/*`, `t/*` are rewritten in place, same size is not same bytes
-  - `verified` = an idle pass while frozen: B is A. Fleet persists `cut`, then `place(B)`, which thaws and returns the old placement
-  - every phase is written before the RPC it commands, and the mechanisms tolerate a repeat: `copyTo` restarts a pass, `place(B)` on an account already at B returns the same `previous`. A lost reply costs one tick, never a stuck job; one failing job never blocks the others
-  - `tick`, `move`, `cancel` run under one queue (`serial`): an outgoing RPC does not hold the DO input gate, so without it a cancel could purge the B a suspended tick was about to make live
-  - 30 d later `purge(old)` and the old sub-account goes. `DELETE /_admin/move` writes phase `cancel` while `copy`/`verify`; the tick thaws, purges the target, drops its sub-account, and resumes it after an eviction. From `cut` on it refuses (409): B may already be live
-  - cost: bytes go Hetzner → Cloudflare → Hetzner; mtimes are lost on B so unreferenced objects live 30 d longer, the safe direction
-  - box snapshots on; off-site copy = home HDD, rsync monthly, unplugged in between
+- **Hetzner is the registry** · no fleet DO, no tables, no jobs; `hcloud` and the box's main account are the operator's tools
+  - `bun tools/box.ts ls`: boxes (used, subs, snapshots, delete protection) and accounts from the Hetzner API; per-account bytes from one walk of the main account (`WEBDAV_*` in `.env`), grouped by home, stray bytes outside every home flagged
+  - `bun tools/box.ts create <handle> [box]`: picks the box with the most free bytes that still has sub-accounts, creates the sub-account via `hcloud`, `POST /_admin/place` with a **claim**, prints the link once. `ADMIN_TOKEN` is the one Cloudflare secret
+  - claim: `/?claim=<token>` sets an HttpOnly cookie; `/challenge?type=create` and `POST /register` require it until the first passkey lands. Layer-only: the client is unchanged, the core's `already set up` takes over after
+  - move = a human, when a box fills: `hcloud` sub-account on the new box, copy with the main accounts, `place` again. Removed: the `copy → verify → cut` machine, its alarms and jobs — one box at 2 %, years away
+  - billing hooks (Stripe) not wired yet; `ls` is the input
+  - box snapshots + delete protection on; off-site copy = home HDD, rsync monthly, unplugged in between
 
 ## Notes
 

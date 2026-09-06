@@ -1,7 +1,7 @@
 // Fill the demo drive with photos from the public Immich demo (demo.immich.app, ~33k photos, 20 GB).
 //   bun tools/demo.ts &                      the local demo authorizer on tools/data/demo
 //   bun tools/demo-immich.ts [count=300]     originals + 250px thumbs → /Photos/<year>/…, journaled like an upload
-//   bun tools/demo-push.ts                   then mirror tools/data/demo onto the hosted demo (.demo/ on the box)
+//   bun tools/demo-push.ts                   then mirror tools/data/demo onto the hosted demo (its sub-account on the box)
 // Resume-safe: assets already in the drive (by path) are skipped. Pages of the Immich search are date-ordered,
 // so `count` takes the newest first.
 import { CODE } from "./demo"

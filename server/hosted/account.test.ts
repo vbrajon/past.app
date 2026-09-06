@@ -1,7 +1,7 @@
 import { expect, mock, test } from "bun:test"
 import type { BlobStore, Entry } from "../store"
 
-// Two in-memory "boxes" stand in for WebDAV; the DO base class is a bag for ctx/env.
+// In-memory "sub-accounts" stand in for WebDAV; the DO base class is a bag for ctx/env.
 const boxes: Record<string, Map<string, Uint8Array>> = {}
 function memStore(url: string): BlobStore {
   const m = (boxes[url] ??= new Map())
@@ -23,90 +23,87 @@ mock.module("cloudflare:workers", () => ({
 }))
 // Dynamic on purpose: the mocks above must be registered before account.ts resolves its imports.
 const { Authz } = await import("./account")
+const worker = (await import("./worker")).default
 
 function fakeCtx() {
   const kv = new Map<string, unknown>()
-  let alarm: number | null = null
   return {
-    alarms: () => alarm,
     storage: {
       async get<T>(key: string) { return kv.get(key) as T | undefined },
       async put(key: string | Record<string, unknown>, value?: unknown) { if (typeof key === "string") kv.set(key, value); else for (const [k, v] of Object.entries(key)) kv.set(k, v) },
       async delete(key: string | string[]) { for (const k of Array.isArray(key) ? key : [key]) kv.delete(k) },
       async list() { return new Map() },
       async transaction<T>(fn: (txn: unknown) => Promise<T>) { return fn(this) },
-      async getAlarm() { return alarm },
-      async setAlarm(t: number) { alarm = t },
     },
   }
 }
-const A = { box: "1", url: "https://a", user: "u", pass: "p" }
-const B = { box: "2", url: "https://b", user: "u", pass: "p" }
 const bytes = (s: string) => new TextEncoder().encode(s)
-const dump = (url: string) => Object.fromEntries([...boxes[url]!].map(([k, v]) => [k, new TextDecoder().decode(v)]))
 
-test("move: live copy catches up, frozen passes reconcile rewrites and deletions, verified only when identical", async () => {
+// The worker holds a per-isolate data plane; the DO only signs. A cap signed after a move
+// fails the stale key, and one re-resolve lands the request on the new box.
+test("worker pumps /o/ from the account's placement; a cap minted after a move re-resolves the plane", async () => {
   const ctx = fakeCtx()
-  const env = { ASSETS: {} as Fetcher, AUTHZ: {} as never, APEX: "past.app", OWNER: "owner" }
-  const authz = new Authz(ctx as never, env)
-  const a = memStore(A.url)
-  await a.put("o/1", bytes("object one"))
-  await a.put("j/1-a", bytes("put 1"))
-  await a.put("t/1", bytes("thumb-v1"))
-  await a.put(".index", bytes("index-v1"))
-  await a.put(".auth/state.json", bytes(`{"cred":"AAAA"}`))
-  await authz.place(A)
+  const authz = new Authz(ctx as never, { ASSETS: {} as Fetcher, AUTHZ: {} as never, APEX: "past.app" })
+  const env = { ASSETS: {} as Fetcher, APEX: "past.app", AUTHZ: { idFromName: (n: string) => n, get: () => authz } as never }
+  const P = { url: "https://plane-a", user: "u", pass: "p" }
+  const Q = { url: "https://plane-b", user: "u", pass: "p" }
+  await memStore(P.url).put(".auth/state.json", bytes(`{"recovery":{"pub":"","envelope":"e","proof":"AAAA","label":"paper","counter":0,"at":0}}`))
+  await memStore(P.url).put("o/1", bytes("on A"))
+  await memStore(Q.url).put(".auth/state.json", bytes(`{"recovery":{"pub":"","envelope":"e","proof":"AAAA","label":"paper","counter":0,"at":0}}`))
+  await memStore(Q.url).put("o/1", bytes("on B"))
+  await authz.place(P, { handle: "wanda" })
+  const at = (path: string, init?: RequestInit) => worker.fetch(new Request(`https://past.app/wanda${path}`, init), env)
+  const sign = async () => {
+    const { token } = await (await at("/recover", { method: "POST", body: JSON.stringify({ proof: "AAAA" }) })).json() as { token: string }
+    return ((await (await at("/sign?method=GET&path=/o/1", { headers: { authorization: `Bearer ${token}` } })).json()) as { url: string }).url
+  }
 
-  await authz.copyTo(B)
-  await authz.alarm() // copies 5
-  await authz.alarm() // finds nothing: caught up
-  expect(dump(B.url)).toEqual(dump(A.url))
-  expect((await authz.status()).copy).toMatchObject({ idle: true, verified: false, copied: 5 })
+  const cap = await sign()
+  expect(cap).toStartWith("/o/o/1?m=GET&e=") // path /o/1 = key o/1
+  let r = await at(cap)
+  expect([r.status, r.headers.get("access-control-allow-origin"), await r.text()]).toEqual([200, "*", "on A"])
+  expect((await at(cap.replace(/s=.*$/, "s=forged"))).status).toBe(403)
 
-  // Meanwhile A keeps living: a same-size rewrite, a revocation of same size, a gc, a new record.
-  await a.put("t/1", bytes("thumb-v2"))
-  await a.put(".auth/state.json", bytes(`{"cred":"BBBB"}`))
-  await a.delete("o/1")
-  await a.put("j/2-b", bytes("rm 1"))
-  await authz.alarm() // live pass: sizes match, nothing seen
-  expect(dump(B.url)["t/1"]).toBe("thumb-v1")
-  expect(dump(B.url)["o/1"]).toBe("object one")
-
-  await authz.freeze()
-  await authz.copyTo(B)
-  await authz.alarm() // frozen pass: hashes differ, extras go
-  let st = await authz.status()
-  expect(st.copy).toMatchObject({ idle: false, verified: false })
-  expect(ctx.alarms()).toBeLessThanOrEqual(Date.now())
-  await authz.alarm() // clean pass = proof
-  st = await authz.status()
-  expect(st.copy).toMatchObject({ idle: true, verified: true, copied: 2, deleted: 1 }) // t/1 + state.json rewritten, o/1 gone; j/2-b came with the live pass
-  expect(dump(B.url)).toEqual(dump(A.url))
-
-  const prev = await authz.place(B)
-  expect(prev).toEqual(A)
-  expect(await authz.place(B)).toEqual(A) // retried after a lost reply: same answer, nothing moved
-  expect(await authz.status()).toEqual({ placed: true, box: "2", frozen: false, copy: null })
-  expect(await authz.purge(A)).toBe(5)
-  expect(boxes[A.url]!.size).toBe(0)
+  await authz.place(Q, { handle: "wanda" })
+  const moved = await sign()
+  expect((await at(moved)).status).toBe(403) // the plane resolved seconds ago: no refresh yet
+  const route = authz.route.bind(authz)
+  let rpcs = 0
+  authz.route = (h) => { rpcs++; return route(h) }
+  const now = Date.now
+  Date.now = () => now() + 11_000
+  try {
+    // A burst on the stale plane: every request lands on B, one RPC resolves it for all.
+    const burst = await Promise.all([at(moved), at(moved), at(moved), at(cap.replace(/s=.*$/, "s=forged")), at(moved)])
+    expect(await Promise.all(burst.map(async (b) => [b.status, await b.text()]))).toEqual([[200, "on B"], [200, "on B"], [200, "on B"], [403, `{"error":"bad cap"}`], [200, "on B"]])
+    expect(rpcs).toBe(1)
+    Date.now = () => now() + 22_000
+    expect((await at(cap.replace(/s=.*$/, "s=forged"))).status).toBe(403) // fresh plane, forged cap: one more RPC, not one per request
+    expect((await at(cap.replace(/s=.*$/, "s=forged"))).status).toBe(403)
+    expect(rpcs).toBe(2)
+  } finally { Date.now = now }
 })
 
-test("frozen DO answers 503 to every request, unplaced 404", async () => {
+test("admin place: bearer-gated, puts the account on its sub-account", async () => {
   const ctx = fakeCtx()
-  const authz = new Authz(ctx as never, { ASSETS: {} as Fetcher, AUTHZ: {} as never, APEX: "past.app", OWNER: "owner" })
-  expect((await authz.fetch(new Request("https://past.app/health", { headers: { "x-handle": "x" } }))).status).toBe(404)
-  await authz.place(A)
-  await authz.freeze()
-  const r = await authz.fetch(new Request("https://past.app/health", { headers: { "x-handle": "x" } }))
-  expect(r.status).toBe(503)
-  expect(r.headers.get("retry-after")).toBe("30")
+  const authz = new Authz(ctx as never, { ASSETS: {} as Fetcher, AUTHZ: {} as never, APEX: "past.app" })
+  const env = { ASSETS: {} as Fetcher, APEX: "past.app", ADMIN_TOKEN: "s3cret", AUTHZ: { idFromName: (n: string) => n, get: () => authz } as never }
+  const at = (init: RequestInit) => worker.fetch(new Request("https://past.app/_admin/place", { method: "POST", ...init }), env)
+  const body = JSON.stringify({ handle: "zoe", url: "https://zoe", user: "u", pass: "p" })
+  expect((await at({ body })).status).toBe(401)
+  expect((await at({ body, headers: { authorization: "Bearer wrong" } })).status).toBe(401)
+  expect((await at({ body: JSON.stringify({ handle: "www", url: "https://zoe", user: "u", pass: "p" }), headers: { authorization: "Bearer s3cret" } })).status).toBe(400) // reserved
+  expect((await authz.fetch(new Request("https://past.app/health", { headers: { "x-handle": "zoe" } }))).status).toBe(404) // unplaced
+  expect((await at({ body, headers: { authorization: "Bearer s3cret" } })).status).toBe(200)
+  expect(await ctx.storage.get("placement")).toEqual({ url: "https://zoe", user: "u", pass: "p" })
+  expect((await authz.fetch(new Request("https://past.app/health", { headers: { "x-handle": "zoe" } }))).status).toBe(200)
 })
 
 test("claim: first-passkey routes need the cookie the claim link sets; a successful register burns it", async () => {
   const ctx = fakeCtx()
-  const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } as unknown as Fetcher, AUTHZ: {} as never, APEX: "past.app", OWNER: "owner" }
+  const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } as unknown as Fetcher, AUTHZ: {} as never, APEX: "past.app" }
   const authz = new Authz(ctx as never, env)
-  await authz.place({ box: "1", url: "https://claim", user: "u", pass: "p" }, { handle: "new", claim: "tok3n" })
+  await authz.place({ url: "https://claim", user: "u", pass: "p" }, { handle: "new", claim: "tok3n" })
   const at = (path: string, init?: RequestInit) => authz.fetch(new Request(`https://past.app${path}`, { ...init, headers: { ...(init?.headers as Record<string, string>), "x-handle": "new" } }))
 
   expect((await at("/challenge?type=create")).status).toBe(401)

@@ -14,25 +14,19 @@
     { "pattern": "copy.past.app", "custom_domain": true },
     { "pattern": "box.past.app", "custom_domain": true }
   ],
-  // OWNER: the handle the WEBDAV_* secrets place when it has no stored placement (the original drive).
-  "vars": { "APEX": "past.app", "OWNER": "vbrajon", "DEMO": "demo", "DEMO_CODE": "1234-5678-9abc-def0-1234-5678-9abc-def0" },
-  // Secrets, `wrangler secret put <NAME>`:
-  //   WEBDAV_URL, WEBDAV_USER, WEBDAV_PASS  · placement of accounts without a stored one (the original drive)
-  //   HETZNER_TOKEN, ADMIN_TOKEN            · fleet.ts only
-  "rules": [{ "type": "Text", "globs": ["**/host.js"], "fallthrough": false }],
+  "vars": { "APEX": "past.app", "DEMO": "demo", "DEMO_CODE": "1234-5678-9abc-def0-1234-5678-9abc-def0" },
+  // Secret, `wrangler secret put ADMIN_TOKEN`: bearer of POST /_admin/place (tools/box.ts)
   "assets": {
     "directory": "../../www",
     "binding": "ASSETS",
     "html_handling": "none"
   },
   "durable_objects": {
-    "bindings": [
-      { "name": "AUTHZ", "class_name": "Authz" },
-      { "name": "FLEET", "class_name": "Fleet" }
-    ]
+    "bindings": [{ "name": "AUTHZ", "class_name": "Authz" }]
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Authz"] },
-    { "tag": "v2", "new_sqlite_classes": ["Fleet"] }
+    { "tag": "v2", "new_sqlite_classes": ["Fleet"] },
+    { "tag": "v3", "deleted_classes": ["Fleet"] }
   ]
 }
