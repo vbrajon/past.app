@@ -10,6 +10,7 @@
 const { board: KEY, picks: PICKS = '', runtime } = document.body.dataset
 const DEFAULT = { picks: PICKS.split(' ').filter(Boolean), stars: [], hidden: [], notes: [], live: 'live' in document.body.dataset }
 const state = { ...DEFAULT, ...JSON.parse(localStorage.getItem(KEY) || 'null') }
+document.body.classList.toggle('live', !!state.live); document.body.classList.toggle('folded', !!state.live) // before anything paints: a preview reload never flashes the board
 const save = () => localStorage.setItem(KEY, JSON.stringify(state))
 const css = href => new Promise(done => { const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = href; l.onload = l.onerror = done; document.head.append(l) })
 await css(new URL('board.css', import.meta.url))
@@ -18,15 +19,17 @@ const local = await fetch('board.css'); if (local.ok) document.head.append(Objec
 // ---- variants → groups
 const text = async path => (await fetch(path)).text()
 const manifest = await (await fetch('variants/manifest.json')).json()
+const [shell, ...html] = await Promise.all([text('index.html'), ...manifest.map(g => text(`variants/${g.id}.html`))])
+if (runtime) await import(new URL(runtime, location.href)) // before the blocks land: from here to render() nothing yields, so the first paint is the finished page
 const source = {} // group id → variants html, as written: the export builds from text, not from the live DOM
 const wrap = document.getElementById('wrap')
-for (const g of manifest) {
+manifest.forEach((g, i) => {
   const group = document.createElement('div'); group.className = 'group'; group.id = 'g-' + g.id
-  source[g.id] = await text(`variants/${g.id}.html`)
+  source[g.id] = html[i]
   group.innerHTML = `<div class="gh"><b>${g.title}</b></div>` + source[g.id]
   group.querySelector('.gh').insertAdjacentHTML('beforeend', ` · ${group.querySelectorAll('.v').length} variants${g.global ? ' · global: one pick, applied to the whole page' : ''}`)
   wrap.append(group)
-}
+})
 // board order: global groups first (manifest order, not draggable), then state.order (dragged in the sidebar), then groups it does not name
 const isGlobal = id => manifest.find(g => g.id === id)?.global
 const ordered = () => [...new Set([...manifest.filter(g => g.global).map(g => g.id), ...(state.order || []).filter(id => manifest.some(g => g.id === id)), ...manifest.map(g => g.id)])]
@@ -41,7 +44,6 @@ const label = v => v.querySelector('.tag').textContent
 const picked = () => state.picks.map(id => document.getElementById(id)).filter(Boolean)
 const rank = id => ordered().indexOf(document.getElementById(id).closest('.group').id.slice(2))
 const insertPick = id => { const i = state.picks.findLastIndex(p => rank(p) <= rank(id)); state.picks.splice(i + 1, 0, id) }
-if (runtime) await import(new URL(runtime, location.href))
 
 // a[data-to="g-leave g-price"] points at the first picked block of those groups; nothing picked → the link goes away
 const resolve = () => {
@@ -207,7 +209,6 @@ const build = () => {
   const body = `<body id="top"${bodyClass ? ` class="${bodyClass}"` : ''}>\n  <div class="wrap">\n${chosen.filter(b => !b.global).map(b => '    ' + label(render(b)).replace(/\n/g, '\n    ')).join('\n\n')}\n  </div>${script}\n</body>`
   return shell.replace(/<body[\s\S]*<\/body>/, body)
 }
-const shell = await text('index.html')
 const exportPage = async () => {
   await navigator.clipboard.writeText(build())
   flash('export', 'Copied index.html')
@@ -283,6 +284,7 @@ addEventListener('scroll', spy, { passive: true })
 addEventListener('resize', place)
 // pick(id): from a runtime (e.g. T / D keys in design.js); global groups are exclusive
 const pick = id => { const v = document.getElementById(id); if (!v) return; clear(id); if ('global' in v.dataset) for (const o of v.closest('.group').querySelectorAll('.v')) drop(state.picks, o.id); insertPick(id); render() }
+for (const a of idx.querySelectorAll('.g.global a[data-v]')) a.onclick = e => { e.preventDefault(); pick(a.dataset.v) } // a global's row picks it: its block is hidden in preview
 window.board = { state, save, render, pick }
 fold(!!state.live)
 render()

@@ -5,7 +5,7 @@ Deck: `bun tools/demo.ts`, then `http://127.0.0.1:8091/design/`. Every frame is 
 ## Global picks
 
 - **Palette** - Light: paper `#efece6`, ink `#1a1916`, line `#ddd6cc` · Dark: void `#0c0c0b`, cream `#f3f1ec`, line `#3a3632`. Forced on the frames (`html[data-scheme]`); the app follows the OS.
-- **Device** - iPhone 15 Pro 393 × 852 · Pixel 8 412 × 915 · iPad Pro 13" 1366 × 1024, the wide layout (columns, preview pane). Drawn like the emulators: Simulator bezel (`/Library/Developer/DeviceKit/Chrome`) for the iPhone and iPad, the emulator skin (`devices/pixel_8/back.webp`) for the Pixel, on a faint checker. Status bars are the emulators' own (`devices/<device>/status-{light,dark}.png`: the app on a Simulator with `simctl status_bar override --time 9:41`, on an emulator in SystemUI demo mode); their height is the safe area the app starts under: 59 · 51.8 · 24.
+- **Device** - iPhone 15 Pro 393 × 852 · Pixel 8 412 × 915 · iPad Pro 13" 1376 × 1032, the wide layout (columns, preview pane). Drawn like the emulators: Simulator bezel (`/Library/Developer/DeviceKit/Chrome`) for the iPhone and iPad, the emulator skin (`devices/pixel_8/back.webp`) for the Pixel, on a faint checker. Status bars are the emulators' own (`devices/<device>/status-{light,dark}.png`: the app on a Simulator with `simctl status_bar override --time 9:41`, on the Pixel_7 AVD as it boots, no demo mode); their height is the safe area the app starts under: 59 · 51.8 · 32 (iPad in landscape).
 
 ## Designs, seven screens each: Lock · Files · Folder · Preview · Photos · Search · Share
 
