@@ -84,11 +84,35 @@ function makeZip64(name, data) {
   return new Blob([local, data, central, eocd64, locator, eocd])
 }
 
-// Plan then run, as the app does: one result with the plan's skipped count.
+// Plan then run, as the app does: one result with the plan's skip counts folded in.
 async function imp(zip) {
   const plan = await planTakeout(drive, [zip])
-  return { ...(await importTakeout(drive, plan)), skipped: plan.skipped }
+  return { ...(await importTakeout(drive, plan)), skipped: plan.present + plan.repeats }
 }
+
+// A trashed file comes back by its id: one journal record, no upload — the object is still there.
+test("trashed files are restored, not re-uploaded", async () => {
+  const store = mockStore()
+  const zip = makeTakeoutZip({
+    "Takeout/Google Photos/Photos from 2023/a.jpg": crypto.getRandomValues(new Uint8Array(3000)),
+    "Takeout/Google Photos/Photos from 2023/b.jpg": crypto.getRandomValues(new Uint8Array(4000)),
+  })
+  await imp(zip)
+  const before = await replay()
+  await Bun.sleep(2) // journal keys are ms-prefixed: rm after the puts, restore after the rm
+  await drive.journal({ op: "rm", ids: [before.byPath["/photos/2023/a.jpg"].id] })
+  await Bun.sleep(2)
+  const objects = [...store.keys()].filter((k) => k.startsWith("/o/")).length
+
+  const plan = await planTakeout(drive, [zip])
+  expect({ n: plan.items.length, restore: plan.items.map((it) => !!it.restore), present: plan.present }).toEqual({ n: 1, restore: [true], present: 1 })
+  const res = await importTakeout(drive, plan)
+  expect({ imported: res.imported, restored: res.restored, bytes: res.bytes }).toEqual({ imported: 1, restored: 1, bytes: 0 })
+  const after = await replay()
+  expect(after.byPath["/photos/2023/a.jpg"]).toEqual(before.byPath["/photos/2023/a.jpg"])
+  expect(Object.keys(after.trash)).toEqual([])
+  expect([...store.keys()].filter((k) => k.startsWith("/o/")).length).toBe(objects)
+})
 
 async function replay() {
   const { entries, ...rest } = await drive.loadDrive()

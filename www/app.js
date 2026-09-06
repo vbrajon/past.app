@@ -2094,10 +2094,11 @@ async function previewTakeout(files) {
     const by = new Map()
     for (const it of plan.items) {
       const key = groupOf(it.path)
-      if (!by.has(key)) by.set(key, { key, items: [], photos: 0, videos: 0, bytes: 0, on: true })
+      if (!by.has(key)) by.set(key, { key, items: [], photos: 0, videos: 0, bytes: 0, restore: 0, on: true })
       const g = by.get(key)
       g.items.push(it)
-      g.bytes += it.e.size
+      if (it.restore) g.restore++
+      else g.bytes += it.e.size // a restore uploads nothing
       if (VIDEO.test(it.path)) g.videos++
       else g.photos++
     }
@@ -2124,9 +2125,10 @@ apps.import = {
     const n = on.reduce((s, g) => s + g.items.length, 0), bytes = on.reduce((s, g) => s + g.bytes, 0)
     const count = (g) => (g.key.startsWith("Photos/") ? `${g.photos} photos · ${g.videos} videos` : `${g.items.length} files`)
     const rows = groups.map((g) => `<label class="row"><input type="checkbox" data-group="${esc(g.key)}"${g.on ? " checked" : ""}>
-      <div class="body"><div class="name">${esc(g.key)}</div><div class="meta">${count(g)} · ${pretty(g.bytes)}</div></div></label>`)
+      <div class="body"><div class="name">${esc(g.key)}</div><div class="meta">${count(g)} · ${pretty(g.bytes)}${g.restore ? ` · ${g.restore} back from Trash` : ""}</div></div></label>`)
+    const notes = [`${zips} zip${zips === 1 ? "" : "s"}`, plan.present && `${plan.present} already on the drive`, plan.repeats && `${plan.repeats} album repeats`].filter(Boolean)
     return `<h2>Import Takeout</h2>
-      <div class="meta">${zips} zip${zips === 1 ? "" : "s"}${plan.skipped ? ` · ${plan.skipped} already on the drive` : ""}</div>
+      <div class="meta">${notes.join(" · ")}</div>
       ${rows.join("") || `<div class="meta">Nothing new in these archives.</div>`}
       <div class="row"><button class="go" data-act="import-go"${n ? "" : " disabled"}>Import ${n} files · ${pretty(bytes)}</button><button class="alt" data-act="sheet-off">Cancel</button></div>`
   },
@@ -2142,7 +2144,7 @@ apps.import = {
       const { importTakeout } = await import("./importer/import.js")
       const r = await importTakeout(drive, plan, { items, onProgress: ({ done, total, bytes }) => progress(`Importing ${done}/${total} · ${pretty(bytes)}`) })
       await refreshDrive()
-      return `Imported ${r.imported} files · ${pretty(r.bytes)} in ${Math.round(r.seconds)} s.${failed(r.errors)}`
+      return `Imported ${r.imported} files · ${pretty(r.bytes)} in ${Math.round(r.seconds)} s.${r.restored ? `\n${r.restored} restored from Trash.` : ""}${failed(r.errors)}`
     })
     return true
   },

@@ -126,15 +126,19 @@ async function sealStream(drv, stream) {
 }
 
 // ---- plan: central directories only, no bytes read but sidecars — the preview is free ----
-// `items` still to upload (present path+size skipped), in zip order: { blob, e, path, key?, meta? }.
+// `items` still to bring in, in zip order: { blob, e, path, key?, meta?, restore? }. A path+size
+// live on the drive is `present` (skipped); an album copy of a year-folder file is a `repeat`
+// (skipped); a path+size waiting in Trash is `restore`d — its object is still there within
+// retention, so the import is one journal record and zero bytes, like Restore in the app.
 // The rest of the plan is what importTakeout needs to run a subset of them.
 export async function planTakeout(drv, blobs) {
-  const { entries } = await drv.loadDrive()
+  const { entries, trash } = await drv.loadDrive()
   const byPath = new Map(Object.entries(entries).map(([id, e]) => [e.path, { id, size: e.size }]))
+  const trashed = new Map(Object.entries(trash).map(([id, e]) => [`${e.path}:${e.size}`, { id, e }]))
   const claimed = new Map(Object.values(entries).map((e) => [e.path, e.size])) // path → size, drive then plan
   const seen = new Set(Object.values(entries).filter((e) => e.path.startsWith("/photos/")).map((e) => `${e.path.split("/").pop()}:${e.size}`))
   const plan = [], albums = [], sidecars = new Map(), truncated = []
-  let skipped = 0
+  let repeats = 0
   for (const blob of blobs) {
     for (const e of await zipList(blob)) {
       if (e.name.endsWith("/")) continue
@@ -154,7 +158,7 @@ export async function planTakeout(drv, blobs) {
   }
   const sidecar = ({ key }) => sidecars.get(key) ?? truncated.find(([k]) => key.startsWith(k))?.[1]
   for (const a of albums) {
-    if (seen.has(`${a.name}:${a.e.size}`)) { skipped++; continue }
+    if (seen.has(`${a.name}:${a.e.size}`)) { repeats++; continue }
     const s = sidecar(a)
     a.meta = s ? await sidecarMeta(s.blob, s.e) : {}
     a.path = `/photos/${new Date(a.meta.t || a.e.mtime).getFullYear()}/${a.name}`
@@ -167,29 +171,37 @@ export async function planTakeout(drv, blobs) {
     claimed.set(it.path, it.e.size)
   }
   const items = plan.filter(({ e, path }) => byPath.get(path)?.size !== e.size)
-  return { items, skipped: skipped + plan.length - items.length, sidecar, byPath }
+  for (const it of items) { const t = trashed.get(`${it.path}:${it.e.size}`); if (t) it.restore = t }
+  return { items, present: plan.length - items.length, repeats, sidecar, byPath }
 }
 
 // ---- import: pool uploads over `items` (default: the whole plan), in the given order ----
 export async function importTakeout(drv, plan, { items = plan.items, parallel = 4, onProgress = () => {} } = {}) {
   const { sidecar, byPath } = plan
   const errors = []
-  let done = 0, bytes = 0
+  let done = 0, bytes = 0, restored = 0
   const t0 = Date.now()
   const run = async (it) => {
     const { blob, e, path } = it
     try {
-      const s = it.meta ? null : it.key && sidecar(it)
-      const meta = it.meta ?? (s ? await sidecarMeta(s.blob, s.e) : {})
-      const { sealed, size } = await sealStream(drv, await zipStream(blob, e))
-      const id = drv.randId()
-      const r = await drv.xfer("PUT", `/o/${id}`, sealed)
-      if (!r.ok) throw new Error(`PUT: ${r.status}`)
-      const old = byPath.get(path)
-      if (old) await drv.journal({ op: "rm", id: old.id })
-      await drv.journal({ op: "put", id, path, size, mtime: meta.t ?? e.mtime, ...meta })
-      byPath.set(path, { id, size })
-      bytes += size
+      if (it.restore) {
+        const { at, ...old } = it.restore.e
+        await drv.journal({ op: "put", id: it.restore.id, ...old })
+        byPath.set(path, { id: it.restore.id, size: old.size })
+        restored++
+      } else {
+        const s = it.meta ? null : it.key && sidecar(it)
+        const meta = it.meta ?? (s ? await sidecarMeta(s.blob, s.e) : {})
+        const { sealed, size } = await sealStream(drv, await zipStream(blob, e))
+        const id = drv.randId()
+        const r = await drv.xfer("PUT", `/o/${id}`, sealed)
+        if (!r.ok) throw new Error(`PUT: ${r.status}`)
+        const old = byPath.get(path)
+        if (old) await drv.journal({ op: "rm", id: old.id })
+        await drv.journal({ op: "put", id, path, size, mtime: meta.t ?? e.mtime, ...meta })
+        byPath.set(path, { id, size })
+        bytes += size
+      }
     } catch (err) {
       errors.push(`${e.name}: ${err.message}`)
     }
@@ -200,5 +212,5 @@ export async function importTakeout(drv, plan, { items = plan.items, parallel = 
   await Promise.all(Array.from({ length: Math.min(parallel, items.length) }, async () => {
     while (next < items.length) await run(items[next++])
   }))
-  return { imported: done - errors.length, errors, bytes, seconds: (Date.now() - t0) / 1000 }
+  return { imported: done - errors.length, restored, errors, bytes, seconds: (Date.now() - t0) / 1000 }
 }
