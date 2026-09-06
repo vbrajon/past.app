@@ -15,8 +15,13 @@
     { "pattern": "box.past.app", "custom_domain": true },
     { "pattern": "fleet.past.app", "custom_domain": true }
   ],
-  "vars": { "APEX": "past.app", "DEMO": "demo", "DEMO_CODE": "1234-5678-9abc-def0-1234-5678-9abc-def0" },
-  // Secret, `wrangler secret put ADMIN_TOKEN`: bearer of fleet.past.app/api (tools/box.ts)
+  // ACCESS_TEAM + ACCESS_AUD: the Cloudflare Access application in front of fleet.past.app (team `<ACCESS_TEAM>.cloudflareaccess.com`,
+  // application audience tag). Empty = the fleet view refuses everyone.
+  "vars": { "APEX": "past.app", "DEMO": "demo", "DEMO_CODE": "1234-5678-9abc-def0-1234-5678-9abc-def0", "ACCESS_TEAM": "", "ACCESS_AUD": "" },
+  // Secrets, `wrangler secret put <NAME>`:
+  //   ADMIN_TOKEN    · bearer of fleet.past.app/api/accounts (tools/box.ts)
+  //   HETZNER_TOKEN  · read-only Hetzner Cloud token, the fleet view's boxes and sub-accounts
+  "rules": [{ "type": "Text", "globs": ["**/*.html"], "fallthrough": false }],
   "assets": {
     "directory": "../../www",
     "binding": "ASSETS",

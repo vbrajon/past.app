@@ -3,10 +3,11 @@
 // Durable Object (`x-handle`). It remembers the handle in a cookie so `<APEX>/` opens
 // this device's drive. Every other host under the apex is an alias:
 // `drive.<APEX>/<h>` → `/<h>`, `photos.<APEX>/<h>` → `/<h>/photos`.
-// `POST /_admin/place` is the operator surface (tools/box.ts): one bearer, one mechanism.
+// `fleet.<APEX>` is the operator surface (fleet.ts).
 import { cors, createObjects, PAGE, wellKnown, type Objects } from "../authz"
 import { webdavStore } from "../webdav"
-import { Authz, handleOf, same, type Env } from "./account"
+import { Authz, handleOf, type Env } from "./account"
+import { fleet } from "./fleet"
 
 export { Authz }
 
@@ -69,25 +70,6 @@ async function readOnly(req: Request, rest: string): Promise<boolean> {
   return !!body?.items && body.items.every((it) => (it?.method ?? "GET") === "GET")
 }
 
-// fleet.<apex>: the operator surface (tools/box.ts), one bearer. `PUT /api/accounts/<h>` puts an
-// account on a Storage Box sub-account, `DELETE` removes it. This isolate forgets its plane; the
-// others refresh on the first cap that fails the new key.
-async function admin(req: Request, env: Env, url: URL): Promise<Response> {
-  const token = req.headers.get("authorization")?.replace(/^Bearer /, "") ?? ""
-  if (!env.ADMIN_TOKEN || !same(token, env.ADMIN_TOKEN)) return Response.json({ error: "admin token required" }, { status: 401 })
-  const handle = url.pathname.startsWith("/api/accounts/") ? handleOf(url.pathname.slice("/api/accounts".length)) : null
-  if (!handle) return Response.json({ error: "no such route" }, { status: 404 })
-  const authz = env.AUTHZ.get(env.AUTHZ.idFromName(handle))
-  if (req.method === "PUT") {
-    const body = await req.json() as { url?: string; user?: string; pass?: string; claim?: string }
-    if (!body.url || !body.user || !body.pass) return Response.json({ error: "url, user, pass required" }, { status: 400 })
-    await authz.place({ url: body.url, user: body.user, pass: body.pass }, { handle, claim: body.claim })
-  } else if (req.method === "DELETE") await authz.unplace()
-  else return Response.json({ error: "no such route" }, { status: 404 })
-  planes.delete(handle)
-  return Response.json({ ok: true })
-}
-
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url)
@@ -96,7 +78,8 @@ export default {
       // Another product (the Clipboard, Pages project `pastx`): this worker owns the hostname's DNS
       // as a custom domain and hands the request over; its own API routes on copy.* are more specific and win.
       if (sub === "copy") return fetch(new Request(`https://pastx.pages.dev${url.pathname}${url.search}`, req))
-      if (sub === "fleet") return admin(req, env, url)
+      // A re-placed account: this isolate forgets its plane, the others refresh on the first cap that fails the new key.
+      if (sub === "fleet") return fleet(req, env, url, (handle) => planes.delete(handle))
       // drive.<apex>/ and photos.<apex>/ are this device's drive and gallery when the cookie names one,
       // else the public demo's; every other path is an alias of the apex.
       const mine = req.headers.get("cookie")?.match(COOKIE)?.[1]
