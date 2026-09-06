@@ -329,7 +329,8 @@ function paintPalette(overlay) {
       <input class="q" type="search" placeholder="Search" value="${esc(state.query)}" />
       ${hits}
     </div>`
-  if (!framed) overlay.querySelector(".q")?.focus() // a deck frame never grabs focus: the keys belong to the deck
+  // A deck frame never grabs focus (the keys belong to the deck) — except a search scene, whose point is the field.
+  if (!framed || deckQ.get("scene") === "search") overlay.querySelector(".q")?.focus({ preventScroll: true })
   for (const a of Object.values(apps)) a.fillPalette?.(overlay)
 }
 
@@ -1844,6 +1845,7 @@ async function seekSimilar(id) {
   paintSeekPane()
 }
 function paintSeekPane() {
+  paintSeekBadge() // `extra` runs on every render: the badge follows palette / photo search open and close
   const root = document.querySelector(".photos")
   const q = state.app === "photos" && state.pq != null ? state.pq.trim() : ""
   let pane = document.getElementById("seekpane")
@@ -1951,6 +1953,7 @@ import("./seek.js").then((m) => {
   seek.onchange = () => {
     if (state.palette) render()
     if (!state.palette && state.pq != null) paintSeekPane()
+    paintSeekBadge()
   }
   apps.photos.palette = seekSection
   apps.photos.fillPalette = fillSeekThumbs
@@ -1960,6 +1963,16 @@ import("./seek.js").then((m) => {
 }).catch(() => {})
 
 let seekHits = { q: "", ids: [] }
+// Bottom pill while a search surface is open and seek is not done: model download,
+// indexing x/y, OCR, thumbs pending. Same look as the app's `.busy`, beside it in body.
+function paintSeekBadge() {
+  const open = state.palette || state.pq != null
+  const busy = open && seek?.state && /downloading|indexing|reading|waiting|pending/.test(seek.state)
+  let b = document.getElementById("seekbadge")
+  if (!busy) { b?.remove(); return }
+  if (!b) { b = document.createElement("div"); b.id = "seekbadge"; b.className = "busy"; document.body.appendChild(b) }
+  if (b.textContent !== seek.state) b.textContent = seek.state
+}
 let seekTimer = null
 function seekSection(q) {
   if (!seek.enabled() || !q) return ""
