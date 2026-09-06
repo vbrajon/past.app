@@ -1,19 +1,30 @@
 <div class="v" id="devices-a"><span class="tag">DEVICES · A</span>
-  <p class="note">one phone frame on past.app/demo, the public read-only drive; chips are URLs into it (site.js)</p>
+  <p class="note">one phone frame on past.app/demo, the public read-only drive; chips are URLs into it and set the page hash (site.js)</p>
   <section class="devices-live" data-journey>
     <div class="head">
       <h3 class="h3">Test it yourself.<span>Not a video. The app, on the web, on iPhone, on Android. One drive.</span></h3>
+    </div>
+    <div class="journey" style="margin-top:40px">
+      <div class="chips"></div>
+      <span class="sep"></span>
       <div class="platforms">
         <a class="on" data-os="ios"><img src="img/os-apple.png" alt="">iOS</a>
         <a data-os="android"><img src="img/os-linux.png" alt="">Android</a>
       </div>
+      <span class="sep"></span>
+      <a class="btn ghost" data-demo-open href="https://past.app/demo">Open the demo ↗</a>
     </div>
-    <div class="journey" style="margin-top:40px"></div>
     <div class="phone-stage">
-      <div class="handset ios"><div class="screen"><img class="shot" data-role="phone" alt="Past on your phone"></div></div>
+      <div class="handset ios"><div class="screen">
+        <div class="statusbar"><span>9:41</span><span class="icons">
+          <svg viewBox="0 0 18 12"><rect y="8" width="3" height="4" rx=".6"/><rect x="5" y="5.5" width="3" height="6.5" rx=".6"/><rect x="10" y="3" width="3" height="9" rx=".6"/><rect x="15" width="3" height="12" rx=".6"/></svg>
+          <svg viewBox="0 0 16 12"><path d="M8 11.6 1 4.7a9.9 9.9 0 0 1 14 0z"/></svg>
+          <svg viewBox="0 0 27 12"><rect x=".5" y=".5" width="23" height="11" rx="3" fill="none" stroke="#fff" stroke-opacity=".5"/><rect x="2" y="2" width="20" height="8" rx="1.6"/><rect x="25" y="4" width="1.5" height="4" rx=".6" fill-opacity=".5"/></svg>
+        </span></div>
+        <img class="shot" data-role="phone" alt="Past on your phone">
+      </div></div>
       <div class="stage-foot">
         <p class="caption"></p>
-        <a class="btn ghost" data-demo-open href="https://past.app/demo">Open the demo ↗</a>
       </div>
     </div>
     <div class="grid g3" style="border-top:0">
