@@ -42,6 +42,8 @@ const env = {
     usage: async (fresh: boolean) => (fresh ? { ...usage[h as "ann"], at: 2000 } : usage[h as "ann"]) ?? null,
     place: async (p: { url: string; user: string; pass: string }, o: { claim?: string }) => { (dos[h] ??= []).push(`place ${p.url} ${p.user} ${p.pass.length}${o.claim ? " claim" : ""}`) },
     unplace: async () => { (dos[h] ??= []).push("unplace") },
+    claim: async () => (h === "ann" ? null : 1234),
+    reclaim: async (token: string) => { (dos[h] ??= []).push(`reclaim ${token.length}`); return h !== "ann" },
   }) } as never,
 }
 const forgotten: string[] = []
@@ -65,8 +67,8 @@ test("the view joins Hetzner boxes and sub-accounts with each account's usage; a
   const f = await r.json() as { boxes: unknown[]; accounts: unknown[] }
   expect(f.boxes).toEqual([{ id: 7, name: "drive", location: "fsn1", server: "u7.box", status: "active", cap: 100, used: 90, snapshots: 1, limit: 100, plan: false, protected: true }])
   expect(f.accounts).toEqual([
-    { handle: "ann", box: 7, username: "u7-sub1", account: true, usage: { bytes: 42, files: 3, at: 1000 } },
-    { handle: "x", box: 7, username: "u7-sub2", account: false, usage: null },
+    { handle: "ann", box: 7, username: "u7-sub1", account: true, usage: { bytes: 42, files: 3, at: 1000 }, claim: null },
+    { handle: "x", box: 7, username: "u7-sub2", account: false, usage: null, claim: null },
   ])
   const fresh = await (await at("/api/fleet?fresh", { headers: { "cf-access-jwt-assertion": await jwt(good) } })).json() as { accounts: { usage: { at: number } }[] }
   expect(fresh.accounts[0]!.usage.at).toBe(2000)
@@ -91,6 +93,11 @@ test("writes: same-origin behind Access; create = sub-account + placement with a
   expect(hz.at(-1)).toBe(`POST /storage_boxes/7/subaccounts/1/actions/reset_subaccount_password {"password":"${reset.pass}"}`)
   expect(dos.ann).toEqual([`place https://u7-sub1.box u7-sub1 33`])
   expect(forgotten).toEqual(["ann"])
+
+  expect((await at("/api/accounts/ann/claim", { method: "POST", headers: same })).status).toBe(409) // a passkey owns it
+  const again = await (await at("/api/accounts/bob/claim", { method: "POST", headers: same })).json() as { url: string }
+  expect(again.url).toMatch(/^https:\/\/past\.app\/bob\/\?claim=[\w-]{32}$/)
+  expect(dos.bob.at(-1)).toBe("reclaim 32")
 
   expect((await at("/api/accounts/x", { method: "DELETE", headers: same })).status).toBe(404) // name ≠ home: not an account
   expect((await at("/api/accounts/ann", { method: "DELETE", headers: same })).status).toBe(200)

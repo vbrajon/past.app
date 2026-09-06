@@ -85,12 +85,19 @@ test("worker pumps /o/ from the account's placement; a cap minted after a move r
   } finally { Date.now = now }
 })
 
-test("claim: first-passkey routes need the cookie the claim link sets; a successful register burns it", async () => {
+test("claim: first-passkey routes need the cookie the claim link sets; a successful register burns it; 7 days unused it expires until reclaimed", async () => {
   const ctx = fakeCtx()
   const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } as unknown as Fetcher, AUTHZ: {} as never, APEX: "past.app" }
   const authz = new Authz(ctx as never, env)
-  await authz.place({ url: "https://claim", user: "u", pass: "p" }, { handle: "new", claim: "tok3n" })
+  await authz.place({ url: "https://claim", user: "u", pass: "p" }, { handle: "new", claim: "old" })
   const at = (path: string, init?: RequestInit) => authz.fetch(new Request(`https://past.app${path}`, { ...init, headers: { ...(init?.headers as Record<string, string>), "x-handle": "new" } }))
+
+  await ctx.storage.put("claim", { token: "old", at: Date.now() - 8 * 86400_000 })
+  expect((await at("/?claim=old")).status).toBe(410)
+  expect((await at("/challenge?type=create")).status).toBe(410)
+  expect((await at("/challenge?type=get")).status).toBe(200)
+  expect(await authz.reclaim("tok3n")).toBe(true)
+  expect(await authz.claim()).toBeGreaterThan(Date.now() - 1000)
 
   expect((await at("/challenge?type=create")).status).toBe(401)
   expect((await at("/register", { method: "POST", body: "{}" })).status).toBe(401)
@@ -112,4 +119,9 @@ test("claim: first-passkey routes need the cookie the claim link sets; a success
   await memStore("https://claim").put(".auth/state.json", bytes(`{"k":{"pub":"AA","label":"t","counter":0,"at":0}}`))
   const authz2 = new Authz(ctx as never, env)
   expect((await authz2.fetch(new Request("https://past.app/challenge?type=create", { headers: { cookie, "x-handle": "new" } }))).status).toBe(401)
+
+  // A successful register burns the claim: nothing to reclaim.
+  await ctx.storage.delete("claim")
+  expect(await authz.claim()).toBeNull()
+  expect(await authz.reclaim("again")).toBe(false)
 })

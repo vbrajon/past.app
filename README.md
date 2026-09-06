@@ -202,11 +202,16 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
   - **create**: the box with the most free bytes that still has sub-accounts (or the one picked), sub-account `name` = `home` = handle, password born in the worker and handed to the DO with a **claim**; the claim link is shown once. A refused placement drops the sub-account again. The new host resolves 1-3 min later: `unmeasured` until then
   - **reset**: new password, the DO follows, WebDAV creds shown once — the only way to ever hold an account's creds (the demo, for `demo-push.ts`)
   - **remove**: the drive answers 404 first, then the sub-account goes; the home stays on the box for the main account to drop — bytes never go on one click
-  - claim: `/?claim=<token>` sets an HttpOnly cookie; `/challenge?type=create` and `POST /register` require it until the first passkey lands. Layer-only: the client is unchanged, the core's `already set up` takes over after
+  - claim: `/?claim=<token>` sets an HttpOnly cookie; `/challenge?type=create` and `POST /register` require it until the first passkey lands. Layer-only: the client is unchanged, the core's `already set up` takes over after. Unused 7 days it answers `410 claim expired`; the console shows `unclaimed · N d left` / `claim expired` and mints a new link (`POST /api/accounts/<h>/claim`), refused once a passkey owns the account
   - blast radius of a compromised worker or Access login: the Hetzner token is project-wide — every sub-account, and in two calls (drop protection, delete) the box with its snapshots; never the bytes' keys. The off-site HDD is the backup that survives it. Rejected: a bearer + CLI (two doors, the operator's laptop as a second secret store); a read-only token now and a read-write one at signup (the same change twice)
   - move = a human, when a box fills: create on the new box, copy with the main accounts, re-place. Removed: the `copy → verify → cut` machine, its alarms and jobs — one box at 2 %, years away
   - billing hooks (Stripe) not wired yet; signup will call `create`
   - box snapshots + delete protection on; off-site copy = home HDD, rsync monthly, unplugged in between
+
+- **Onboarding = one link** · the claim link is the whole procedure, on the phone first
+  - browser: `Unlock` → Face ID → passkey → drive; the recovery code is shown right then, once (`makeRecovery("paper")`), later rotated from the palette
+  - the same link opens the app when it is installed: AASA `applinks` (everything but the site, `/s/*`, the demo, asset dirs and files) + `applinks:past.app`; Android `autoVerify` intent-filter on `past.app/*` — no exclusions in a manifest, so the shell hands a share page, the site or the demo back to the browser (`NOT_A_DRIVE`). The shell remembers `past.app/<handle>` (`UserDefaults.driveURL`, `SharedPreferences.url`) and loads the link as given so the claim cookie lands; without a link it opens `drive.past.app/` — the cookie's drive, else the public demo
+  - the app uses the passkey Safari/Chrome created: same rpId `past.app`, same keychain. Other devices in the same ecosystem: passkey synced, no code. Across ecosystems: recovery code once, then `Add a passkey on this device?`
 
 ## Notes
 

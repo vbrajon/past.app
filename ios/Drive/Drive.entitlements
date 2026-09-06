@@ -7,6 +7,7 @@
 	<array>
 		<string>webcredentials:drive.localhost?mode=developer</string>
 		<string>webcredentials:past.app</string>
+		<string>applinks:past.app</string>
 		<string>webcredentials:drive.past.app</string>
 		<string>webcredentials:box.past.app</string>
 		<string>webcredentials:box.past.app?mode=developer</string>
