@@ -55,6 +55,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                 entries[oid] = ["path": path, "size": plain.count, "mtime": mtime]
                 ses["entries"] = entries
                 DiskSession.save(ses)
+                DiskSession.notifyJournal()
                 completionHandler(Item(id: NSFileProviderItemIdentifier(path), parent: Self.parentId(path), name: itemTemplate.filename, dir: false, size: Int64(plain.count), mtime: Date()), [], false, nil)
             } catch { completionHandler(nil, [], false, error) }
         }
@@ -86,9 +87,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                     }
                     ses["entries"] = entries
                     DiskSession.save(ses)
+                    DiskSession.notifyJournal()
                     Self.retargetTree(from: oldPath, to: newPath)
                 }
-                let t = Enumerator.tree()
+                let t = Enumerator.tree() ?? Enumerator.none
                 let out: NSFileProviderItem
                 if let v = t.files[newPath] { out = Enumerator.fileItem(newPath, v) }
                 else if let s = t.stats[newPath] { out = Enumerator.dirItem(newPath, s) }
@@ -125,6 +127,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                     ses["entries"] = entries
                     ses["tomb"] = tomb // native backup honors these before the page republishes
                     DiskSession.save(ses)
+                    DiskSession.notifyJournal()
                 }
                 Self.dropTree(at: path)
                 completionHandler(nil)
@@ -156,7 +159,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
 
     private func item(for id: NSFileProviderItemIdentifier) -> NSFileProviderItem? {
         if id == .trashContainer { return Item(id: id, parent: .trashContainer, name: ".Trash", dir: true, size: 0, mtime: Date(timeIntervalSince1970: 0)) }
-        let t = Enumerator.tree()
+        let t = Enumerator.tree() ?? Enumerator.none
         if id == .rootContainer {
             let s = t.stats["/"] ?? (0, 0)
             return Item(id: id, parent: .rootContainer, name: "Drive", dir: true, size: 0, mtime: Date(timeIntervalSince1970: s.ms / 1000), children: s.n)
@@ -181,10 +184,14 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         init(parent: NSFileProviderItemIdentifier) { self.parent = parent }
         func invalidate() {}
 
-        static func tree() -> (files: [String: (size: Int64, ms: Double)], stats: [String: (n: Int, ms: Double)]) {
+        typealias Tree = (files: [String: (size: Int64, ms: Double)], stats: [String: (n: Int, ms: Double)])
+        static let none: Tree = ([:], [:])
+        // nil until the app has published once: an enumeration then must fail, not answer an empty
+        // drive — fileproviderd would record the empty tree and its anchor as the truth.
+        static func tree() -> Tree? {
+            guard let ses = DiskSession.load() else { return nil }
             var files: [String: (size: Int64, ms: Double)] = [:]
-            let entries = DiskSession.load()?["entries"] as? [String: Any] ?? [:]
-            for (_, raw) in entries {
+            for (_, raw) in ses["entries"] as? [String: Any] ?? [:] {
                 guard let e = raw as? [String: Any], let path = e["path"] as? String, path.hasPrefix("/"), path.count > 1 else { continue }
                 files[path] = ((e["size"] as? NSNumber)?.int64Value ?? 0, (e["mtime"] as? NSNumber)?.doubleValue ?? 0)
             }
@@ -223,14 +230,13 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
             Item(id: NSFileProviderItemIdentifier(path), parent: parentId(path), name: (path as NSString).lastPathComponent, dir: true, size: 0, mtime: Date(timeIntervalSince1970: s.ms / 1000), children: s.n)
         }
 
-        static var snapshotURL: URL { DiskSession.dir.appendingPathComponent("fp-workingset.json") }
         static func saveSnapshot(_ t: (files: [String: (size: Int64, ms: Double)], stats: [String: (n: Int, ms: Double)]), anchor: NSFileProviderSyncAnchor) {
             let files = t.files.mapValues { [NSNumber(value: $0.size), NSNumber(value: $0.ms)] }
             let json: [String: Any] = ["v": 5, "anchor": anchor.rawValue.base64EncodedString(), "files": files]
-            try? JSONSerialization.data(withJSONObject: json).write(to: snapshotURL, options: .atomic)
+            try? JSONSerialization.data(withJSONObject: json).write(to: DiskSession.fpSnapshot, options: .atomic)
         }
         static func loadSnapshot() -> (anchor: Data, files: [String: (size: Int64, ms: Double)])? {
-            guard let data = try? Data(contentsOf: snapshotURL),
+            guard let data = try? Data(contentsOf: DiskSession.fpSnapshot),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   (json["v"] as? Int) == 5, // older snapshots predate the metadata schema: full re-import once
                   let anchor = Data(base64Encoded: json["anchor"] as? String ?? ""),
@@ -260,7 +266,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         }
 
         func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
-            let t = Self.tree()
+            guard let t = Self.tree() else { fplog.notice("enumerateItems: no session yet"); return observer.finishEnumeratingWithError(NSFileProviderError(.notAuthenticated)) }
             let all = items(t)
             let start = min(Int(String(decoding: page.rawValue, as: UTF8.self)) ?? 0, all.count)
             let end = min(start + Self.pageSize, all.count)
@@ -279,7 +285,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         }
 
         func enumerateChanges(for observer: NSFileProviderChangeObserver, from anchor: NSFileProviderSyncAnchor) {
-            let t = Self.tree()
+            guard let t = Self.tree() else { fplog.notice("enumerateChanges: no session yet"); return observer.finishEnumeratingWithError(NSFileProviderError(.notAuthenticated)) }
             let current = Self.anchor(t)
             if anchor.rawValue == current.rawValue {
                 fplog.notice("enumerateChanges \(self.parent.rawValue, privacy: .public): up to date")
@@ -311,7 +317,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         }
 
         func currentSyncAnchor(completionHandler: @escaping (NSFileProviderSyncAnchor?) -> Void) {
-            completionHandler(Self.anchor(Self.tree()))
+            completionHandler(Self.tree().map(Self.anchor))
         }
     }
 

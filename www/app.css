@@ -226,6 +226,16 @@ button, input { font: inherit; color: inherit; }
 .lightbox img, .lightbox video { max-width: 100%; max-height: 100%; object-fit: contain; }
 .lightbox .lb-back { position: absolute; top: calc(8px + env(safe-area-inset-top, 0px)); left: 12px; color: #f3f1ec; background: rgba(0, 0, 0, .35); }
 
+/* § import: tick rows in the Takeout sheet, full-window dropzone while dragging files */
+.sheet label.row { cursor: pointer; }
+.sheet input[type="checkbox"] { flex: 0 0 16px; width: 16px; height: 16px; margin: 0; border: 0; accent-color: var(--fg); }
+.dropzone {
+  position: fixed; inset: 12px; z-index: 45; display: none; align-items: center; justify-content: center;
+  border: 2px dashed var(--fg); border-radius: 16px; background: var(--scrim); color: var(--fg);
+  font-size: 17px; font-weight: 600; pointer-events: none;
+}
+body.dropping .dropzone { display: flex; }
+
 /* Palette forced by the deck (html[data-scheme]); the OS decides otherwise */
 html[data-scheme="light"] {
   color-scheme: light;

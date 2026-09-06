@@ -23,7 +23,7 @@ const healthReady = fetch(`${BASE}/health`).then((r) => r.json()).then((h) => {
 // text/html, chrome(hdr) → bool (took the header over), searchAct, act(act, el) →
 // bool (consumed), input(e), escape(), extra() → after every shell paint,
 // commands() → palette entries, palette(q) → palette html, fillPalette(overlay),
-// find(id) → photo record.
+// sheet(s) → html for its own sheet kinds, find(id) → photo record.
 const apps = {}
 // Optional-module slot: § seek-ui assigns it when www/seek.js loads. Everything
 // else guards with seek?. — deleting the file or the section degrades, never breaks.
@@ -458,6 +458,7 @@ async function finishUnlock() {
   render()
   try { await boot() }
   finally { state.busy = ""; render() }
+  setTimeout(() => syncTick(), 1000) // first sync + unattended backup right after the first paint, not at the first 15 s tick
   // Not unlocked via Face ID: rotate this device's quick-unlock code (keychain), then republish with it.
   drive.nativeProvision().then(() => drive.publishDisk?.(owned, tombstones)).catch(() => {})
   if (offerEnroll) { offerEnroll = false; void offerPasskey() }
@@ -517,6 +518,7 @@ function expiryText(s) {
 }
 
 function sheetHTML(s) {
+  for (const a of Object.values(apps)) { const h = a.sheet?.(s); if (h) return h }
   if (s.kind === "share" && !s.rec) {
     return `<h2>Share ${esc(shareName(s))}</h2>
       <label class="row"><span class="meta">Expires</span>
@@ -906,8 +908,9 @@ async function mountFollows() {
 let mountSig = ""
 
 // Mounted shares and the trash are painted, never written: no share, no upload, no delete.
+// The root holds them (/Shared, /Trash) without being them.
 function readOnlyAt(path) {
-  return Object.values(state.entries).some((e) => (e.mount || e.trash || e.past) && (e.path === path || e.path.startsWith(path.replace(/\/$/, "") + "/")))
+  return path !== "/" && Object.values(state.entries).some((e) => (e.mount || e.trash || e.past) && (e.path === path || e.path.startsWith(path.replace(/\/$/, "") + "/")))
 }
 
 // Delete = a journal rm; the entry waits in trash for RETENTION, its object untouched.
@@ -1037,8 +1040,31 @@ async function syncTick(force = false) {
   } catch {} finally { syncBusy = false }
   autoMedia().catch(() => {})
 }
-setInterval(() => syncTick(), SYNC_MS)
 document.addEventListener("visibilitychange", () => { if (!document.hidden) syncTick() })
+addEventListener("drive-journal", () => syncTick()) // the shell's Files extension just wrote the journal
+
+// A long run the user must sit through (import, copy): one at a time, the tab warns before
+// closing, the screen stays awake, the busy pill carries progress and the alert the outcome.
+async function attended(run) {
+  if (mediaBusy) return
+  mediaBusy = true
+  const guard = (e) => { e.preventDefault(); e.returnValue = "" }
+  let wake = null
+  const hold = async () => { if (!document.hidden) try { wake = await navigator.wakeLock?.request("screen") } catch {} }
+  addEventListener("beforeunload", guard)
+  document.addEventListener("visibilitychange", hold)
+  hold()
+  try { alert(await run((text) => dispatch({ type: "busy", text }))) }
+  catch (e) { alert(e.message) }
+  finally {
+    dispatch({ type: "busy", text: "" })
+    removeEventListener("beforeunload", guard)
+    document.removeEventListener("visibilitychange", hold)
+    wake?.release().catch(() => {})
+    mediaBusy = false
+  }
+}
+const failed = (errors) => (errors.length ? `\nFailed:\n${errors.slice(0, 5).join("\n")}${errors.length > 5 ? `\n…and ${errors.length - 5} more` : ""}` : "")
 
 let mediaBusy = false // one photo pipeline at a time: a second tap must not stack a run
 // `auto` (unattended, see autoMedia): no palette, no dialogs — the busy pill is the only trace.
@@ -2026,6 +2052,168 @@ function seekOn() {
   if (!seek.enabled()) seek.enable()
   kickSeek()
   schedulePhotoSeek()
+}
+
+// --- § import: Google Takeout zips, read locally, sealed, uploaded (www/importer/import.js) ---
+// Pick or drop zips → plan from the central directories (no bytes read) → a sheet lists
+// Photos/<year>, Drive and the rest with counts and bytes; ticked groups import in that
+// order, photos first. Records land in the journal like another device's writes and
+// refreshDrive replays them. Delete this block and the directory: nothing else names them.
+
+let takeout = null // { plan, zips, groups: [{ key, items, photos, videos, bytes, on }] } behind the sheet
+
+const pickZip = Object.assign(document.createElement("input"), { type: "file", multiple: true, accept: ".zip,application/zip", hidden: true })
+const dropzone = Object.assign(document.createElement("div"), { className: "dropzone", textContent: "Drop Takeout zips" })
+document.body.append(pickZip, dropzone)
+pickZip.addEventListener("change", () => {
+  const files = [...pickZip.files]
+  pickZip.value = ""
+  previewTakeout(files)
+})
+// Dropzone: the whole window while unlocked. dragleave with no relatedTarget = left the window.
+const dropOk = (e) => e.dataTransfer?.types.includes("Files") && state.session === "unlocked" && !drive.link
+addEventListener("dragover", (e) => { if (!dropOk(e)) return; e.preventDefault(); document.body.classList.add("dropping") })
+addEventListener("dragleave", (e) => { if (!e.relatedTarget) document.body.classList.remove("dropping") })
+addEventListener("drop", (e) => {
+  document.body.classList.remove("dropping")
+  if (!dropOk(e)) return
+  e.preventDefault()
+  previewTakeout([...e.dataTransfer.files])
+})
+
+const groupOf = (path) => { const y = path.match(/^\/photos\/(\d{4})\//)?.[1]; return y ? `Photos/${y}` : path.startsWith("/gdrive/") ? "Drive" : "Other" }
+const groupRank = (k) => (k.startsWith("Photos/") ? 0 : k === "Drive" ? 1 : 2)
+async function previewTakeout(files) {
+  files = files.filter((f) => /\.zip$/i.test(f.name))
+  if (!files.length) { alert("Drop Google Takeout .zip archives."); return }
+  if (mediaBusy) return
+  dispatch({ type: "busy", text: "Reading zips…" })
+  try {
+    const { planTakeout } = await import("./importer/import.js")
+    const plan = await planTakeout(drive, files)
+    const by = new Map()
+    for (const it of plan.items) {
+      const key = groupOf(it.path)
+      if (!by.has(key)) by.set(key, { key, items: [], photos: 0, videos: 0, bytes: 0, on: true })
+      const g = by.get(key)
+      g.items.push(it)
+      g.bytes += it.e.size
+      if (VIDEO.test(it.path)) g.videos++
+      else g.photos++
+    }
+    // Photos newest year first, then Drive, then the rest: the import runs in this order.
+    const groups = [...by.values()].sort((a, b) => groupRank(a.key) - groupRank(b.key) || b.key.localeCompare(a.key))
+    takeout = { plan, zips: files.length, groups }
+    dispatch({ type: "sheet", sheet: { kind: "import" } })
+  } catch (e) { alert(e.message) }
+  finally { dispatch({ type: "busy", text: "" }) }
+}
+document.addEventListener("change", (e) => {
+  const key = e.target.dataset?.group
+  if (!key || !takeout) return
+  takeout.groups.find((g) => g.key === key).on = e.target.checked
+  dispatch({ type: "sheet", sheet: { kind: "import" } })
+})
+
+apps.import = {
+  commands: () => (drive.link ? [] : [{ name: "Import Takeout", act: "import-takeout" }]),
+  sheet(s) {
+    if (s.kind !== "import") return null
+    const { plan, zips, groups } = takeout
+    const on = groups.filter((g) => g.on)
+    const n = on.reduce((s, g) => s + g.items.length, 0), bytes = on.reduce((s, g) => s + g.bytes, 0)
+    const count = (g) => (g.key.startsWith("Photos/") ? `${g.photos} photos · ${g.videos} videos` : `${g.items.length} files`)
+    const rows = groups.map((g) => `<label class="row"><input type="checkbox" data-group="${esc(g.key)}"${g.on ? " checked" : ""}>
+      <div class="body"><div class="name">${esc(g.key)}</div><div class="meta">${count(g)} · ${pretty(g.bytes)}</div></div></label>`)
+    return `<h2>Import Takeout</h2>
+      <div class="meta">${zips} zip${zips === 1 ? "" : "s"}${plan.skipped ? ` · ${plan.skipped} already on the drive` : ""}</div>
+      ${rows.join("") || `<div class="meta">Nothing new in these archives.</div>`}
+      <div class="row"><button class="go" data-act="import-go"${n ? "" : " disabled"}>Import ${n} files · ${pretty(bytes)}</button><button class="alt" data-act="sheet-off">Cancel</button></div>`
+  },
+  act(act) {
+    if (act === "import-takeout") { dispatch({ type: "palette", open: false }); pickZip.click(); return true }
+    if (act !== "import-go") return false
+    const { plan, groups } = takeout
+    const items = groups.filter((g) => g.on).flatMap((g) => g.items)
+    takeout = null
+    dispatch({ type: "sheet", sheet: null })
+    attended(async (progress) => {
+      progress("Importing…")
+      const { importTakeout } = await import("./importer/import.js")
+      const r = await importTakeout(drive, plan, { items, onProgress: ({ done, total, bytes }) => progress(`Importing ${done}/${total} · ${pretty(bytes)}`) })
+      await refreshDrive()
+      return `Imported ${r.imported} files · ${pretty(r.bytes)} in ${Math.round(r.seconds)} s.${failed(r.errors)}`
+    })
+    return true
+  },
+}
+
+// --- § transfer: keep a copy of a followed share — ciphertext copied as is, file keys re-wrapped under my MK ---
+// A move between two Past accounts is this plus the owner deleting: pull only, the owner never holds my MK.
+// Resume is the drive: a destination path already present with the same size is skipped.
+
+// The share mounted at `path` (a folder under /Shared/<name>): its sid, name and the files below `path`.
+function mountAt(path) {
+  const m = path.match(/^\/Shared\/([^/]+)/)
+  const sid = m && Object.values(state.entries).find((e) => e.mount && e.path.startsWith(m[0] + "/"))?.mount
+  if (!sid) return null
+  const under = path.replace(/\/$/, "") + "/"
+  const files = Object.entries(mounted[sid]).filter(([, e]) => e.path.startsWith(under)).map(([id, e]) => [id, e.path.slice("/Shared".length)])
+  return { sid, name: m[1], files }
+}
+
+function keepCopy({ sid, files }) {
+  attended(async (progress) => {
+    const have = new Map(Object.values(owned).map((e) => [e.path, e.size]))
+    const todo = files.filter(([id, path]) => have.get(path) !== drive.mounts[id].link.files[id].size)
+    const errors = []
+    let done = 0, bytes = 0
+    const entries = { ...owned }
+    const t0 = Date.now()
+    const copy = async (reader, from, to, k) => {
+      const r = await reader.xfer("GET", from)
+      if (!r.ok) throw Object.assign(new Error(`GET ${from}: ${r.status}`), { status: r.status })
+      const sealed = r.blob ? await r.blob() : new Blob([await r.arrayBuffer()])
+      const w = await drive.xfer("PUT", to, await drive.rewrap(sealed, k))
+      if (!w.ok) throw new Error(`PUT ${to}: ${w.status}`)
+    }
+    const run = async ([src, path]) => {
+      const reader = drive.mounts[src]
+      const { path: _, k, tk, ...fields } = reader.link.files[src]
+      try {
+        const id = drive.randId()
+        await copy(reader, `/o/${src}`, `/o/${id}`, k)
+        let thumb = {}
+        if (tk) try { await copy(reader, `/t/${src}`, `/t/${id}`, tk); thumb = { tk } } catch (e) { if (e.status !== 404) throw e }
+        const rec = { op: "put", id, ...fields, ...thumb, k, path }
+        await drive.journal(rec)
+        applyRec(entries, rec)
+        bytes += fields.size
+      } catch (e) { errors.push(`${path}: ${e.message}`) }
+      done++
+      progress(`Copying ${done}/${todo.length} · ${pretty(bytes)}`)
+      if (done % 8 === 0) adopt({ ...entries })
+    }
+    let next = 0
+    await Promise.all(Array.from({ length: Math.min(4, todo.length) }, async () => {
+      while (next < todo.length) await run(todo[next++])
+    }))
+    adopt(entries)
+    return `Copied ${done - errors.length} files · ${pretty(bytes)} in ${Math.round((Date.now() - t0) / 1000)} s.${files.length - todo.length ? `\n${files.length - todo.length} already on the drive, skipped.` : ""}${failed(errors)}`
+  })
+}
+
+apps.transfer = {
+  commands() {
+    const m = state.app === "files" && !drive.link && !state.past ? mountAt(state.path) : null
+    return m ? [{ name: `Keep a copy of ${state.path.slice("/Shared/".length).replace(/\/$/, "")}`, act: "keep-copy" }] : []
+  },
+  act(act) {
+    if (act !== "keep-copy") return false
+    dispatch({ type: "palette", open: false })
+    keepCopy(mountAt(state.path))
+    return true
+  },
 }
 
 // --- § boot: events + entry — last, so every section is registered ---

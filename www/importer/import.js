@@ -1,9 +1,11 @@
-// Google Takeout importer — engine only, UI in index.html.
+// Google Takeout importer — engine only, UI in app.js (§ import).
 // Zips are read locally (Blob random access), never uploaded raw: central
 // directory (+zip64) → per-entry inflate (DecompressionStream) → DRV1 seal
 // (chunks accumulated as Blob parts, never one big buffer) → PUT + journal.
 // Resume is the drive itself: an entry whose path+size already exists is skipped,
 // so re-selecting the same zips after a crash continues where it stopped.
+// Records land in the journal like any other device's writes: the app replays
+// them (refreshDrive) and compacts on its next boot.
 
 // ---- zip: central directory over a Blob — random access, zero decompression ----
 const u16 = (b, o) => b[o] | (b[o + 1] << 8)
@@ -58,14 +60,42 @@ export async function zipStream(blob, e) {
   throw new Error(`unsupported method ${e.method}`)
 }
 
-// ---- takeout layout → drive paths (same roots as the initial ingest) ----
-// Photo .json sidecars are skipped; Drive can hold real .json files, kept there.
+// ---- takeout layout → drive paths ----
+// Google Photos is one tree per year, `Photos from YYYY`; album folders repeat those files and hold
+// the few that only live in an album (shared albums). Everything lands in /photos/<year>/<name>: a
+// repeat = same name and size as a year-folder file, in the plan or on the drive → skipped; an
+// album-only file takes the year of its sidecar's taken time, else the zip date. Two different photos
+// with one name in one year → `name (2).jpg`, never a supersede. Sidecars (`x.jpg.json`,
+// `x.jpg.supplemental-metadata.json` and Google's truncations, `x.jpg(1).json` for `x(1).jpg`)
+// give `t`/`ll` like tools/meta-push.ts and are not stored. Drive keeps its tree under /gdrive,
+// anything else under /takeout.
+const MEDIA = /\.(jpe?g|png|gif|webp|heic|heif|tiff?|bmp|dng|cr2|nef|mov|mp4|m4v|avi|3gp|mkv|webm)$/i
 export function destPath(name) {
   if (name.endsWith("/")) return null
   const p = name.replace(/^Takeout\//, "")
-  if (p.startsWith("Google Photos/")) return /\.json$/i.test(p) ? null : `/photos/${p.slice(14)}`
+  if (p.startsWith("Google Photos/")) return null // planned by importTakeout
   if (p.startsWith("Drive/")) return `/gdrive/${p.slice(6)}`
   return `/takeout/${p}`
+}
+// The media name a sidecar describes; a truncated name comes back as a prefix, `metadata.json` as null.
+export function sidecarOf(name) {
+  let base = name.slice(0, -5)
+  const n = base.match(/\(\d+\)$/)?.[0] ?? ""
+  base = base.slice(0, base.length - n.length)
+  if (!MEDIA.test(base)) base = base.replace(/\.[^./]*$/, "")
+  if (!base.includes(".")) return null
+  return n ? base.replace(/(\.[^.]+)$/, `${n}$1`) : base
+}
+async function sidecarMeta(blob, e) {
+  try {
+    const j = await new Response(await zipStream(blob, e)).json()
+    const out = {}
+    const t = Number(j.photoTakenTime?.timestamp) * 1000
+    if (t > Date.UTC(1980, 0) && t < Date.now() + 86400e3) out.t = t
+    const g = [j.geoData, j.geoDataExif].find((g) => g && (g.latitude || g.longitude))
+    if (g) out.ll = [+g.latitude.toFixed(5), +g.longitude.toFixed(5)]
+    return out
+  } catch { return {} }
 }
 
 // ---- DRV1 seal from a stream: sealed 64 KiB chunks become Blob parts, so a
@@ -95,56 +125,80 @@ async function sealStream(drv, stream) {
   return { sealed: new Blob(parts), size }
 }
 
-// ---- import: plan from central directories, skip present paths, pool uploads ----
-export async function importTakeout(drv, blobs, { parallel = 4, onProgress = () => {} } = {}) {
-  const st = await drv.loadDrive()
-  const { entries, version } = st
+// ---- plan: central directories only, no bytes read but sidecars — the preview is free ----
+// `items` still to upload (present path+size skipped), in zip order: { blob, e, path, key?, meta? }.
+// The rest of the plan is what importTakeout needs to run a subset of them.
+export async function planTakeout(drv, blobs) {
+  const { entries } = await drv.loadDrive()
   const byPath = new Map(Object.entries(entries).map(([id, e]) => [e.path, { id, size: e.size }]))
-  const plan = []
+  const claimed = new Map(Object.values(entries).map((e) => [e.path, e.size])) // path → size, drive then plan
+  const seen = new Set(Object.values(entries).filter((e) => e.path.startsWith("/photos/")).map((e) => `${e.path.split("/").pop()}:${e.size}`))
+  const plan = [], albums = [], sidecars = new Map(), truncated = []
+  let skipped = 0
   for (const blob of blobs) {
     for (const e of await zipList(blob)) {
-      const path = destPath(e.name)
-      if (path) plan.push({ blob, e, path })
+      if (e.name.endsWith("/")) continue
+      const p = e.name.replace(/^Takeout\//, "")
+      if (!p.startsWith("Google Photos/")) { plan.push({ blob, e, path: destPath(e.name) }); continue }
+      const dir = p.slice(0, p.lastIndexOf("/") + 1), name = p.slice(dir.length)
+      if (/\.json$/i.test(name)) {
+        const base = sidecarOf(name)
+        if (base) { sidecars.set(dir + base, { blob, e }); if (base.length >= 46) truncated.push([dir + base, { blob, e }]) }
+        continue
+      }
+      const year = dir.match(/^Google Photos\/Photos from (\d{4})\//)?.[1]
+      const item = { blob, e, name, key: dir + name }
+      if (year) { item.path = `/photos/${year}/${name}`; plan.push(item); seen.add(`${name}:${e.size}`) }
+      else albums.push(item)
     }
   }
-  const todo = plan.filter(({ e, path }) => byPath.get(path)?.size !== e.size)
-  const skipped = plan.length - todo.length
-  const own = new Map() // journal key → record: compaction re-reads nothing we wrote
+  const sidecar = ({ key }) => sidecars.get(key) ?? truncated.find(([k]) => key.startsWith(k))?.[1]
+  for (const a of albums) {
+    if (seen.has(`${a.name}:${a.e.size}`)) { skipped++; continue }
+    const s = sidecar(a)
+    a.meta = s ? await sidecarMeta(s.blob, s.e) : {}
+    a.path = `/photos/${new Date(a.meta.t || a.e.mtime).getFullYear()}/${a.name}`
+    plan.push(a)
+    seen.add(`${a.name}:${a.e.size}`)
+  }
+  for (const it of plan) {
+    const base = it.path
+    if (base.startsWith("/photos/")) for (let i = 2; claimed.has(it.path) && claimed.get(it.path) !== it.e.size; i++) it.path = base.replace(/(\.[^./]+)?$/, ` (${i})$1`)
+    claimed.set(it.path, it.e.size)
+  }
+  const items = plan.filter(({ e, path }) => byPath.get(path)?.size !== e.size)
+  return { items, skipped: skipped + plan.length - items.length, sidecar, byPath }
+}
+
+// ---- import: pool uploads over `items` (default: the whole plan), in the given order ----
+export async function importTakeout(drv, plan, { items = plan.items, parallel = 4, onProgress = () => {} } = {}) {
+  const { sidecar, byPath } = plan
   const errors = []
   let done = 0, bytes = 0
   const t0 = Date.now()
-  const run = async ({ blob, e, path }) => {
+  const run = async (it) => {
+    const { blob, e, path } = it
     try {
+      const s = it.meta ? null : it.key && sidecar(it)
+      const meta = it.meta ?? (s ? await sidecarMeta(s.blob, s.e) : {})
       const { sealed, size } = await sealStream(drv, await zipStream(blob, e))
       const id = drv.randId()
       const r = await drv.xfer("PUT", `/o/${id}`, sealed)
       if (!r.ok) throw new Error(`PUT: ${r.status}`)
       const old = byPath.get(path)
-      if (old) own.set(await drv.journal({ op: "rm", id: old.id }), { op: "rm", id: old.id })
-      const rec = { op: "put", id, path, size, mtime: e.mtime }
-      own.set(await drv.journal(rec), rec)
+      if (old) await drv.journal({ op: "rm", id: old.id })
+      await drv.journal({ op: "put", id, path, size, mtime: meta.t ?? e.mtime, ...meta })
       byPath.set(path, { id, size })
       bytes += size
     } catch (err) {
       errors.push(`${e.name}: ${err.message}`)
     }
     done++
-    onProgress({ done, total: todo.length, skipped, bytes, errors, name: e.name })
+    onProgress({ done, total: items.length, bytes, errors, name: e.name })
   }
   let next = 0
-  await Promise.all(Array.from({ length: Math.min(parallel, todo.length) }, async () => {
-    while (next < todo.length) await run(todo[next++])
+  await Promise.all(Array.from({ length: Math.min(parallel, items.length) }, async () => {
+    while (next < items.length) await run(items[next++])
   }))
-  // Compact so the next app boot replays nothing: store LIST names the delta,
-  // own records are the bytes we just journaled — store truth, near-zero refetch.
-  if (own.size >= 50) {
-    const keys = (await drv.ls("/j", version ? `/j/${version}` : "")).map((o) => o.path.slice(3)).filter((k) => k > version).sort()
-    let v = version
-    for (const k of keys) {
-      drv.apply(st, own.get(k) ?? JSON.parse(new TextDecoder().decode(await drv.get(`/j/${k}`))), Number(k.split("-")[0]) || 0)
-      v = k
-    }
-    await drv.compact(st, v).catch(() => {})
-  }
-  return { imported: done - errors.length, skipped, errors, bytes, seconds: (Date.now() - t0) / 1000 }
+  return { imported: done - errors.length, errors, bytes, seconds: (Date.now() - t0) / 1000 }
 }
