@@ -25,7 +25,7 @@ const demoUrl = (path, unlocked = true) => `${DEMO.app}${path}${unlocked ? `${pa
 const stepOf = hash => JOURNEY.findIndex(([id]) => id === hash.replace(/^#/, ''))
 for (const a of document.querySelectorAll('a[data-demo]')) a.href = demoUrl('/files') // “Try now”: the demo drive, new tab
 for (const demo of document.querySelectorAll('[data-journey]')) {
-  const chips = demo.querySelector('.chips'), cap = demo.querySelector('.caption'), openBtn = demo.querySelector('[data-demo-open]')
+  const chips = demo.querySelector('.pages'), cap = demo.querySelector('.caption'), openBtn = demo.querySelector('[data-demo-open]')
   const frames = [...demo.querySelectorAll('[data-role]')].map(img => {
     const f = document.createElement('iframe'); f.title = img.alt; f.loading = 'lazy'; f.allow = 'publickey-credentials-get *; publickey-credentials-create *; camera; microphone'
     img.replaceWith(f); return f
@@ -45,8 +45,8 @@ for (const demo of document.querySelectorAll('[data-journey]')) {
   demo.querySelector('.platforms')?.addEventListener('click', e => {
     const a = e.target.closest('[data-os]'); if (!a) return
     for (const o of a.parentElement.children) o.classList.toggle('on', o === a)
-    const h = demo.querySelector('.handset')
-    h.classList.toggle('android', a.dataset.os === 'android'); h.classList.toggle('ios', a.dataset.os !== 'android')
+    const f = demo.querySelector('.frame')
+    f.classList.toggle('android', a.dataset.os === 'android'); f.classList.toggle('ios', a.dataset.os !== 'android')
   })
   // Nav links and typed URLs: #files, #photos… select the screen and bring the phone into view.
   for (const a of document.querySelectorAll('a[href^="#"]')) {
