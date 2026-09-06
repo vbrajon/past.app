@@ -365,6 +365,8 @@ async function doUnlock(auto = false) {
       try {
         await drive.unlock()
         await finishUnlock()
+        // The one moment the owner is surely here: the paper code, before anything else. Palette → Recovery code rotates it later.
+        try { alert(`Your recovery code — the only way in from a device without this passkey. Keep it somewhere safe:\n\n${await drive.makeRecovery("paper")}`) } catch (e) { alert(e.message) }
         return
       } catch (e) {
         if (cancelled(e) || auto) return
