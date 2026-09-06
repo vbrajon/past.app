@@ -1,5 +1,5 @@
-// Mirror the local demo drive (tools/data/demo) onto the hosted demo, `.demo/` beside the owner's drive on the box.
-//   DEMO_URL=https://u…​.your-storagebox.de/.demo DEMO_USER=u… DEMO_PASS=… bun tools/demo-push.ts
+// Mirror the local demo drive (tools/data/demo) onto the hosted demo: its own Storage Box sub-account, like every account.
+//   DEMO_URL=https://u…-sub…​.your-storagebox.de DEMO_USER=u…-sub… DEMO_PASS=… bun tools/demo-push.ts
 // Idempotent: PUTs every local file (objects are immutable, the rest is small), then deletes remote files the local
 // drive no longer has, so a re-seed lands exactly.
 import { readdirSync, statSync } from "node:fs"

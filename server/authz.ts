@@ -1,4 +1,4 @@
-// Authorizer core. Bun (index.ts) and the Cloudflare Durable Object (worker.ts)
+// Authorizer core. Bun (index.ts) and the Cloudflare Durable Object (hosted/account.ts)
 // both call createAuthz. capSecret + single-use challenges persist via kv
 // (DO storage in prod; memory locally). Sessions are HMAC-signed — no map.
 import { timingSafeEqual, createHmac, randomBytes } from "node:crypto"
@@ -125,6 +125,26 @@ function parseAuthData(ad: Uint8Array) {
 function err(status: number, message: string) {
   return Object.assign(new Error(message), { status })
 }
+function fail(e: unknown): Response {
+  const status = e && typeof e === "object" && "status" in e ? (e.status as number) : 500
+  return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status })
+}
+function checkPath(p: string | null): string {
+  if (!p || !p.startsWith("/")) throw err(400, "path must start with /")
+  const segs = p.split("/").slice(1)
+  if (segs.some((s) => s === "" || s === "." || s === "..")) throw err(403, "invalid path")
+  if (segs[0] === ".auth") throw err(403, "reserved")
+  return p
+}
+// A followed link is read from another drive's origin: CORS opens only what the
+// link already opens — its share scope and the capability URLs under /o/.
+export function cors(res: Response): Response {
+  const out = new Response(res.body, res)
+  out.headers.set("access-control-allow-origin", "*")
+  out.headers.set("access-control-allow-headers", "authorization, content-type, range")
+  out.headers.set("access-control-expose-headers", "content-range")
+  return out
+}
 
 // `rev` bumps on every rotation of the slot; a session carries the rev it was minted for.
 // `for` ties a device code to the passkey that provisioned it: revoking the passkey takes it along.
@@ -176,6 +196,55 @@ async function slice(body: ReadableStream<Uint8Array>, start: number, end: numbe
   return new Response(out, { status: 206, headers: { "content-range": `bytes ${start}-${start + out.length - 1}/*` } })
 }
 
+// Object capabilities: `/o/<key>?m=&e=&s=`, HMAC under a key derived per store from
+// capSecret. The authorizer mints; whoever holds the store and `capKey` is the data
+// plane — the Bun process itself, the hosted worker for a Durable Object. Deriving per
+// store label means a cap minted after a move never opens the old placement: a data
+// plane holding a stale key fails the MAC and re-resolves.
+export const CAP_MS = 300_000
+export async function capSecretOf(kv: AuthzKv): Promise<Buffer> {
+  const raw = await kv.get<ArrayBuffer | Uint8Array>("capSecret")
+  if (raw) return Buffer.from(raw instanceof ArrayBuffer ? new Uint8Array(raw) : raw)
+  const s = randomBytes(32)
+  await kv.put("capSecret", s)
+  return s
+}
+export function capKeyOf(capSecret: Uint8Array, label: string): Buffer {
+  return createHmac("sha256", capSecret).update(`cap\n${label}`).digest()
+}
+export type Objects = { mint(method: Method, key: string): string; fetch(req: Request, url: URL): Promise<Response> }
+export function createObjects(store: BlobStore, capKey: Uint8Array): Objects {
+  const mac = (method: string, key: string, e: string) => createHmac("sha256", capKey).update(`${method}\n${key}\n${e}`).digest("base64url")
+  return {
+    mint(method, key) {
+      const e = String(Date.now() + CAP_MS)
+      return `/o/${key.split("/").map(encodeURIComponent).join("/")}?m=${method}&e=${e}&s=${mac(method, key, e)}`
+    },
+    async fetch(req, url) {
+      try {
+        const method = req.method
+        if (method !== "GET" && method !== "PUT" && method !== "DELETE") throw err(400, "bad method")
+        const key = decodeURIComponent(url.pathname.slice("/o/".length))
+        checkPath("/" + key)
+        const e = url.searchParams.get("e"), s = url.searchParams.get("s")
+        if (!e || !s || Number(e) < Date.now()) throw err(401, "expired")
+        const want = Buffer.from(mac(method, key, e)), got = Buffer.from(s)
+        if (want.length !== got.length || !timingSafeEqual(want, got)) throw err(403, "bad cap")
+        if (method === "GET") {
+          const res = await store.get(key)
+          const range = req.headers.get("range")?.match(/^bytes=(\d+)-(\d+)$/)
+          return range && res.ok && res.body ? slice(res.body, Number(range[1]), Number(range[2])) : res
+        }
+        if (method === "DELETE") { await store.delete(key); return new Response(null, { status: 204 }) }
+        await store.put(key, req.body ?? new Uint8Array())
+        return new Response(null, { status: 204 })
+      } catch (e) {
+        return fail(e)
+      }
+    },
+  }
+}
+
 export type Authz = { fetch(req: Request): Promise<Response>; session(req: Request): Promise<{ cred: string; rev: number }> }
 
 export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
@@ -185,27 +254,10 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
   const userId = b64u.enc(te.encode(user))
   const rpIds = [...new Set(origins.map((o) => new URL(o).hostname))]
   const rpHashes = await Promise.all(rpIds.map((r) => sha256(te.encode(r))))
-  let capRaw = await kv.get<ArrayBuffer | Uint8Array>("capSecret")
-  if (!capRaw) {
-    const s = randomBytes(32)
-    await kv.put("capSecret", s)
-    capRaw = s
-  }
-  const capSecret = Buffer.from(capRaw instanceof ArrayBuffer ? new Uint8Array(capRaw) : capRaw)
+  const capSecret = await capSecretOf(kv)
+  const objects = createObjects(store, capKeyOf(capSecret, store.label))
   let creds: Record<string, Cred> | null = null
   let credsTail: Promise<unknown> = Promise.resolve()
-
-  function mintCap(method: Method, key: string): string {
-    const e = String(Date.now() + 300_000)
-    const s = createHmac("sha256", capSecret).update(`${method}\n${key}\n${e}`).digest("base64url")
-    return `/o/${key.split("/").map(encodeURIComponent).join("/")}?m=${method}&e=${e}&s=${s}`
-  }
-  function checkCap(method: string, key: string, e: string | null, s: string | null) {
-    if (!e || !s || Number(e) < Date.now()) throw err(401, "expired")
-    const want = createHmac("sha256", capSecret).update(`${method}\n${key}\n${e}`).digest("base64url")
-    const a = Buffer.from(want), b = Buffer.from(s)
-    if (a.length !== b.length || !timingSafeEqual(a, b)) throw err(403, "bad cap")
-  }
 
   async function loadCreds(): Promise<Record<string, Cred>> {
     if (creds) return creds
@@ -282,13 +334,6 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
       },
     }
   }
-  function checkPath(p: string | null): string {
-    if (!p || !p.startsWith("/")) throw err(400, "path must start with /")
-    const segs = p.split("/").slice(1)
-    if (segs.some((s) => s === "" || s === "." || s === "..")) throw err(403, "invalid path")
-    if (segs[0] === ".auth") throw err(403, "reserved")
-    return p
-  }
   async function checkClientData(raw: Uint8Array, type: string, wantChallenge: string): Promise<Uint8Array> {
     const cd = JSON.parse(new TextDecoder().decode(raw))
     const known = await kv.take<{ type: string; exp: number }>(`ch:${cd.challenge}`)
@@ -317,21 +362,6 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
     })
     return id
   }
-  async function objectFetch(req: Request, url: URL): Promise<Response> {
-    const method = req.method
-    if (method !== "GET" && method !== "PUT" && method !== "DELETE") throw err(400, "bad method")
-    const key = decodeURIComponent(url.pathname.slice("/o/".length))
-    checkPath("/" + key)
-    checkCap(method, key, url.searchParams.get("e"), url.searchParams.get("s"))
-    if (method === "GET") {
-      const res = await store.get(key)
-      const range = req.headers.get("range")?.match(/^bytes=(\d+)-(\d+)$/)
-      return range && res.ok && res.body ? slice(res.body, Number(range[1]), Number(range[2])) : res
-    }
-    if (method === "DELETE") { await store.delete(key); return new Response(null, { status: 204 }) }
-    await store.put(key, req.body ?? new Uint8Array())
-    return new Response(null, { status: 204 })
-  }
 
   async function fetch(req: Request): Promise<Response> {
     const url = new URL(req.url)
@@ -341,13 +371,11 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
       if (req.method === "GET" && (PAGE[url.pathname] || url.pathname.startsWith("/vendor/") || /\.(js|css|html|svg)$/.test(url.pathname))) return
       console.log(`${new Date().toISOString()} ${req.method} ${url.pathname} -> ${status} (${Date.now() - t0}ms)${extra}`)
     }
-    // A followed link is read from another drive's origin: CORS opens only what the
-    // link already opens — its share scope and the capability URLs under /o/.
-    const shared = req.method === "OPTIONS" || url.pathname.startsWith("/o/") || (req.headers.get("authorization") ?? "").startsWith("Share ")
+    const shared = req.method === "OPTIONS" || (req.headers.get("authorization") ?? "").startsWith("Share ")
     const res: Response = await (async () => {
       try {
         if (req.method === "OPTIONS") return new Response(null, { status: 204 })
-        if (url.pathname.startsWith("/o/")) return await objectFetch(req, url)
+        if (url.pathname.startsWith("/o/")) return cors(await objects.fetch(req, url))
         if (req.method === "GET" && SHARE_ID.test(url.pathname.slice(3)) && url.pathname.startsWith("/s/")) {
           const page = await serveWww("/")
           if (page) return page
@@ -498,7 +526,7 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
             const key = p.slice(1)
             scope.allow(method, key)
             const https = req.headers.get("x-forwarded-proto") === "https"
-            const urlOut = store.sign ? store.sign(method as Method, key, https) : mintCap(method as Method, key)
+            const urlOut = store.sign ? store.sign(method as Method, key, https) : objects.mint(method as Method, key)
             await scope.commit()
             return Response.json({ url: urlOut })
           }
@@ -515,7 +543,7 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
               if (method !== "GET" && method !== "PUT" && method !== "DELETE") throw err(400, "bad method")
               const key = checkPath(it?.path ?? null).slice(1)
               scope.allow(method, key)
-              return store.sign ? store.sign(method as Method, key, https) : mintCap(method as Method, key)
+              return store.sign ? store.sign(method as Method, key, https) : objects.mint(method as Method, key)
             })
             await scope.commit()
             return Response.json({ urls })
@@ -576,17 +604,11 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
           }
         }
       } catch (e) {
-        const status = e && typeof e === "object" && "status" in e ? (e.status as number) : 500
-        return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status })
+        return fail(e)
       }
     })()
     logReq(res.status)
-    if (!shared) return res
-    const out = new Response(res.body, res)
-    out.headers.set("access-control-allow-origin", "*")
-    out.headers.set("access-control-allow-headers", "authorization, content-type, range")
-    out.headers.set("access-control-expose-headers", "content-range")
-    return out
+    return shared ? cors(res) : res
   }
   return { fetch, session }
 }

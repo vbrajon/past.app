@@ -1,4 +1,4 @@
-// Authorizer — Bun process. Prod: server/worker.ts (Durable Object + R2).
+// Authorizer — Bun process. Prod: server/hosted/ (Durable Object + worker data plane).
 import { createAuthz, PAGE } from "./authz"
 import { openStore } from "./store"
 

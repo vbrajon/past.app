@@ -252,14 +252,12 @@ test("GET / and /photos serve the same app", async () => {
 })
 
 // The hosting layer is a directory: nothing under server/hosted reaches the Bun
-// entry, and the browser gets a 404 for its client half, so app.js registers nothing.
-test("self-host carries no hosting: bundle is hosted-free, /host.js is 404", async () => {
+// entry.
+test("self-host carries no hosting: the bundle is hosted-free", async () => {
   const build = await Bun.build({ entrypoints: [join(ROOT, "server/index.ts")], target: "bun" })
   expect(build.success).toBe(true)
   const modules = build.outputs.map((o) => o.path).concat(await Promise.all(build.outputs.map((o) => o.text())))
   expect(modules.join("\n")).not.toContain("hosted/")
-  const r = await fetch(`http://127.0.0.1:${portSeeded}/host.js`)
-  expect(r.status).toBe(404)
 })
 
 test("share scope: GET on listed ids only, Range slices, expiry and revoke close it", async () => {

@@ -1959,10 +1959,6 @@ import("./seek.js").then((m) => {
   setInterval(kickSeek, 300_000) // pick up freshly minted thumbs; no-op while busy or hidden
 }).catch(() => {})
 
-// --- § hosted: usage and placement of a hosted account (server/hosted/host.js) ---
-// Served only by the hosted worker; self-host 404s here and nothing registers.
-import("./host.js").then((m) => m.host({ apps, drive, render })).catch(() => {})
-
 let seekHits = { q: "", ids: [] }
 let seekTimer = null
 function seekSection(q) {
@@ -2080,8 +2076,8 @@ function onAct(t) {
   if (t.classList.contains("crumb") && t.dataset.path) { dispatch({ type: "go", app: "files", path: t.dataset.path }); return }
   if (t.classList.contains("q-row")) {
     if (t.dataset.dir === "1") {
-      // A root folder named like a registered app opens that app (/photos → gallery).
-      const seg = (t.dataset.path || "").replace(/^\//, "")
+      // A root folder named like a registered app opens that app (/photos, /Photos → gallery), as its glyph promises.
+      const seg = (t.dataset.path || "").replace(/^\//, "").toLowerCase()
       dispatch(apps[seg] && seg !== "files" ? { type: "go", app: seg } : { type: "go", app: "files", path: t.dataset.path })
     } else openFile(t.dataset.id)
     return

@@ -1,20 +1,23 @@
 import type { BlobStore, Entry, StoreInfo } from "./store"
 
-/** Hetzner Storage Box (and any WebDAV). Depth: infinity → 403; walk Depth: 1. */
+/** Hetzner Storage Box (and any WebDAV). Depth: infinity → 403; walk Depth: 1.
+ *  `parallel` caps in-flight connections (a sub-account allows 10); a Worker isolate
+ *  passes Infinity — its requests must not wait on each other's promises. */
 export function webdavStore(opts: {
   url: string
   user: string
   pass: string
   info?: StoreInfo
+  parallel?: number
 }): BlobStore {
   if (!opts.url || !opts.user || !opts.pass) throw new Error("WEBDAV_URL, WEBDAV_USER, WEBDAV_PASS required")
   const base = opts.url.replace(/\/$/, "")
-  const { user, pass } = opts
+  const { user, pass, parallel = 8 } = opts
   const headers = { authorization: `Basic ${btoa(`${user}:${pass}`)}` }
   let inflight = 0
   const wait: Array<() => void> = []
   const gate = async <T>(fn: () => Promise<T>): Promise<T> => {
-    if (inflight >= 8) await new Promise<void>((r) => wait.push(r))
+    if (inflight >= parallel) await new Promise<void>((r) => wait.push(r))
     inflight++
     try { return await fn() }
     finally { inflight--; wait.shift()?.() }
