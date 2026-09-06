@@ -274,12 +274,12 @@ body.logo-c { --m1: #ff5e5b; --m2: #ffb400; --m3: #2ec4b6; }
 .hero { background-image: none; position: relative; }
 .hero::before { content: ""; position: absolute; inset: -40px 0 0; pointer-events: none; background-image: radial-gradient(rgba(255,255,255,.18) 1.2px, transparent 1.5px); background-size: 24px 24px; -webkit-mask-image: radial-gradient(ellipse 60% 70% at 50% 45%, #000 30%, transparent 100%); mask-image: radial-gradient(ellipse 60% 70% at 50% 45%, #000 30%, transparent 100%); }
 .hero > * { position: relative; }
-/* device demo: one row of 36 px pills — journey steps · OS toggle · open the demo — then the phone, caption beside it (below on phones) */
-.devices-live { scroll-margin-top: 72px; }
-.journey { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+/* device demo: one row of 36 px pills — journey screens · iOS / Android / Web — then the phone, caption beside it (below on phones) */
+.journey { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; scroll-margin-top: 80px; }
 .journey .pages { display: flex; gap: 6px; flex-wrap: wrap; }
-.journey button, .journey .platforms a, .journey .btn { height: 36px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--body); font: 13px var(--mono); cursor: pointer; }
+.journey button, .journey .platforms a { height: 36px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--body); font: 13px var(--mono); cursor: pointer; }
 .journey .platforms a.on { color: var(--fg); }
+.journey .platforms svg { width: 16px; height: 16px; }
 .journey button.on { background: var(--fg); color: #000; border-color: var(--fg); }
 .journey .sep { width: 1px; height: 24px; background: var(--line); margin: 0 10px; }
 /* the frames are the design deck's (www/design/design.css): the Simulator bezel around an iPhone 15 Pro, the emulator skin around a Pixel 8,

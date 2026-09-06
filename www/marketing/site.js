@@ -14,18 +14,18 @@ document.body.insertAdjacentHTML('afterbegin', `<svg width="0" height="0" style=
 // `?scene=` is the app's deck mode (paintScene in app.js); `lock` boots without the code so the visitor meets the lock screen.
 const DEMO = { app: "https://past.app/demo", code: "1234-5678-9abc-def0-1234-5678-9abc-def0" }
 const JOURNEY = [
-  ['unlock', 'Unlock', 'Face ID. No password, nothing to remember. Unlock on the laptop, the phone follows.', '/?scene=lock', false],
-  ['files', 'Files', 'One tree. Folders, previews, the same paths everywhere.', '/files'],
-  ['photos', 'Photos', 'The camera roll, backed up, month by month.', '/photos'],
-  ['search', 'Search', '⌘K, then “boat at sunset”. The model runs on the device.', '/?scene=search'],
-  ['share', 'Share', 'Pick a folder, Share. A link, a password if you want. The host never sees the key.', '/?scene=share&path=/Photos'],
+  ['unlock', 'Unlock', 'Face ID or Touch ID, no password. The passkey unwraps the master key on your device; the server only ever holds ciphertext. Lose every device? A paper recovery code, shown once.', '/?scene=lock', false],
+  ['files', 'Files', 'One tree for every device: folders, previews, the same paths on the web, in the iOS Files app and the Android picker. Trash keeps 30 days; time travel shows any day as it was.', '/files'],
+  ['photos', 'Photos', 'The camera roll, backed up every 6 hours while the app is open, month by month. Thumbnails and blur hashes paint the grid before a single photo downloads.', '/photos'],
+  ['search', 'Search', '⌘K, then “boat at sunset”. A vision model runs in your browser on decrypted thumbnails — the server never sees a pixel. Tap a photo for the ones like it. Words inside photos, too.', '/?scene=search'],
+  ['share', 'Share', 'Pick a folder, Share. The link carries the key in its fragment, with a password if you want; the host learns which objects a link may read, never what is in them. Revoke any time.', '/?scene=share&path=/Photos'],
 ]
 const DEFAULT = 2 // photos
 const demoUrl = (path, unlocked = true) => `${DEMO.app}${path}${unlocked ? `${path.includes('?') ? '&' : '?'}code=${DEMO.code}` : ''}`
 const stepOf = hash => JOURNEY.findIndex(([id]) => id === hash.replace(/^#/, ''))
 for (const a of document.querySelectorAll('a[data-demo]')) a.href = demoUrl('/files') // “Try now”: the demo drive, new tab
 for (const demo of document.querySelectorAll('[data-journey]')) {
-  const chips = demo.querySelector('.pages'), cap = demo.querySelector('.caption'), openBtn = demo.querySelector('[data-demo-open]')
+  const row = demo.querySelector('.journey'), chips = demo.querySelector('.pages'), cap = demo.querySelector('.caption'), openBtn = demo.querySelector('[data-demo-open]')
   const frames = [...demo.querySelectorAll('[data-role]')].map(img => {
     const f = document.createElement('iframe'); f.title = img.alt; f.loading = 'lazy'; f.allow = 'publickey-credentials-get *; publickey-credentials-create *; camera; microphone'
     img.replaceWith(f); return f
@@ -38,7 +38,7 @@ for (const demo of document.querySelectorAll('[data-journey]')) {
     for (const f of frames) if (f.src !== u) f.src = u
     openBtn.href = unlocked ? u : demoUrl('/files') // the lock screen is for the frame; the new tab opens the drive
     if (hash) history.replaceState(null, '', `#${id}`)
-    if (scroll) demo.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    if (scroll) row.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
   chips.innerHTML = JOURNEY.map(([, n]) => `<button>${n}</button>`).join('')
   ;[...chips.children].forEach((c, j) => c.onclick = () => show(j, { hash: true }))
@@ -56,7 +56,7 @@ for (const demo of document.querySelectorAll('[data-journey]')) {
   addEventListener('hashchange', () => { const i = stepOf(location.hash); if (i >= 0) show(i, { scroll: true }) })
   const start = stepOf(location.hash)
   show(start < 0 ? DEFAULT : start)
-  if (start >= 0) addEventListener('load', () => demo.scrollIntoView({ block: 'start' })) // the browser's own hash scroll finds no element
+  if (start >= 0) addEventListener('load', () => row.scrollIntoView({ block: 'start' })) // the browser's own hash scroll finds no element
 }
 
 for (const b of document.querySelectorAll('[data-scroll]')) b.onclick = () => b.closest('section').querySelector('.carousel').scrollBy({ left: 417 * +b.dataset.scroll, behavior: 'smooth' })
