@@ -12,10 +12,11 @@
     { "pattern": "drive.past.app", "custom_domain": true },
     { "pattern": "photos.past.app", "custom_domain": true },
     { "pattern": "copy.past.app", "custom_domain": true },
-    { "pattern": "box.past.app", "custom_domain": true }
+    { "pattern": "box.past.app", "custom_domain": true },
+    { "pattern": "fleet.past.app", "custom_domain": true }
   ],
   "vars": { "APEX": "past.app", "DEMO": "demo", "DEMO_CODE": "1234-5678-9abc-def0-1234-5678-9abc-def0" },
-  // Secret, `wrangler secret put ADMIN_TOKEN`: bearer of POST /_admin/place (tools/box.ts)
+  // Secret, `wrangler secret put ADMIN_TOKEN`: bearer of fleet.past.app/api (tools/box.ts)
   "assets": {
     "directory": "../../www",
     "binding": "ASSETS",
