@@ -20,8 +20,9 @@ export type Env = {
 }
 
 export type Usage = { bytes: number; files: number; at: number }
+type Claim = { token: string; at: number }
 const USAGE_MS = 24 * 3600_000
-
+export const CLAIM_MS = 7 * 86400_000
 // First path segment that may be a handle: lowercase label, not a route the apex means
 // something else by (worker paths, core routes, app files, alias hosts).
 export const RESERVED = ["marketing", "board", "design", "importer", "vendor", "photos", "files", "drive", "s", "o", "t", "j", "x", "health", "store", "challenge", "register", "enroll", "login", "envelope", "creds", "cred", "recovery", "recover", "sign", "share", "ls", "www", "box", "copy", "img", "variants", "api", "models"]
@@ -87,18 +88,17 @@ export class Authz extends DurableObject<Env> {
     })
     const core = await this.impl
     // A fresh account is claimed by whoever holds its claim token: the link sets a cookie,
-    // the two first-passkey routes require it. The first successful register burns it.
-    const claim = await this.ctx.storage.get<string>("claim")
+    // the two first-passkey routes require it. The first successful register burns it;
+    // CLAIM_MS later an unused claim is dead and the operator mints another (`reclaim`).
+    const claim = await this.ctx.storage.get<Claim>("claim")
     if (claim) {
       const given = url.searchParams.get("claim")
-      if (given && url.pathname === "/") {
-        if (!same(given, claim)) return Response.json({ error: "bad claim" }, { status: 401 })
-        return new Response(null, { status: 302, headers: { location: base, "set-cookie": `claim=${claim}; Path=${base}; Secure; HttpOnly; SameSite=Strict; Max-Age=86400` } })
-      }
       const firstPasskey = (url.pathname === "/challenge" && url.searchParams.get("type") === "create") || (req.method === "POST" && url.pathname === "/register")
-      if (firstPasskey) {
-        const cookie = req.headers.get("cookie")?.match(/(?:^|;\s*)claim=([^;]+)/)?.[1] ?? ""
-        if (!same(cookie, claim)) return Response.json({ error: "claim required" }, { status: 401 })
+      if ((given && url.pathname === "/") || firstPasskey) {
+        if (Date.now() - claim.at > CLAIM_MS) return Response.json({ error: "claim expired" }, { status: 410 })
+        const shown = given ?? req.headers.get("cookie")?.match(/(?:^|;\s*)claim=([^;]+)/)?.[1] ?? ""
+        if (!same(shown, claim.token)) return Response.json({ error: given ? "bad claim" : "claim required" }, { status: 401 })
+        if (given) return new Response(null, { status: 302, headers: { location: base, "set-cookie": `claim=${claim.token}; Path=${base}; Secure; HttpOnly; SameSite=Strict; Max-Age=86400` } })
         if (url.pathname === "/register") {
           const res = await core.fetch(req)
           if (res.ok) await this.ctx.storage.delete("claim")
@@ -111,8 +111,18 @@ export class Authz extends DurableObject<Env> {
   // Put the account on a sub-account. With `claim`, a fresh account: its first passkey needs the link.
   async place(p: Placement, opts: { handle: string; claim?: string }): Promise<void> {
     await this.remember(opts.handle)
-    await this.ctx.storage.put({ placement: p, ...(opts.claim ? { claim: opts.claim } : {}) })
+    await this.ctx.storage.put({ placement: p, ...(opts.claim ? { claim: { token: opts.claim, at: Date.now() } satisfies Claim } : {}) })
     this.impl = null
+  }
+  // Unclaimed still? `at` of the pending claim, else null: the first passkey landed (or none was ever needed).
+  async claim(): Promise<number | null> {
+    return (await this.ctx.storage.get<Claim>("claim"))?.at ?? null
+  }
+  // A fresh link for an account nobody claimed yet; refused once a passkey owns it.
+  async reclaim(token: string): Promise<boolean> {
+    if (!(await this.ctx.storage.get<Claim>("claim"))) return false
+    await this.ctx.storage.put("claim", { token, at: Date.now() } satisfies Claim)
+    return true
   }
   // The account is gone: every route answers `no such drive`. Its bytes are the operator's to drop.
   async unplace(): Promise<void> {

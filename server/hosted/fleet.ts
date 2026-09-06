@@ -120,10 +120,15 @@ async function view(env: FleetEnv, hz: Hetzner, fresh: boolean): Promise<Respons
     plan: !!b.snapshot_plan, protected: b.protection.delete,
   }))
   const accounts = (await Promise.all(storage_boxes.map(async (b) => {
-    return Promise.all((await hz.subaccounts(b.id)).map(async (s) => ({
-      handle: s.name, box: b.id, username: s.username, account: s.name === s.home_directory,
-      usage: s.name === s.home_directory ? await env.AUTHZ.get(env.AUTHZ.idFromName(s.name)).usage(fresh).catch(() => null) : null, // a fresh sub-account's host resolves minutes later
-    })))
+    return Promise.all((await hz.subaccounts(b.id)).map(async (s) => {
+      const account = s.name === s.home_directory
+      const authz = account ? env.AUTHZ.get(env.AUTHZ.idFromName(s.name)) : null
+      return {
+        handle: s.name, box: b.id, username: s.username, account,
+        usage: authz ? await authz.usage(fresh).catch(() => null) : null, // a fresh sub-account's host resolves minutes later
+        claim: authz ? await authz.claim() : null, // `at` while nobody has enrolled the first passkey
+      }
+    }))
   }))).flat()
   return Response.json({ boxes, accounts, at: Date.now() })
 }
@@ -169,6 +174,12 @@ async function write(req: Request, env: FleetEnv, hz: Hetzner, url: URL, forget:
     await authz.place({ url: `https://${sub.server}`, user: sub.username, pass }, { handle })
     forget(handle)
     return Response.json({ handle, url: `https://${sub.server}`, user: sub.username, pass })
+  }
+  if (req.method === "POST" && action === "claim") {
+    // Nobody took the first link in time: another one. Refused once a passkey owns the account.
+    const claim = rand(24)
+    if (!(await authz.reclaim(claim))) throw err(409, "already claimed")
+    return Response.json({ handle, url: `https://${env.APEX}/${handle}/?claim=${claim}` })
   }
   if (req.method === "DELETE" && !action) {
     // The drive answers 404 first, then the sub-account goes. Its home stays on the box for the main account to drop.

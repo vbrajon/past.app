@@ -29,7 +29,10 @@ import androidx.credentials.exceptions.CreateCredentialException
 import androidx.credentials.exceptions.GetCredentialException
 import org.json.JSONObject
 
-const val DEFAULT_URL = "http://localhost:8090" // adb reverse tcp:8090 tcp:8090 (emulator/USB)
+val DEFAULT_URL = if (BuildConfig.DEBUG) "http://localhost:8090" else "https://drive.past.app" // debug: adb reverse tcp:8090 tcp:8090
+// First path segments that are not a handle on past.app: RESERVED in server/hosted/account.ts, plus the demo.
+val NOT_A_DRIVE = setOf("marketing", "board", "design", "importer", "vendor", "photos", "files", "drive", "s", "o", "t", "j", "x", "health", "store", "challenge", "register", "enroll", "login", "envelope", "creds", "cred", "recovery", "recover", "sign", "share", "ls", "www", "box", "copy", "img", "variants", "api", "models", "demo")
+const val BROWSER = "browser"
 
 /** Shell: the E2EE gallery (served by the authorizer) in a WebView — one UI for every OS.
  *  WebView has no WebAuthn: the DriveShell bridge delegates the ceremony to
@@ -225,8 +228,32 @@ class ExplorerActivity : Activity() {
         }
     }
 
+    // The drive to open: the last past.app/<handle> link this device received (a claim link first of
+    // all), else DEFAULT_URL — the cookie's drive, or the public demo. The link is loaded as given so a
+    // claim sets its cookie; a second link while running (onNewIntent) switches drives the same way.
+    // The manifest cannot exclude paths (no negative pattern), so a past.app link that is not a drive —
+    // a share page, the site, the demo — is handed to the browser; BROWSER = handled, nothing to load.
+    private fun adopt(intent: Intent?): String? {
+        val link = intent?.data ?: return null
+        if (link.scheme != "https" || link.host != "past.app") return null
+        val handle = link.pathSegments.firstOrNull()
+        if (handle == null || handle in NOT_A_DRIVE || !Regex("^[a-z0-9][a-z0-9-]{0,31}$").matches(handle)) {
+            startActivity(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER).setData(link))
+            return BROWSER
+        }
+        getSharedPreferences("drive", Context.MODE_PRIVATE).edit().putString("url", "https://past.app/$handle").apply()
+        return link.toString()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        adopt(intent)?.let { if (it != BROWSER) web.loadUrl(it) }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val link = adopt(intent)
+        if (link == BROWSER) { finish(); return }
         val base = getSharedPreferences("drive", Context.MODE_PRIVATE).getString("url", DEFAULT_URL)!!.trimEnd('/')
         web = WebView(this)
         web.settings.javaScriptEnabled = true
@@ -297,7 +324,7 @@ class ExplorerActivity : Activity() {
             v.systemGestureExclusionRects = listOf(Rect(v.width - rail, 0, v.width, v.height))
         }
         setContentView(root)
-        web.loadUrl(base + "/")
+        web.loadUrl(link ?: (base + "/"))
         BackupJob.schedule(this)
     }
 

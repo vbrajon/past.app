@@ -166,10 +166,17 @@ const ANDROID_ORIGIN = "android:apk-key-hash:" + b64u.enc(new Uint8Array(Buffer.
 
 
 // Static app-association files, served by the core and by any host that fronts several
-// accounts on one rpId (the files are per rpId, not per account).
+// accounts on one rpId (the files are per rpId, not per account). `applinks`: a link to a
+// drive (`/<handle>…`, a claim link first of all) opens the app; the site, share pages and
+// files stay in the browser.
+const APP = "WM79663592.com.vbrajon.drive"
+const NOT_A_DRIVE = ["/", "/s/*", "/demo", "/demo/*", "/marketing/*", "/board/*", "/design/*", "/importer/*", "/img/*", "/variants/*", "/vendor/*", "/*.*"]
 export function wellKnown(method: string, pathname: string): Response | null {
   if ((method === "GET" || method === "HEAD") && (pathname === "/.well-known/apple-app-site-association" || pathname === "/apple-app-site-association")) {
-    return Response.json({ webcredentials: { apps: ["WM79663592.com.vbrajon.drive"] } }, { headers: { "cache-control": "max-age=300" } })
+    return Response.json({
+      webcredentials: { apps: [APP] },
+      applinks: { details: [{ appIDs: [APP], components: [...NOT_A_DRIVE.map((p) => ({ "/": p, exclude: true })), { "/": "/*" }] }] },
+    }, { headers: { "cache-control": "max-age=300" } })
   }
   if (method === "GET" && pathname === "/.well-known/assetlinks.json") {
     return Response.json([{

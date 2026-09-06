@@ -9,12 +9,23 @@ import Photos
 // every OS. WKWebView has no WebAuthn (Apple limitation): the `webauthn` bridge
 // delegates the ceremony to ASAuthorization (native passkeys, PRF included); protocol,
 // envelopes and crypto stay in the page (drive.js).
+// The drive to open: the last `past.app/<handle>` link this device received (a claim link
+// first of all), else drive.past.app — the cookie's drive, or the public demo.
 #if targetEnvironment(simulator)
 let defaultDriveURL = "http://localhost:8090"
 #else
-let defaultDriveURL = "https://past.app/vbrajon"
+let defaultDriveURL = "https://drive.past.app/"
 #endif
-let DRIVE_URL = URL(string: ProcessInfo.processInfo.environment["DRIVE_URL"] ?? defaultDriveURL)!
+enum Drive {
+    static var url: URL { URL(string: ProcessInfo.processInfo.environment["DRIVE_URL"] ?? UserDefaults.standard.string(forKey: "driveURL") ?? defaultDriveURL)! }
+    // A universal link names a drive: remember it, open the link as given so a claim sets its cookie.
+    static func adopt(_ link: URL) -> URL? {
+        guard link.host == "past.app", let handle = link.pathComponents.dropFirst().first,
+              handle.range(of: "^[a-z0-9][a-z0-9-]{0,31}$", options: .regularExpression) != nil else { return nil }
+        UserDefaults.standard.set("https://past.app/\(handle)/", forKey: "driveURL")
+        return link
+    }
+}
 let driveBg = UIColor { t in
     t.userInterfaceStyle == .dark
         ? UIColor(red: 12/255, green: 12/255, blue: 11/255, alpha: 1)
@@ -42,9 +53,12 @@ struct DriveApp: App {
     }
     var body: some Scene {
         WindowGroup {
-            WebShell(url: DRIVE_URL)
+            WebShell(url: Drive.url)
                 .ignoresSafeArea(edges: .bottom)
                 .background(Color(uiColor: driveBg).ignoresSafeArea())
+                .onOpenURL { link in
+                    if let url = Drive.adopt(link) { WebShell.current?.webView?.load(URLRequest(url: url)) }
+                }
         }
         .onChange(of: phase) { _, now in
             if now == .background { Backup.schedule() } // refresh the request each time we leave
@@ -63,8 +77,9 @@ func b64uEnc(_ d: Data) -> String {
 
 struct WebShell: UIViewRepresentable {
     let url: URL
+    static weak var current: Coordinator?
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { let c = Coordinator(); WebShell.current = c; return c }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -118,7 +133,7 @@ struct WebShell: UIViewRepresentable {
             if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
             if ns.code == 102 { return }
             let msg = error.localizedDescription.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
-            let html = "<meta name=viewport content='width=device-width,initial-scale=1'><body style='font:16px/1.4 -apple-system;padding:48px 24px;color:#1a1916;background:#efece6'><p>\(msg)</p><p><a href='\(DRIVE_URL.absoluteString)'>Retry</a></p>"
+            let html = "<meta name=viewport content='width=device-width,initial-scale=1'><body style='font:16px/1.4 -apple-system;padding:48px 24px;color:#1a1916;background:#efece6'><p>\(msg)</p><p><a href='\(Drive.url.absoluteString)'>Retry</a></p>"
             webView.loadHTMLString(html, baseURL: nil)
         }
 
