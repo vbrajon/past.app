@@ -51,6 +51,22 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
                     try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent(p["id"] as? String ?? ""))
                     self.ok(cbId, ["ok": true])
                 case "publishDisk":
+                    let new = p["entries"] as? [String: Any] ?? [:]
+                    let old = DiskSession.load()
+                    let domain = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("drive"), displayName: "Drive")
+                    let log = Logger(subsystem: "com.vbrajon.drive", category: "fp")
+                    // Another drive (the demo, a second account): its replica, anchor and snapshot say nothing
+                    // about this one. A fresh domain enumerates the new tree paged, instead of fileproviderd
+                    // grinding a diff that deletes and re-adds everything.
+                    if let was = old?["origin"] as? String, let now = p["origin"] as? String, was != now {
+                        log.notice("publishDisk: origin \(was, privacy: .public) → \(now, privacy: .public): domain reset")
+                        try? FileManager.default.removeItem(at: DiskSession.fpSnapshot)
+                        DiskSession.save(p)
+                        self.defaults.removeObject(forKey: "fpOrigin")
+                        NSFileProviderManager.remove(domain) { _ in NSFileProviderManager.add(domain) { _ in self.signalFP(domain, origin: now) } }
+                        self.ok(cbId, ["ok": true])
+                        return
+                    }
                     // Signal only when the FP-visible tree (path/size/mtime — the anchor's fields)
                     // changes. publishDisk fires every sync tick, and photo metadata floats don't
                     // round-trip bit-exact through the session file; a full-dict compare re-signals
@@ -62,16 +78,11 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
                             return "\(path)|\((e["size"] as? NSNumber)?.int64Value ?? 0)|\((e["mtime"] as? NSNumber)?.int64Value ?? 0)"
                         })
                     }
-                    let new = p["entries"] as? [String: Any] ?? [:]
-                    let changed = sig(DiskSession.load()?["entries"] as? [String: Any] ?? [:]) != sig(new)
+                    let changed = sig(old?["entries"] as? [String: Any] ?? [:]) != sig(new)
                     DiskSession.save(p)
                     let tops = Set(new.values.compactMap { (($0 as? [String: Any])?["path"] as? String)?.split(separator: "/").first.map(String.init) })
-                    Logger(subsystem: "com.vbrajon.drive", category: "fp").notice("publishDisk: \(new.count) entries, top=\(tops.sorted().joined(separator: ","), privacy: .public), changed=\(changed)")
-                    if changed || !self.fpPrimed, let mgr = NSFileProviderManager(for: NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("drive"), displayName: "Drive")) {
-                        self.fpPrimed = true
-                        mgr.signalEnumerator(for: .workingSet) { _ in }
-                        mgr.signalEnumerator(for: .rootContainer) { _ in }
-                    }
+                    log.notice("publishDisk: \(new.count) entries, top=\(tops.sorted().joined(separator: ","), privacy: .public), changed=\(changed)")
+                    if changed || !self.fpPrimed { self.signalFP(domain, origin: p["origin"] as? String ?? "") }
                     self.ok(cbId, ["ok": true])
                 case "bgStart":
                     DispatchQueue.main.async {
@@ -258,6 +269,26 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
         }
     }
 
+    // Wake the Files replica. Right after install or a reset the domain is still registering:
+    // the manager is nil or the signal fails, and publishDisk only recurs on a journal change —
+    // so retry here until it lands. A domain that never saw this origin gets one full reimport:
+    // fileproviderd may have enumerated it before the first publish and hold that as the truth.
+    private func signalFP(_ domain: NSFileProviderDomain, origin: String, attempt: Int = 0) {
+        let log = Logger(subsystem: "com.vbrajon.drive", category: "fp")
+        let retry = { if attempt < 8 { DispatchQueue.global().asyncAfter(deadline: .now() + 2) { self.signalFP(domain, origin: origin, attempt: attempt + 1) } } }
+        guard let mgr = NSFileProviderManager(for: domain) else { log.notice("signal: no manager yet (\(attempt))"); return retry() }
+        mgr.signalEnumerator(for: .workingSet) { err in
+            if let err { log.notice("signal workingSet failed (\(attempt)): \(err.localizedDescription, privacy: .public)"); return retry() }
+            self.fpPrimed = true
+            mgr.signalEnumerator(for: .rootContainer) { _ in }
+            if self.defaults.string(forKey: "fpOrigin") != origin {
+                mgr.reimportItems(below: .rootContainer) { err in
+                    log.notice("reimport for \(origin, privacy: .public): \(err?.localizedDescription ?? "ok", privacy: .public)")
+                    if err == nil { self.defaults.set(origin, forKey: "fpOrigin") }
+                }
+            }
+        }
+    }
     private func ok(_ cbId: String, _ obj: Any) {
         let data = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("null".utf8)
         emit(cbId, String(data: data, encoding: .utf8), nil)

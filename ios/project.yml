@@ -16,6 +16,7 @@ targets:
         DEVELOPMENT_TEAM: WM79663592
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: Drive/Drive.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.9"
     info:
       path: Drive/Info.plist

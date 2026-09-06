@@ -514,7 +514,7 @@ export const drive = {
       const dav = this.storeInfo
       const r = await this.storeBridge({
         method, path: path.replace(/^\//, ""), url: dav.url, user: dav.user, pass: dav.pass,
-        body: body ? this.b64enc(body) : null,
+        body: body ? this.b64enc(body instanceof Blob ? new Uint8Array(await body.arrayBuffer()) : body) : null,
       })
       const bin = r.body ? this.b64dec(r.body) : new Uint8Array()
       return { ok: r.status >= 200 && r.status < 300, status: r.status, arrayBuffer: async () => bin.buffer, entries: r.entries }
@@ -848,6 +848,15 @@ export const drive = {
     return concat(...parts)
   },
   async decrypt(buf, wrap = this.mk) { return this.decryptBody(buf, await this.unwrapKey(buf, wrap)) },
+  // Same body, new owner: the file key (b64u, as records carry it) re-wrapped under `wrap`, the
+  // chunks untouched. A copy between two drives moves ciphertext and re-encrypts 32 bytes.
+  async rewrap(sealed, key, wrap = this.mk) {
+    if (!wrap) throw new Error("locked")
+    const wk = await crypto.subtle.importKey("raw", wrap, "AES-GCM", false, ["encrypt"])
+    const nonce = crypto.getRandomValues(new Uint8Array(12))
+    const wrapped = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, wk, b64u.dec(key)))
+    return new Blob([new TextEncoder().encode("DRV1"), nonce, wrapped, sealed.slice(64)])
+  },
 
   // ---- sharing: one link = manifest share/<sid> sealed under a link-borne key + an id ACL on the
   // authorizer. The manifest carries raw file keys, so shared bodies are never rewritten;

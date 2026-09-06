@@ -9,6 +9,7 @@ enum DiskSession {
     }
 
     static var file: URL { dir.appendingPathComponent("disk-session.json") }
+    static var fpSnapshot: URL { dir.appendingPathComponent("fp-workingset.json") } // the extension's last working-set enumeration
 
     static func save(_ json: [String: Any]) {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -20,6 +21,13 @@ enum DiskSession {
         guard let data = try? Data(contentsOf: file),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         return json
+    }
+
+    // The extension wrote the journal (Files rename, delete, new file): the app, if open, refreshes now
+    // instead of at its next 15 s tick. Darwin notifications cross the extension/app process line.
+    static let journalChanged = "com.vbrajon.drive.journal"
+    static func notifyJournal() {
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(journalChanged as CFString), nil, nil, true)
     }
 }
 

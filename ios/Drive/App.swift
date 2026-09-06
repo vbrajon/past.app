@@ -102,6 +102,10 @@ struct WebShell: UIViewRepresentable {
         view.scrollView.bouncesZoom = false
         view.scrollView.pinchGestureRecognizer?.isEnabled = false
         context.coordinator.webView = view
+        // Files wrote the journal (extension process): tell the page now, not at its next tick.
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, _, _, _ in
+            DispatchQueue.main.async { WebShell.current?.webView?.evaluateJavaScript("window.dispatchEvent(new Event('drive-journal'))") }
+        }, DiskSession.journalChanged as CFString, nil, .deliverImmediately)
         view.load(URLRequest(url: url))
         return view
     }

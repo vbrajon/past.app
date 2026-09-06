@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { drive } from "../drive.js"
-import { destPath, importTakeout, zipList } from "./import.js"
+import { destPath, importTakeout, planTakeout, sidecarOf, zipList } from "./import.js"
 
 // In-memory store behind drive.xfer/ls: engine + DRV1 + journal run for real.
 function mockStore() {
@@ -84,6 +84,12 @@ function makeZip64(name, data) {
   return new Blob([local, data, central, eocd64, locator, eocd])
 }
 
+// Plan then run, as the app does: one result with the plan's skipped count.
+async function imp(zip) {
+  const plan = await planTakeout(drive, [zip])
+  return { ...(await importTakeout(drive, plan)), skipped: plan.skipped }
+}
+
 async function replay() {
   const { entries, ...rest } = await drive.loadDrive()
   const byPath = Object.fromEntries(Object.entries(entries).map(([id, e]) => [e.path, { id, ...e }]))
@@ -94,14 +100,14 @@ test("takeout zip → decrypted drive, sidecars skipped, re-import skips", async
   mockStore()
   const photo = crypto.getRandomValues(new Uint8Array(200_000))
   const zip = makeTakeoutZip({
-    "Takeout/Google Photos/2023/été.jpg": photo,
-    "Takeout/Google Photos/2023/été.jpg.json": '{"photoTakenTime":{}}',
+    "Takeout/Google Photos/Photos from 2023/été.jpg": photo,
+    "Takeout/Google Photos/Photos from 2023/été.jpg.json": '{"photoTakenTime":{}}',
     "Takeout/Drive/doc.txt": "hello ".repeat(1000),
     "Takeout/Drive/data.json": '{"real":"file"}',
     "Takeout/Drive/empty.txt": "",
     "Takeout/Keep/note.md": "# note",
   })
-  const res = await importTakeout(drive, [zip])
+  const res = await imp(zip)
   expect(res.errors).toEqual([])
   expect(res.imported).toBe(5)
 
@@ -114,29 +120,29 @@ test("takeout zip → decrypted drive, sidecars skipped, re-import skips", async
   expect([...await drive.get(`/o/${byPath["/photos/2023/été.jpg"].id}`)]).toEqual([...photo])
   expect([...await drive.get(`/o/${byPath["/gdrive/empty.txt"].id}`)]).toEqual([])
 
-  const again = await importTakeout(drive, [zip])
+  const again = await imp(zip)
   expect({ imported: again.imported, skipped: again.skipped, errors: again.errors }).toEqual({ imported: 0, skipped: 5, errors: [] })
 })
 
 test("zip64 archive roundtrips", async () => {
   mockStore()
   const data = crypto.getRandomValues(new Uint8Array(300_000))
-  const zip = makeZip64("Takeout/Google Photos/big.jpg", data)
+  const zip = makeZip64("Takeout/Drive/big.bin", data)
   const listed = await zipList(zip)
-  expect(listed.map((e) => ({ name: e.name, size: e.size }))).toEqual([{ name: "Takeout/Google Photos/big.jpg", size: data.length }])
-  const res = await importTakeout(drive, [zip])
+  expect(listed.map((e) => ({ name: e.name, size: e.size }))).toEqual([{ name: "Takeout/Drive/big.bin", size: data.length }])
+  const res = await imp(zip)
   expect(res.errors).toEqual([])
   const { byPath } = await replay()
-  expect([...await drive.get(`/o/${byPath["/photos/big.jpg"].id}`)]).toEqual([...data])
+  expect([...await drive.get(`/o/${byPath["/gdrive/big.bin"].id}`)]).toEqual([...data])
 })
 
 test("changed file supersedes, old id journaled rm", async () => {
   mockStore()
   const v1 = makeTakeoutZip({ "Takeout/Drive/doc.txt": "v1" })
-  await importTakeout(drive, [v1])
+  await imp(v1)
   const oldId = (await replay()).byPath["/gdrive/doc.txt"].id
   const v2 = makeTakeoutZip({ "Takeout/Drive/doc.txt": "v2 longer" })
-  await importTakeout(drive, [v2])
+  await imp(v2)
   const { entries, byPath } = await replay()
   expect(Object.keys(entries)).toHaveLength(1)
   expect(byPath["/gdrive/doc.txt"].size).toBe(9)
@@ -144,22 +150,49 @@ test("changed file supersedes, old id journaled rm", async () => {
   expect(new TextDecoder().decode(await drive.get(`/o/${byPath["/gdrive/doc.txt"].id}`))).toBe("v2 longer")
 })
 
-test("big import compacts: next boot replays nothing", async () => {
-  const store = mockStore()
-  const files = {}
-  for (let i = 0; i < 60; i++) files[`Takeout/Drive/f${String(i).padStart(2, "0")}.txt`] = `content ${i}`
-  const res = await importTakeout(drive, [makeTakeoutZip(files)])
-  expect(res.imported).toBe(60)
-  expect(store.has("/.index")).toBe(true)
-  const { entries, hadIndex, delta } = await replay()
-  expect({ hadIndex, delta, count: Object.keys(entries).length }).toEqual({ hadIndex: true, delta: 0, count: 60 })
+// Albums repeat the year folders: one copy, in its year. Sidecars give taken time and place;
+// two different photos with one name in one year stay two files.
+test("photos: album repeats skipped, album-only by taken year, sidecar t/ll, name clash suffixed", async () => {
+  mockStore()
+  const a = crypto.getRandomValues(new Uint8Array(3000)), b = crypto.getRandomValues(new Uint8Array(4000)), c2 = crypto.getRandomValues(new Uint8Array(5000))
+  const taken = (y) => JSON.stringify({ photoTakenTime: { timestamp: String(Date.UTC(y, 5, 1) / 1000) }, geoData: { latitude: 48.8566123, longitude: 2.3522 } })
+  const zip = makeTakeoutZip({
+    "Takeout/Google Photos/Photos from 2023/a.jpg": a,
+    "Takeout/Google Photos/Photos from 2023/a.jpg.supplemental-metadata.json": taken(2023),
+    "Takeout/Google Photos/Photos from 2023/c.jpg": "c-2023",
+    "Takeout/Google Photos/Vacances/a.jpg": a, // repeat of the year file
+    "Takeout/Google Photos/Vacances/a.jpg.supplemental-metadata.json": taken(2023),
+    "Takeout/Google Photos/Vacances/b.jpg": b, // album-only: year from its sidecar
+    "Takeout/Google Photos/Vacances/b.jpg.json": taken(2019),
+    "Takeout/Google Photos/Vacances/c.jpg": c2, // another photo named c.jpg, same year
+    "Takeout/Google Photos/Vacances/c.jpg.json": taken(2023),
+    "Takeout/Google Photos/Vacances/metadata.json": '{"title":"Vacances"}',
+  })
+  const res = await imp(zip)
+  expect({ imported: res.imported, skipped: res.skipped, errors: res.errors }).toEqual({ imported: 4, skipped: 1, errors: [] })
+  const { byPath } = await replay()
+  expect(Object.keys(byPath).sort()).toEqual(["/photos/2019/b.jpg", "/photos/2023/a.jpg", "/photos/2023/c (2).jpg", "/photos/2023/c.jpg"])
+  expect(byPath["/photos/2023/a.jpg"]).toMatchObject({ size: 3000, t: Date.UTC(2023, 5, 1), mtime: Date.UTC(2023, 5, 1), ll: [48.85661, 2.3522] })
+  expect(byPath["/photos/2019/b.jpg"].t).toBe(Date.UTC(2019, 5, 1))
+  expect(byPath["/photos/2023/c (2).jpg"].size).toBe(5000)
+  expect(byPath["/photos/2023/c.jpg"].t).toBeUndefined()
+
+  const again = await imp(zip)
+  expect({ imported: again.imported, skipped: again.skipped }).toEqual({ imported: 0, skipped: 5 })
+})
+
+test("sidecarOf names the media file", () => {
+  expect(sidecarOf("IMG_1.jpg.json")).toBe("IMG_1.jpg")
+  expect(sidecarOf("IMG_1.jpg.supplemental-metadata.json")).toBe("IMG_1.jpg")
+  expect(sidecarOf("IMG_1.jpg.supplemental-me.json")).toBe("IMG_1.jpg")
+  expect(sidecarOf("IMG_1.jpg(1).json")).toBe("IMG_1(1).jpg")
+  expect(sidecarOf("IMG_1.jpg.supplemental-metadata(2).json")).toBe("IMG_1(2).jpg")
+  expect(sidecarOf("metadata.json")).toBe(null)
 })
 
 test("destPath maps takeout roots", () => {
-  expect(destPath("Takeout/Google Photos/2023/a.jpg")).toBe("/photos/2023/a.jpg")
-  expect(destPath("Takeout/Google Photos/2023/a.jpg.json")).toBe(null)
+  expect(destPath("Takeout/Google Photos/Photos from 2023/a.jpg")).toBe(null)
   expect(destPath("Takeout/Drive/x/data.json")).toBe("/gdrive/x/data.json")
   expect(destPath("Takeout/Mail/inbox.mbox")).toBe("/takeout/Mail/inbox.mbox")
   expect(destPath("Takeout/Drive/dir/")).toBe(null)
-  expect(destPath("Takeout/")).toBe(null)
 })

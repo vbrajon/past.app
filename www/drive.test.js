@@ -54,6 +54,18 @@ test("cached mk survives lock without recovery", async () => {
   expect([...got]).toEqual([...mk])
 })
 
+// A copy between drives: the body travels as is, only the head changes owner.
+test("rewrap: same body opens under the new master key, closes under the old", async () => {
+  const a = crypto.getRandomValues(new Uint8Array(32)), b = crypto.getRandomValues(new Uint8Array(32))
+  const plain = crypto.getRandomValues(new Uint8Array(70000)) // two chunks
+  const ctx = await drive.beginSeal(a)
+  const sealed = await drive.sealAll(ctx, plain)
+  const moved = new Uint8Array(await (await drive.rewrap(new Blob([sealed]), ctx.key, b)).arrayBuffer())
+  expect([...moved.subarray(64)]).toEqual([...sealed.subarray(64)])
+  expect([...await drive.decrypt(moved, b)]).toEqual([...plain])
+  await expect(drive.decrypt(moved, a)).rejects.toThrow()
+})
+
 test("wrapSecret always persists a device secret", () => {
   const rawId = crypto.getRandomValues(new Uint8Array(8))
   const cred = { rawId: rawId.buffer }
