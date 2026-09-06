@@ -112,4 +112,9 @@ export class Authz extends DurableObject<Env> {
     await this.ctx.storage.put({ placement: p, ...(opts.claim ? { claim: opts.claim } : {}) })
     this.impl = null
   }
+  // The account is gone: every route answers `no such drive`. Its bytes are the operator's to drop.
+  async unplace(): Promise<void> {
+    await this.ctx.storage.delete(["placement", "claim"])
+    this.impl = null
+  }
 }

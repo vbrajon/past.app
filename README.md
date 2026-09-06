@@ -172,7 +172,7 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
   - new legal entity = new Stripe account: cards and Link migrate, Google Pay does not, Apple Pay by hand, SEPA needs a new mandate; so those stay off until the SASU
 
 - **Hosted is a layer** · `server/hosted/`, deletable as a directory; `server/` and `www/` never name it
-  - `account.ts` DO per account, `worker.ts` router + data plane + `POST /_admin/place`; `tools/box.ts` the operator CLI
+  - `account.ts` DO per account, `worker.ts` router + data plane + `fleet.<apex>/api`; `tools/box.ts` the operator CLI
   - core seams: `createAuthz` returns `{ fetch, session }` (a layer gates its own routes), takes `user` (WebAuthn handle per account on a shared rpId), exports `wellKnown` (the apex serves AASA/assetlinks); the app honours `<base href>` (`BASE` in `drive.js`)
   - `self-host carries no hosting` in `authorizer.test.ts`: the Bun bundle never reaches `hosted/`
 
@@ -197,8 +197,11 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
   - rejected: `frozen` asked of the DO on every write (an 8k-photo import = 24k DO requests), placement sealed inside every cap URL (150 KB per sign batch, creds in logs)
 
 - **Hetzner is the registry** · no fleet DO, no tables, no jobs; `hcloud` and the box's main account are the operator's tools
+  - `fleet.past.app/api/accounts/<handle>`: `PUT { url, user, pass, claim? }` places, `DELETE` unplaces; one `ADMIN_TOKEN` bearer, the one Cloudflare secret. The host is reserved for a supervision UI later; today it is API only
   - `bun tools/box.ts ls`: boxes (used, subs, snapshots, delete protection) and accounts from the Hetzner API; per-account bytes from one walk of the main account (`WEBDAV_*` in `.env`), grouped by home, stray bytes outside every home flagged
-  - `bun tools/box.ts create <handle> [box]`: picks the box with the most free bytes that still has sub-accounts, creates the sub-account via `hcloud`, `POST /_admin/place` with a **claim**, prints the link once. `ADMIN_TOKEN` is the one Cloudflare secret
+  - `bun tools/box.ts create <handle> [box]`: picks the box with the most free bytes that still has sub-accounts, creates the sub-account via `hcloud`, `PUT` with a **claim**, prints the link once. A refused placement rolls the sub-account back
+  - `bun tools/box.ts reset <handle>`: new sub-account password, placed again, WebDAV creds printed once — the only way to hold an account's creds (the demo, for `demo-push.ts`); the DO is otherwise their sole keeper
+  - `bun tools/box.ts rm <handle>`: `DELETE` first (the drive answers 404), then the sub-account; the home stays on the box, `ls` shows it stray, the main account drops it — bytes never go on a single command
   - claim: `/?claim=<token>` sets an HttpOnly cookie; `/challenge?type=create` and `POST /register` require it until the first passkey lands. Layer-only: the client is unchanged, the core's `already set up` takes over after
   - move = a human, when a box fills: `hcloud` sub-account on the new box, copy with the main accounts, `place` again. Removed: the `copy → verify → cut` machine, its alarms and jobs — one box at 2 %, years away
   - billing hooks (Stripe) not wired yet; `ls` is the input

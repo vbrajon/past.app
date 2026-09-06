@@ -84,19 +84,24 @@ test("worker pumps /o/ from the account's placement; a cap minted after a move r
   } finally { Date.now = now }
 })
 
-test("admin place: bearer-gated, puts the account on its sub-account", async () => {
+test("fleet api: bearer-gated; PUT puts the account on its sub-account, DELETE takes it off", async () => {
   const ctx = fakeCtx()
   const authz = new Authz(ctx as never, { ASSETS: {} as Fetcher, AUTHZ: {} as never, APEX: "past.app" })
   const env = { ASSETS: {} as Fetcher, APEX: "past.app", ADMIN_TOKEN: "s3cret", AUTHZ: { idFromName: (n: string) => n, get: () => authz } as never }
-  const at = (init: RequestInit) => worker.fetch(new Request("https://past.app/_admin/place", { method: "POST", ...init }), env)
-  const body = JSON.stringify({ handle: "zoe", url: "https://zoe", user: "u", pass: "p" })
-  expect((await at({ body })).status).toBe(401)
-  expect((await at({ body, headers: { authorization: "Bearer wrong" } })).status).toBe(401)
-  expect((await at({ body: JSON.stringify({ handle: "www", url: "https://zoe", user: "u", pass: "p" }), headers: { authorization: "Bearer s3cret" } })).status).toBe(400) // reserved
-  expect((await authz.fetch(new Request("https://past.app/health", { headers: { "x-handle": "zoe" } }))).status).toBe(404) // unplaced
-  expect((await at({ body, headers: { authorization: "Bearer s3cret" } })).status).toBe(200)
+  const at = (path: string, init: RequestInit) => worker.fetch(new Request(`https://fleet.past.app${path}`, init), env)
+  const ok = { authorization: "Bearer s3cret" }
+  const body = JSON.stringify({ url: "https://zoe", user: "u", pass: "p" })
+  const health = async () => (await authz.fetch(new Request("https://past.app/health", { headers: { "x-handle": "zoe" } }))).status
+  expect((await at("/api/accounts/zoe", { method: "PUT", body })).status).toBe(401)
+  expect((await at("/api/accounts/zoe", { method: "PUT", body, headers: { authorization: "Bearer wrong" } })).status).toBe(401)
+  expect((await at("/api/accounts/www", { method: "PUT", body, headers: ok })).status).toBe(404) // reserved
+  expect((await at("/api/accounts/zoe", { method: "PUT", body: "{}", headers: ok })).status).toBe(400)
+  expect(await health()).toBe(404) // unplaced
+  expect((await at("/api/accounts/zoe", { method: "PUT", body, headers: ok })).status).toBe(200)
   expect(await ctx.storage.get("placement")).toEqual({ url: "https://zoe", user: "u", pass: "p" })
-  expect((await authz.fetch(new Request("https://past.app/health", { headers: { "x-handle": "zoe" } }))).status).toBe(200)
+  expect(await health()).toBe(200)
+  expect((await at("/api/accounts/zoe", { method: "DELETE", headers: ok })).status).toBe(200)
+  expect(await health()).toBe(404)
 })
 
 test("claim: first-passkey routes need the cookie the claim link sets; a successful register burns it", async () => {
