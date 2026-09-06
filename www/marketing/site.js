@@ -61,9 +61,13 @@ for (const demo of document.querySelectorAll('[data-journey]')) {
 
 for (const b of document.querySelectorAll('[data-scroll]')) b.onclick = () => b.closest('section').querySelector('.carousel').scrollBy({ left: 417 * +b.dataset.scroll, behavior: 'smooth' })
 
-// Prices are written in dollars; a clock set to a euro-zone city reads euros (same numbers, 4 = 4). London, Zurich, Warsaw… keep dollars.
+// Prices are written in dollars; a clock set to a euro-zone city reads euros, same numbers (4 = 4; Apple and Google list
+// 9.99 both sides). London, Zurich, Warsaw… keep dollars. Every `$N` in text is a price: the terminals write `$ ` + a word.
 const EURO = /^Europe\/(Paris|Berlin|Madrid|Rome|Amsterdam|Brussels|Lisbon|Vienna|Dublin|Helsinki|Athens|Luxembourg|Ljubljana|Bratislava|Tallinn|Riga|Vilnius|Malta|Zagreb|Monaco|Andorra|San_Marino|Vatican)$|^Asia\/Nicosia$|^Atlantic\/(Canary|Madeira|Azores)$/
-if (EURO.test(Intl.DateTimeFormat().resolvedOptions().timeZone)) for (const p of document.querySelectorAll('[data-price]')) p.textContent = `${p.dataset.price} €`
+if (EURO.test(Intl.DateTimeFormat().resolvedOptions().timeZone)) {
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+  for (let n; (n = walk.nextNode());) if (/\$\d/.test(n.nodeValue)) n.nodeValue = n.nodeValue.replace(/\$(\d+(?:\.\d+)?)/g, '$1€')
+}
 
 // ?y=1800 scrolls there after load; used to screenshot the page in slices
 const y = new URLSearchParams(location.search).get('y')
