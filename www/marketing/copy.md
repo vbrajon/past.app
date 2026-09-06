@@ -12,11 +12,11 @@ Open choices are marked `[?]`.
 
 ## Decisions, applied to every variant
 
-- **Primary button** - BUTTON group, global like the logo: every `a[data-cta]` (nav, heroes, CTA, pricing) takes the picked label. A `1 TB for $5` · B `Start now` (default) · C `Try 30 days free`. No arrow. Href = Stripe checkout, `[?]` placeholders `buy.stripe.com/past-monthly` and `past-yearly` until the links exist.
-- **Hero F / CTA B** - primary button + one ghost: hero `Try now ↗` (the demo drive, `data-demo`, new tab), CTA `Pay yearly, 2 months free` (README: annual = 10 months).
+- **Primary button** - hero: `1 TB for $4/mo`, scrolls to CTA B where the interval is chosen; the interval must be picked on the site, Checkout has no toggle (its upsell only goes monthly → yearly). No arrow. Hrefs `[?]` placeholders `buy.stripe.com/past-yearly` and `past-monthly` until the links exist.
+- **CTA B** - `1 TB for $4.`; two buttons with badges instead of a toggle (no state): primary `$4/mo · yearly · $48`, ghost `$5/mo · monthly`; fine print `Above 1 TB, $4 more per TB`. README: annual is the plan, monthly for the hesitant.
 - **Nav B** - Drive · Photos · Pricing; GitHub (icon) · Sign in · primary. Sticky: `nav.sticky` on the page, the enclosing block in preview.
 - **Photos search** - one box: text to photo as you type, photo to look-alikes, words inside photos (OCR). Video/audio transcription is not in the README: `[?]`, not claimed.
-- **Currency** - $. Apple and Google list the same numbers in $ (2.99 / 9.99).
+- **Currency** - written in $, Apple and Google list the same numbers in $ (2.99 / 9.99). `[data-price]` spans: a clock set to a euro-zone city reads `4 €` (`EURO` in `site.js`, time zone, not language). Same numbers both sides. Stripe: one price per currency.
 - **Storage list** - "in Germany or self-hosted". "Your own bucket" dropped: self-hosted covers it.
 - **Price in hero subs** - none. The two price-led heroes (F, G) and PRICE keep it.
 - **Logo** - triforce mark, global pick. B, Drive palette (`--m1 #fbbc04 · --m2 #34a853 · --m3 #4285f4`), is the default and the app's mark too (`www/app.js` `slot()`, `www/icon.svg`).
@@ -154,7 +154,7 @@ $ past import ~/Downloads/takeout-*.zip
   - Login — password + 2FA · password + 2FA · Face ID, a paper code
 - Gap strip variant: `200 GB 2,99 €` → `2 TB 9,99 €` at Apple/Google; `1 TB 5 €` at Past, in green between them.
 - `[?]` encrypted competitors row (Filen 2 TB 8,99 $ is cheaper per TB, but 1 user, no family). Honest to show; filters price shoppers.
-- Under table: 5 € per TB used, all accounts together. Floor 5 € = 1 TB. Annual = 10 months. 30-day trial, card required, no free tier. 10 devices per account.
+- Under table: $4 per TB used, all accounts together, billed $48 a year; $5 month to month. 30-day trial, card required, no free tier. 10 devices per account.
 - *(img: hardware)*
 
 ## Doctrine
