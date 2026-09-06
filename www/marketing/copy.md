@@ -12,11 +12,13 @@ Open choices are marked `[?]`.
 
 ## Decisions, applied to every variant
 
-- **Primary button** - hero: `1 TB for $4/mo`, scrolls to CTA B where the interval is chosen; the interval must be picked on the site, Checkout has no toggle (its upsell only goes monthly → yearly). No arrow. Hrefs `[?]` placeholders `buy.stripe.com/past-yearly` and `past-monthly` until the links exist.
-- **CTA B** - `1 TB for $4.`; two buttons with badges instead of a toggle (no state): primary `$4/mo · yearly · $48`, ghost `$5/mo · monthly`; fine print `Above 1 TB, $4 more per TB`. README: annual is the plan, monthly for the hesitant.
+- **Price wording** - `1 TB, $4/mo`, everywhere: the button, the H2, the nav. A spec, not a sentence: storage, price, period; the comma reads faster than `for` and fits a button. `1 TB` with the space (SI, Apple). Never `1 TB for $4` alone: it reads as a one-off.
+- **Primary button** - `1 TB, $4/mo` (BUTTON A, global label); in the hero it scrolls to the CTA where the interval is chosen: Checkout has no toggle, its upsell only goes monthly → yearly. No arrow. Hrefs `[?]` placeholders `buy.stripe.com/past-yearly` and `past-monthly` until the links exist.
+- **CTA** - D is the pick: `1 TB, $4/mo.`, two buttons `$4/mo` (blue) and `$5/mo` (ghost), badge **under** each (`yearly · $48`, `monthly`), fine print `Above 1 TB, $4 more per TB`. B keeps the badges inside, E one button + a text link, F two mini cards. README: annual is the plan, monthly for the hesitant.
+- **Pricing tables** - G the big one, one column per cloud (Past, iCloud+, Google One, Dropbox, Proton, Filen), rows plan / per month / per TB / smallest plan above 200 GB / people / can they read it / disks / photos / leaving / login. H our two plans as cards with the market as a strip of per-TB prices. Google One 2 TB = $99.99/yr ($4.17/TB), iCloud+ has no yearly plan; `[?]` verify Dropbox, Proton, Filen before shipping.
 - **Nav B** - Drive · Photos · Pricing; GitHub (icon) · Sign in · primary. Sticky: `nav.sticky` on the page, the enclosing block in preview.
 - **Photos search** - one box: text to photo as you type, photo to look-alikes, words inside photos (OCR). Video/audio transcription is not in the README: `[?]`, not claimed.
-- **Currency** - written in $, Apple and Google list the same numbers in $ (2.99 / 9.99). `[data-price]` spans: a clock set to a euro-zone city reads `4 €` (`EURO` in `site.js`, time zone, not language). Same numbers both sides. Stripe: one price per currency.
+- **Currency** - written in $, Apple and Google list the same numbers in $ (2.99 / 9.99). `site.js` swaps every `$N` text node to `N€` when the clock is set to a euro-zone city (`EURO`, time zone, not language). Same numbers both sides. Stripe: one price per currency. The board runs the runtime before the blocks land, so the board shows dollars.
 - **Storage list** - "in Germany or self-hosted". "Your own bucket" dropped: self-hosted covers it.
 - **Price in hero subs** - none. The two price-led heroes (F, G) and PRICE keep it.
 - **Logo** - triforce mark, global pick. B, Drive palette (`--m1 #fbbc04 · --m2 #34a853 · --m3 #4285f4`), is the default and the app's mark too (`www/app.js` `slot()`, `www/icon.svg`).

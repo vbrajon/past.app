@@ -366,6 +366,20 @@ body.logo-c { --m1: #ff5e5b; --m2: #ffb400; --m3: #2ec4b6; }
 .cta-wide .cta { display: flex; justify-content: center; gap: 12px; }
 .cta-wide .fine { font-family: var(--mono); font-size: 12px; color: var(--muted); margin: 20px 0 0; }
 .btn .badge { background: transparent; border-color: currentColor; color: inherit; opacity: .8; margin-left: 4px; }
+/* price buttons: the badge names the period, inside (.cta) or under (.plans2 .plan) the button */
+.plans2 { display: flex; gap: 12px; justify-content: center; align-items: start; }
+.plans2 .plan { display: grid; gap: 10px; justify-items: center; }
+.plans2 .plan .btn { min-width: 132px; justify-content: center; font-size: 16px; }
+.plans.mini, .plans.two-plans { grid-template-columns: 1fr 1fr; }
+.plans.mini { max-width: 560px; margin: 0 auto; text-align: left; }
+.plans.mini > div { padding: 24px; }
+.plans.mini .amount { font-size: 36px; }
+.plans h5 .badge { text-transform: none; margin-left: 8px; vertical-align: middle; }
+.compare.big .row { grid-template-columns: 180px 1.3fr repeat(5, 1fr); }
+.compare.big .row > div { font-size: 13px; padding: 12px 14px; }
+.compare.big .row.hd > div { font-size: 11px; }
+.stats.market b { font-size: 28px; }
+@media (max-width: 1000px) { .plans.mini, .plans.two-plans, .stats.market { grid-template-columns: 1fr !important; } .compare.big .row { grid-template-columns: 1fr 1fr; } .compare.big .row > div:first-child { grid-column: 1 / -1; padding-bottom: 0; } }
 .phone { width: 260px; height: 520px; border: 1px solid #333; border-radius: 36px; background: #111; margin: 0 auto; padding: 18px 14px; display: grid; grid-template-rows: auto 1fr; gap: 12px; }
 .phone .bar { font-family: var(--mono); font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; }
 .phone .mosaic { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; align-content: start; }

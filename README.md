@@ -169,7 +169,7 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
   - one headline, one number: **1 TB for $4/mo, billed $48 a year**; monthly $5/mo for the hesitant, Stripe's Checkout upsell shows the annual one more time; `+$4/mo per TB` beyond, measured, never in the headline. Same numbers in €: the site shows dollars, euros to a clock set in the euro zone (`[data-price]`, `site.js`); Stripe gets one price per currency
   - annual is the operator's plan: one Stripe fee a year (~1 € vs ~3.7 €), the box paid twelve months ahead, one card failure a year instead of twelve. Rejected: `annual = 10 months` (a calculation nobody does), Stripe's embedded pricing table (its JS on the landing page)
   - a customer filling the terabyte costs 3.84 €/mois against ~3.05 net after Stripe and charges: a loss carried by the many at 2 %, like every storage plan
-  - 30-day trial, card required, no free tier; the pricing table is ours (two buttons with badges, yearly and monthly, no toggle state), each a Checkout session; `success_url` + `{CHECKOUT_SESSION_ID}` → the worker runs `create` and shows the claim link on the success page, no email to send
+  - 30-day trial, card required, no free tier; the pricing table is ours (two buttons, `$4/mo` and `$5/mo`, a badge under each naming the period, no toggle state), each a Checkout session; wording `1 TB, $4/mo` everywhere; `success_url` + `{CHECKOUT_SESSION_ID}` → the worker runs `create` and shows the claim link on the success page, no email to send
   - micro-entreprise first, SASU when revenue asks
   - new legal entity = new Stripe account: cards and Link migrate, Google Pay does not, Apple Pay by hand, SEPA needs a new mandate; so those stay off until the SASU
 
