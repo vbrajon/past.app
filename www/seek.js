@@ -335,6 +335,7 @@ if (IN_WORKER) {
   }
   const getSplitText = async () => {
     split ??= (async () => {
+      status("loading search engine") // transformers.js + tokenizer + onnxruntime: ~3 s cold, silent otherwise
       const { AutoTokenizer } = await boot()
       const tok = await AutoTokenizer.from_pretrained(MODEL)
       const ort = await import(ORT)
@@ -345,12 +346,14 @@ if (IN_WORKER) {
       let sess = null
       if (gpu && !shell) {
         try {
-          const enc = await loadEnc("seek-text-encoder-384-fp16.onnx", "downloading search model, once")
+          const enc = await loadEnc("seek-text-encoder-384-fp16.onnx", "downloading model")
+          status("compiling model")
           sess = await ort.InferenceSession.create(enc.buffer, { executionProviders: ["webgpu"] })
         } catch { sess = null }
       }
       if (!sess) {
-        const enc = await loadEnc("seek-text-encoder-384-b3.onnx", "downloading search model, once")
+        const enc = await loadEnc("seek-text-encoder-384-b3.onnx", "downloading model")
+        status("compiling model")
         sess = await ort.InferenceSession.create(enc.buffer, { executionProviders: ["wasm"], enableCpuMemArena: false })
       }
       const scH = await fetchSplit("tok-embed-scale-384.f32", "")
@@ -358,7 +361,7 @@ if (IN_WORKER) {
       scH.read(scRaw, { at: 0 })
       scH.close()
       const scales = new Float32Array(scRaw.buffer)
-      const rowsH = await fetchSplit("tok-embed-384.i8", "downloading search data, once")
+      const rowsH = await fetchSplit("tok-embed-384.i8", "downloading vocabulary")
       rowsH.close() // NEVER hold the handle: sync handles lock per-origin — a held one blanks every other tab
       const rowsFh = await (await opfs.dir()).getFileHandle(opfs.key(`${SPLIT}/tok-embed-384.i8`))
       // Superseded artifacts linger in OPFS (stock 283 MB tower, pre-b3
@@ -405,6 +408,7 @@ if (IN_WORKER) {
       // compile here, while the user reaches for the keyboard, is what turns
       // the first search from ~5 s into ~100 ms.
       const { ort, sess } = await getSplitText()
+      status("warming up")
       await sess.run({ embeds: new ort.Tensor("float32", new Float32Array(3 * SEQ * DIM), [3, SEQ, DIM]) })
       return null
     }
@@ -641,19 +645,16 @@ export const seek = {
   state: "",
   onchange: null,
   enabled() { try { return localStorage.seek === "1" } catch { return false } },
-  enable() {
-    try { localStorage.seek = "1" } catch {}
-    // Shells never warm the vision tower: they don't embed (see sync).
-    if (!drive.nativeKind()) embed({ op: "warm" }).catch(() => {}) // start model downloads now, not at first query
-  },
-  // Call when the user OPENS a search surface: absorbs tokenizer parse,
-  // session creation, shader compilation AND the index load (~31 MB .seek)
-  // before the first keystroke — each alone costs ~2 s on the first query.
+  // The flag only. Downloads are `sync`'s job, in the order that gives a first result soonest.
+  enable() { try { localStorage.seek = "1" } catch {} },
+  // Text tower (encoder + embedding table) into the worker, plus the index; a dummy forward
+  // pays WebGPU's ~1 s shader compile now, so the first typed query answers in ~100 ms.
+  // Shells call it when the search bar opens; desktops from `sync`, ahead of any query.
   warmText() {
     this.load().catch(() => {})
-    if (this._warmedText) return
-    this._warmedText = true
-    embed({ op: "warmText" }).catch(() => { this._warmedText = false })
+    return (this._textP ??= embed({ op: "warmText" })
+      .then(() => { this.state = idx.ids.length ? `${idx.ids.length} indexed` : ""; this.onchange?.() })
+      .catch(() => { this._textP = null }))
   },
   count() { return idx.ids.length },
   has(id) { return idx.pos.has(id) },
@@ -664,9 +665,10 @@ export const seek = {
   // aborted, but its 62 ms main-thread scan can and must be skipped. A query
   // superseded DURING the scan itself still finishes it (accepted: one scan).
   async search(q, k = 12) {
-    await this.load()
-    if (!idx.ids.length) return []
+    const loading = this.load() // index bytes and engine JS side by side, not one after the other
     const vecs = await embedQuery(q)
+    await loading
+    if (!idx.ids.length) return []
     this.state = `${idx.ids.length} indexed`
     if (!vecs || qLatest !== q) return null
     const scores = floatScoresMulti(vecs, idx.rows, idx.scales, VECS)
@@ -724,6 +726,12 @@ export const seek = {
         this.onchange?.()
         return
       }
+      // One download at a time, in the order that gives the first result soonest. The index is
+      // loaded above: tapping a photo for look-alikes already works. With vectors to search, the
+      // text tower comes next (typed queries), and the vision tower only if photos are left to
+      // embed. On an empty index the vision tower goes first — nothing to search until it has run.
+      const textFirst = idx.ids.length > 0
+      if (textFirst) await this.warmText()
       let staged = []
       const flush = async () => {
         if (!staged.length) return
@@ -761,6 +769,7 @@ export const seek = {
         if (staged.length >= FLUSH_N) await flush().catch(() => {})
       }
       await flush().catch(() => {})
+      if (!textFirst && idx.ids.length) this.warmText()
       // ---- OCR pass: photos with vectors but no recognized text yet ----
       let ostaged = []
       const oflush = async () => {

@@ -365,8 +365,6 @@ async function doUnlock(auto = false) {
       try {
         await drive.unlock()
         await finishUnlock()
-        // The one moment the owner is surely here: the paper code, before anything else. Palette → Recovery code rotates it later.
-        try { alert(`Your recovery code — the only way in from a device without this passkey. Keep it somewhere safe:\n\n${await drive.makeRecovery("paper")}`) } catch (e) { alert(e.message) }
         return
       } catch (e) {
         if (cancelled(e) || auto) return
@@ -388,6 +386,8 @@ async function doUnlock(auto = false) {
         await drive.registerWith(cred, secret, navigator.platform || "device")
         state.creds++
         await finishUnlock()
+        // The one moment the owner is surely here: the paper code, before anything else. Palette → Recovery code rotates it later.
+        try { alert(`Your recovery code — the only way in from a device without this passkey. Keep it somewhere safe:\n\n${await drive.makeRecovery("paper")}`) } catch (e) { alert(e.message) }
         return
       }
       pending = { cred, prf: secret, existing: false }
@@ -1870,8 +1870,12 @@ function paintSeekPane() {
   if (pane.dataset.key === key) return
   pane.dataset.key = key
   if (!fresh) {
-    // Keep the previous hits under the fingers while the next query embeds.
-    if (!pane.querySelector(".mosaic")) pane.innerHTML = `<div class="seek-note">${esc(seek?.state || "Searching…")}</div>`
+    // Keep the previous hits under the fingers while the next query embeds. A first search on
+    // this device is a one-time download: say so here, the badge below only carries progress.
+    if (!pane.querySelector(".mosaic")) {
+      const once = /loading|downloading|compiling|warming/.test(seek?.state ?? "") ? "<div>First search on this device: the model downloads once, then every search runs here.</div>" : ""
+      pane.innerHTML = `<div class="seek-note">${esc(seek?.state || "Searching…")}${once}</div>`
+    }
     return
   }
   if (photoSeek.err) {
@@ -1922,7 +1926,7 @@ apps.photos = {
   act(act, t) {
     if (act === "photo-search") { if (seek?.enabled()) seek.warmText?.(); dispatch({ type: "pq", value: "" }); return true }
     if (act === "photo-search-off") { photoSeek = { q: "", ids: [] }; dispatch({ type: "pq", value: null }); return true }
-    if (act === "seek-on" && seek) { seek.enable(); apps.photos.kick?.(); schedulePhotoSeek(); render(); return true }
+    if (act === "seek-on") { seekOn(); render(); return true }
     if (act === "photo" && state.app === "photos" && !state.palette && seek?.enabled()) {
       if (state.pq != null && photoSeek.sim && t.dataset.id === photoSeek.sim) { openPhoto(t.dataset.id); return true }
       seekSimilar(t.dataset.id)
@@ -1957,10 +1961,10 @@ import("./seek.js").then((m) => {
     if (!state.palette && state.pq != null) paintSeekPane()
     paintSeekBadge()
   }
-  apps.photos.palette = seekSection
   apps.photos.fillPalette = fillSeekThumbs
   apps.photos.kick = kickSeek
   apps.photos.commands = () => (!seek.enabled() && photos().total ? [{ name: "Enable photo search", act: "seek-on" }] : [])
+  if (state.pq) seekOn() // a ?q= scene painted before this module loaded
   setInterval(kickSeek, 300_000) // pick up freshly minted thumbs; no-op while busy or hidden
 }).catch(() => {})
 
@@ -1969,11 +1973,17 @@ let seekHits = { q: "", ids: [] }
 // indexing x/y, OCR, thumbs pending. Same look as the app's `.busy`, beside it in body.
 function paintSeekBadge() {
   const open = state.palette || state.pq != null
-  const busy = open && seek?.state && /downloading|indexing|reading|waiting|pending/.test(seek.state)
+  const busy = open && seek?.state && /downloading|loading|compiling|warming|indexing|reading|waiting|pending/.test(seek.state)
   let b = document.getElementById("seekbadge")
   if (!busy) { b?.remove(); return }
   if (!b) { b = document.createElement("div"); b.id = "seekbadge"; b.className = "busy"; document.body.appendChild(b) }
-  if (b.textContent !== seek.state) b.textContent = seek.state
+  if (b.dataset.state !== seek.state) {
+    b.dataset.state = seek.state
+    const m = seek.state.match(/^(.*) (\d+%)$/) // the number gets a reserved three-digit slot: no shuffle at each ten
+    b.innerHTML = m ? `${esc(m[1])} <span class="pct">${m[2]}</span>` : esc(seek.state)
+    const pct = m?.[2] ?? seek.state.match(/(\d+)\/(\d+)/)?.slice(1).reduce((a, t) => `${Math.round((a / t) * 100)}%`) ?? "0%"
+    b.style.setProperty("--p", pct)
+  }
 }
 let seekTimer = null
 function seekSection(q) {
@@ -2009,6 +2019,13 @@ function fillSeekThumbs(overlay) {
 function kickSeek() {
   if (!drive.mk) return // sync self-gates: it adopts account-wide opt-in from existing chunks
   seek.sync([...photos().byId.values()].filter((p) => p.image), (id) => thumbOnlyBytes(findPhoto(id))).catch(() => {})
+}
+// Search asked for (palette command, ?q= scene): flag on, downloads start (`sync` orders them), pending query runs.
+function seekOn() {
+  if (!seek) return
+  if (!seek.enabled()) seek.enable()
+  kickSeek()
+  schedulePhotoSeek()
 }
 
 // --- § boot: events + entry — last, so every section is registered ---
@@ -2142,7 +2159,7 @@ if (framed) addEventListener("keydown", (e) => {
 function paintScene(q) {
   const byPath = (p) => Object.keys(state.entries).find((id) => state.entries[id].path === p) || ""
   const scene = q.get("scene"), path = q.get("path") || "/"
-  if (scene === "photos") state.app = "photos"
+  if (scene === "photos") { state.app = "photos"; if (q.has("q")) { state.pq = q.get("q"); seekOn() } } // ?q= opens the photo search on that query, search on
   else { state.app = "files"; state.path = path }
   if (scene === "preview") state.sel = byPath(q.get("file"))
   if (scene === "search") state.palette = true

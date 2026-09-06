@@ -212,6 +212,14 @@ button, input { font: inherit; color: inherit; }
   color: var(--fg); font-size: 13px; pointer-events: none;
   border: 1px solid var(--line);
 }
+/* seek's badge: same pill, digits that keep their width, the percentage as a fill behind the text */
+#seekbadge {
+  white-space: nowrap; font-variant-numeric: tabular-nums; overflow: hidden;
+  background: linear-gradient(90deg, var(--line) var(--p, 0%), transparent 0), var(--panel);
+  transition: background-position .3s;
+}
+#seekbadge .pct { display: inline-block; min-width: 3.4ch; text-align: right; }
+.seekpane .seek-note { font-variant-numeric: tabular-nums; }
 .view { position: relative; flex: 1; min-height: 0; overflow: auto; scrollbar-width: none; }
 .view::-webkit-scrollbar { display: none; }
 .lightbox { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.9); display: grid; place-items: center; }
