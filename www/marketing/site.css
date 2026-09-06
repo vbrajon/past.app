@@ -274,24 +274,28 @@ body.logo-c { --m1: #ff5e5b; --m2: #ffb400; --m3: #2ec4b6; }
 .hero { background-image: none; position: relative; }
 .hero::before { content: ""; position: absolute; inset: -40px 0 0; pointer-events: none; background-image: radial-gradient(rgba(255,255,255,.18) 1.2px, transparent 1.5px); background-size: 24px 24px; -webkit-mask-image: radial-gradient(ellipse 60% 70% at 50% 45%, #000 30%, transparent 100%); mask-image: radial-gradient(ellipse 60% 70% at 50% 45%, #000 30%, transparent 100%); }
 .hero > * { position: relative; }
-/* device demo: one row — journey chips · OS toggle · open the demo — one phone frame with a status bar, caption beside it (below on phones) */
+/* device demo: one row of 36 px pills — journey steps · OS toggle · open the demo — then the phone, caption beside it (below on phones) */
 .devices-live { scroll-margin-top: 72px; }
 .journey { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.journey .chips { display: flex; gap: 6px; flex-wrap: wrap; }
-.journey button { height: 36px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--body); font: 13px var(--mono); cursor: pointer; }
+.journey .pages { display: flex; gap: 6px; flex-wrap: wrap; }
+.journey button, .journey .platforms a, .journey .btn { height: 36px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--body); font: 13px var(--mono); cursor: pointer; }
+.journey .platforms a.on { color: var(--fg); }
 .journey button.on { background: var(--fg); color: #000; border-color: var(--fg); }
 .journey .sep { width: 1px; height: 24px; background: var(--line); margin: 0 10px; }
-.journey .platforms a { height: 36px; cursor: pointer; }
-.journey .btn { height: 36px; padding: 0 16px; font-size: 13px; }
-.handset .screen { display: flex; flex-direction: column; }
-.handset .screen iframe, .handset .screen .shot { flex: 1; min-height: 0; height: auto; }
-.statusbar { flex: none; display: flex; justify-content: space-between; align-items: center; color: #fff; font: 600 15px/1 -apple-system, "SF Pro Text", Inter, sans-serif; }
-.handset.ios .statusbar { height: 54px; padding: 8px 30px 0; }
-.handset.android .statusbar { height: 40px; padding: 0 24px; font: 500 13px/1 Roboto, Inter, sans-serif; }
-.statusbar .icons { display: flex; gap: 6px; align-items: center; }
-.statusbar svg { display: block; height: 12px; width: auto; fill: #fff; }
-.phone-stage { display: grid; grid-template-columns: 300px 1fr; gap: 48px; align-items: center; padding: 40px 32px; }
-.phone-stage .handset { box-shadow: 0 30px 80px rgba(0,0,0,.7); }
+/* the frames are the design deck's (www/design/design.css): the Simulator bezel around an iPhone 15 Pro, the emulator skin around a Pixel 8,
+   and the emulators' own status bars (design/devices/<device>/status-dark.png) — their height is the safe area the app starts under. Scaled with zoom. */
+.phone-stage { display: grid; grid-template-columns: 320px 1fr; gap: 48px; align-items: center; padding: 48px 32px; }
+.phone-stage .frame { position: relative; overflow: hidden; margin: 0 auto; zoom: .76; background: #0c0c0b; color: #f3f1ec; }
+.frame iframe, .frame .shot { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; border: 0; background: inherit; }
+.frame .status { position: absolute; top: 0; left: 0; right: 0; z-index: 4; background: 0 0 / 100% 100% no-repeat; }
+.frame .home { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); width: 139px; height: 5px; border-radius: 4px; z-index: 7; background: currentColor; opacity: .22; pointer-events: none; }
+.frame.ios { width: 393px; height: 852px; border-radius: 57px; box-shadow: 0 0 0 9.6px #000, 0 0 0 14.6px #2c2c2c, 0 0 0 15.2px #555, 0 0 0 16.1px #7e7e7e, 0 0 0 16.5px #2a2a2a, 0 0 1.5px 17px rgba(0,0,0,.14), 0 20px 50px rgba(0,0,0,.3); }
+.frame.ios iframe, .frame.ios .shot { top: 59px; height: calc(100% - 59px); }
+.frame.ios .status { height: 59px; background-image: url(/design/devices/iphone_15_pro/status-dark.png); }
+.frame.android { width: 412px; height: 915px; background: none; box-shadow: 0 20px 50px rgba(0,0,0,.3); border-image: url(/design/devices/pixel_8/back.webp) 55 58 58 49 fill / 21px 22.1px 22.1px 18.7px / 21px 22.1px 22.1px 18.7px; }
+.frame.android iframe, .frame.android .shot { background: #0c0c0b; top: 51.8px; height: calc(100% - 51.8px); mask: url(/design/devices/pixel_8/mask.png) 0 -51.8px / 412px 915px no-repeat; }
+.frame.android .status { height: 51.8px; background-image: url(/design/devices/pixel_8/status-dark.png); mask: url(/design/devices/pixel_8/mask.png) 0 0 / 412px 915px no-repeat; }
+.frame.android .home { width: 108px; height: 4px; }
 .stage-foot { display: flex; flex-direction: column; align-items: flex-start; gap: 24px; }
 .stage-foot .caption { font-size: 18px; color: var(--body); max-width: 520px; margin: 0; }
 @media (max-width: 1000px) { .phone-stage { grid-template-columns: 1fr; justify-items: center; padding: 32px 16px; } .stage-foot { align-items: center; text-align: center; } .journey .sep { display: none; } }
