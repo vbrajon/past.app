@@ -16,11 +16,9 @@
     { "pattern": "fleet.past.app", "custom_domain": true }
   ],
   // ACCESS_TEAM + ACCESS_AUD: the Cloudflare Access application in front of fleet.past.app (team `<ACCESS_TEAM>.cloudflareaccess.com`,
-  // application audience tag). Empty = the fleet view refuses everyone.
-  "vars": { "APEX": "past.app", "DEMO": "demo", "DEMO_CODE": "1234-5678-9abc-def0-1234-5678-9abc-def0", "ACCESS_TEAM": "", "ACCESS_AUD": "" },
-  // Secrets, `wrangler secret put <NAME>`:
-  //   ADMIN_TOKEN    · bearer of fleet.past.app/api/accounts (tools/box.ts)
-  //   HETZNER_TOKEN  · read-only Hetzner Cloud token, the fleet view's boxes and sub-accounts
+  // application audience tag). Empty = fleet.past.app refuses everyone.
+  "vars": { "APEX": "past.app", "DEMO": "demo", "DEMO_CODE": "1234-5678-9abc-def0-1234-5678-9abc-def0", "ACCESS_TEAM": "pastapp", "ACCESS_AUD": "5b1cec5490c86578d25a9b802d81eee29a1f4184c2283b1ab38f1221bac9316c" },
+  // Secret, `wrangler secret put HETZNER_TOKEN`: Hetzner Cloud token of the project holding the Storage Boxes; fleet.ts creates, re-keys and drops sub-accounts with it
   "rules": [{ "type": "Text", "globs": ["**/*.html"], "fallthrough": false }],
   "assets": {
     "directory": "../../www",

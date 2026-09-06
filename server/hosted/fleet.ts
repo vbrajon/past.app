@@ -1,9 +1,9 @@
-// fleet.<apex>: the operator surface. Two doors. A person, in a browser, comes through
-// Cloudflare Access: the edge signs a JWT we verify (team certs, our AUD), and sees the
-// read-only view — boxes and sub-accounts from the Hetzner API with a read-only token,
-// bytes from each account's own DO. The CLI (tools/box.ts) comes with one bearer and may
-// PUT or DELETE a placement, the only writes. No main-account credential lives here.
-import { handleOf, same, type Env } from "./account"
+// fleet.<apex>: the operator surface, one door: Cloudflare Access. The edge signs a JWT
+// we verify (team certs, our AUD); behind it, a person sees the boxes and sub-accounts
+// (Hetzner API, HETZNER_TOKEN), each account's bytes (its own DO), and may create,
+// re-key or remove an account. A sub-account password is born here and goes to the DO;
+// nobody else ever holds it, `reset` mints another. No main-account credential lives here.
+import { handleOf, type Env } from "./account"
 import html from "./fleet.html"
 
 type FleetEnv = Env & { HETZNER_TOKEN?: string; ACCESS_TEAM?: string; ACCESS_AUD?: string }
@@ -18,89 +18,185 @@ type StorageBoxJson = {
 type SubaccountJson = { id: number; name: string; username: string; server: string; home_directory: string }
 
 // Access publishes its signing keys per team; keys rotate, so a kid we do not know is fetched once more.
+// The issuer in the token is the source of keys — a team rename must not refuse a just-minted OTP.
 const keys = new Map<string, Promise<CryptoKey | null>>()
-function accessKey(team: string, kid: string): Promise<CryptoKey | null> {
-  let k = keys.get(kid)
+function accessKey(iss: string, kid: string): Promise<CryptoKey | null> {
+  const cache = `${iss}\n${kid}`
+  let k = keys.get(cache)
   if (!k) {
-    k = fetch(`https://${team}.cloudflareaccess.com/cdn-cgi/access/certs`)
+    k = fetch(`${iss}/cdn-cgi/access/certs`)
       .then((r) => r.json() as Promise<{ keys: (JsonWebKey & { kid: string })[] }>)
       .then((j) => {
         const jwk = j.keys.find((x) => x.kid === kid)
-        return jwk ? crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]) : null
+        // Workers reject JWKs with Access's extra fields (`use`, `kid`); keep the RSA material only.
+        return jwk ? crypto.subtle.importKey("jwk", { kty: "RSA", n: jwk.n, e: jwk.e }, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]) : null
       })
-    keys.set(kid, k)
-    k.then((v) => { if (!v) keys.delete(kid) }, () => keys.delete(kid))
+    keys.set(cache, k)
+    k.then((v) => { if (!v) keys.delete(cache) }, () => keys.delete(cache))
   }
   return k
 }
-// The email Access vouches for, or null. Fail closed: no team, no AUD, no JWT, bad signature, wrong audience, expired.
+// The email Access vouches for, or null. Fail closed: no AUD, no JWT, bad signature, wrong audience, expired.
+// `iss` must be a Cloudflare Access team; keys come from that iss so a rename of ACCESS_TEAM is not a lockout.
 async function person(req: Request, env: FleetEnv): Promise<string | null> {
-  if (!env.ACCESS_TEAM || !env.ACCESS_AUD) return null
-  const jwt = req.headers.get("cf-access-jwt-assertion") ?? req.headers.get("cookie")?.match(/(?:^|;\s*)CF_Authorization=([^;]+)/)?.[1]
-  const [h, p, s] = jwt?.split(".") ?? []
+  if (!env.ACCESS_AUD) return null
+  const raw = req.headers.get("cf-access-jwt-assertion") ?? req.headers.get("cookie")?.match(/(?:^|;\s*)CF_Authorization=([^;]+)/)?.[1]
+  const jwt = raw ? decodeURIComponent(raw) : ""
+  const [h, p, s] = jwt.split(".")
   if (!h || !p || !s) return null
   try {
     const header = JSON.parse(Buffer.from(h, "base64url").toString()) as { alg?: string; kid?: string }
-    if (header.alg !== "RS256" || !header.kid) return null
-    const key = await accessKey(env.ACCESS_TEAM, header.kid)
-    if (!key || !(await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, Buffer.from(s, "base64url"), Buffer.from(`${h}.${p}`)))) return null
     const claims = JSON.parse(Buffer.from(p, "base64url").toString()) as { aud?: string | string[]; exp?: number; iss?: string; email?: string }
+    if (header.alg !== "RS256" || !header.kid) return null
+    if (!claims.iss || !/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com\/?$/.test(claims.iss)) return null
+    const iss = claims.iss.replace(/\/$/, "")
+    const key = await accessKey(iss, header.kid)
+    if (!key || !(await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, Buffer.from(s, "base64url"), Buffer.from(`${h}.${p}`)))) return null
     if (![claims.aud].flat().includes(env.ACCESS_AUD)) return null
     if (!claims.exp || claims.exp * 1000 < Date.now()) return null
-    if (claims.iss !== `https://${env.ACCESS_TEAM}.cloudflareaccess.com`) return null
     return claims.email ?? "someone"
   } catch { return null }
 }
 
-async function view(env: FleetEnv, fresh: boolean): Promise<Response> {
-  if (!env.HETZNER_TOKEN) return Response.json({ error: "HETZNER_TOKEN not set" }, { status: 503 })
-  const hz = async <T>(path: string): Promise<T> => {
-    const r = await fetch(`https://api.hetzner.com/v1${path}`, { headers: { authorization: `Bearer ${env.HETZNER_TOKEN}` } })
-    if (!r.ok) throw Object.assign(new Error(`hetzner ${path}: ${r.status}`), { status: 502 })
-    return r.json() as Promise<T>
+type ActionJson = { action: { id: number; status: "running" | "success" | "error"; error?: { message: string } | null } }
+const rand = (n: number) => Buffer.from(crypto.getRandomValues(new Uint8Array(n))).toString("base64url")
+const err = (status: number, message: string) => Object.assign(new Error(message), { status })
+
+type Hetzner = {
+  boxes(): Promise<StorageBoxJson[]>
+  subaccounts(box: number): Promise<SubaccountJson[]>
+  create(box: number, handle: string, password: string): Promise<SubaccountJson>
+  resetPassword(box: number, sub: number, password: string): Promise<void>
+  delete(box: number, sub: number): Promise<void>
+}
+function hetzner(token: string): Hetzner {
+  async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const r = await fetch(`https://api.hetzner.com/v1${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}`, ...(body ? { "content-type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    })
+    if (!r.ok) throw err(502, `hetzner ${method} ${path}: ${r.status} ${await r.text()}`)
+    return r.status === 204 ? (undefined as T) : (r.json() as Promise<T>)
   }
-  const { storage_boxes } = await hz<{ storage_boxes: StorageBoxJson[] }>("/storage_boxes?per_page=50")
+  // Sub-account changes are actions: poll until settled, a minute at most.
+  async function settle(id: number): Promise<void> {
+    for (let i = 0; i < 60; i++) {
+      const { action } = await api<ActionJson>("GET", `/storage_boxes/actions/${id}`)
+      if (action.status === "success") return
+      if (action.status === "error") throw err(502, `hetzner action ${id}: ${action.error?.message}`)
+      const { promise, resolve } = Promise.withResolvers<void>()
+      setTimeout(resolve, 1000)
+      await promise
+    }
+    throw err(504, `hetzner action ${id}: still running`)
+  }
+  return {
+    boxes: async () => (await api<{ storage_boxes: StorageBoxJson[] }>("GET", "/storage_boxes?per_page=50")).storage_boxes,
+    subaccounts: async (box: number) => (await api<{ subaccounts: SubaccountJson[] }>("GET", `/storage_boxes/${box}/subaccounts`)).subaccounts,
+    // WebDAV only, reachable from the Worker; the home directory is created with the sub-account.
+    async create(box: number, handle: string, password: string): Promise<SubaccountJson> {
+      const r = await api<{ subaccount: { id: number } } & ActionJson>("POST", `/storage_boxes/${box}/subaccounts`, {
+        home_directory: handle, name: handle, password,
+        access_settings: { reachable_externally: true, webdav_enabled: true, samba_enabled: false, ssh_enabled: false, readonly: false },
+      })
+      await settle(r.action.id)
+      return (await api<{ subaccount: SubaccountJson }>("GET", `/storage_boxes/${box}/subaccounts/${r.subaccount.id}`)).subaccount
+    },
+    async resetPassword(box: number, sub: number, password: string): Promise<void> {
+      await settle((await api<ActionJson>("POST", `/storage_boxes/${box}/subaccounts/${sub}/actions/reset_subaccount_password`, { password })).action.id)
+    },
+    async delete(box: number, sub: number): Promise<void> {
+      await settle((await api<ActionJson>("DELETE", `/storage_boxes/${box}/subaccounts/${sub}`)).action.id)
+    },
+  }
+}
+
+async function view(env: FleetEnv, hz: Hetzner, fresh: boolean): Promise<Response> {
+  const storage_boxes = await hz.boxes()
   const boxes = storage_boxes.map((b) => ({
     id: b.id, name: b.name, location: b.location.name, server: b.server, status: b.status,
     cap: b.storage_box_type.size, used: b.stats.size_data, snapshots: b.stats.size_snapshots, limit: b.storage_box_type.subaccounts_limit,
     plan: !!b.snapshot_plan, protected: b.protection.delete,
   }))
   const accounts = (await Promise.all(storage_boxes.map(async (b) => {
-    const { subaccounts } = await hz<{ subaccounts: SubaccountJson[] }>(`/storage_boxes/${b.id}/subaccounts`)
-    return Promise.all(subaccounts.map(async (s) => ({
+    return Promise.all((await hz.subaccounts(b.id)).map(async (s) => ({
       handle: s.name, box: b.id, username: s.username, account: s.name === s.home_directory,
-      usage: s.name === s.home_directory ? await env.AUTHZ.get(env.AUTHZ.idFromName(s.name)).usage(fresh) : null,
+      usage: s.name === s.home_directory ? await env.AUTHZ.get(env.AUTHZ.idFromName(s.name)).usage(fresh).catch(() => null) : null, // a fresh sub-account's host resolves minutes later
     })))
   }))).flat()
   return Response.json({ boxes, accounts, at: Date.now() })
 }
 
-// PUT /api/accounts/<h> puts an account on a Storage Box sub-account, DELETE takes it off.
-async function place(req: Request, env: FleetEnv, url: URL, forget: (handle: string) => void): Promise<Response> {
-  const token = req.headers.get("authorization")?.replace(/^Bearer /, "") ?? ""
-  if (!env.ADMIN_TOKEN || !same(token, env.ADMIN_TOKEN)) return Response.json({ error: "admin token required" }, { status: 401 })
-  const handle = handleOf(url.pathname.slice("/api/accounts".length))
-  if (!handle) return Response.json({ error: "no such route" }, { status: 404 })
+// The account named by `/api/accounts/<h>`: its sub-account, found by name = home on some box.
+async function locate(hz: Hetzner, handle: string): Promise<{ box: StorageBoxJson; sub: SubaccountJson }> {
+  for (const box of await hz.boxes()) {
+    const sub = (await hz.subaccounts(box.id)).find((s) => s.name === handle && s.home_directory === handle)
+    if (sub) return { box, sub }
+  }
+  throw err(404, `${handle}: no such account`)
+}
+
+async function write(req: Request, env: FleetEnv, hz: Hetzner, url: URL, forget: (handle: string) => void): Promise<Response> {
+  const [, , , seg, action] = url.pathname.split("/") // /api/accounts[/<h>[/reset]]
+  if (req.method === "POST" && !seg) {
+    // New account: the box with the most free bytes that still has sub-accounts to give, unless one is named.
+    const body = await req.json() as { handle?: string; box?: number }
+    const handle = handleOf(`/${body.handle ?? ""}`)
+    if (!handle) throw err(400, "bad handle")
+    const boxes = await hz.boxes()
+    const subs = Object.fromEntries(await Promise.all(boxes.map(async (b) => [b.id, await hz.subaccounts(b.id)] as const)))
+    if (Object.values(subs).flat().some((s) => s.name === handle)) throw err(409, "handle taken")
+    const box = body.box
+      ? boxes.find((b) => b.id === body.box)
+      : boxes.filter((b) => subs[b.id]!.length < b.storage_box_type.subaccounts_limit).sort((x, y) => (y.storage_box_type.size - y.stats.size_data) - (x.storage_box_type.size - x.stats.size_data))[0]
+    if (!box) throw err(body.box ? 404 : 507, body.box ? "no such box" : "no box with room")
+    const pass = rand(24) + "!"
+    const sub = await hz.create(box.id, handle, pass)
+    const claim = rand(24)
+    try { await env.AUTHZ.get(env.AUTHZ.idFromName(handle)).place({ url: `https://${sub.server}`, user: sub.username, pass }, { handle, claim }) }
+    catch (e) { await hz.delete(box.id, sub.id); throw e }
+    return Response.json({ handle, box: box.name, username: sub.username, url: `https://${env.APEX}/${handle}/?claim=${claim}` })
+  }
+  const handle = handleOf(`/${seg ?? ""}`)
+  if (!handle) throw err(404, "no such route")
   const authz = env.AUTHZ.get(env.AUTHZ.idFromName(handle))
-  if (req.method === "PUT") {
-    const body = await req.json() as { url?: string; user?: string; pass?: string; claim?: string }
-    if (!body.url || !body.user || !body.pass) return Response.json({ error: "url, user, pass required" }, { status: 400 })
-    await authz.place({ url: body.url, user: body.user, pass: body.pass }, { handle, claim: body.claim })
-  } else if (req.method === "DELETE") await authz.unplace()
-  else return Response.json({ error: "no such route" }, { status: 404 })
-  forget(handle)
-  return Response.json({ ok: true })
+  if (req.method === "POST" && action === "reset") {
+    // Re-key: the DO follows; the creds are shown once, for a tool that must speak WebDAV itself (demo-push.ts).
+    const { box, sub } = await locate(hz, handle)
+    const pass = rand(24) + "!"
+    await hz.resetPassword(box.id, sub.id, pass)
+    await authz.place({ url: `https://${sub.server}`, user: sub.username, pass }, { handle })
+    forget(handle)
+    return Response.json({ handle, url: `https://${sub.server}`, user: sub.username, pass })
+  }
+  if (req.method === "DELETE" && !action) {
+    // The drive answers 404 first, then the sub-account goes. Its home stays on the box for the main account to drop.
+    const { box, sub } = await locate(hz, handle)
+    await authz.unplace()
+    forget(handle)
+    await hz.delete(box.id, sub.id)
+    return Response.json({ handle, home: `${box.server}/${handle}` })
+  }
+  throw err(404, "no such route")
 }
 
 export async function fleet(req: Request, env: Env, url: URL, forget: (handle: string) => void): Promise<Response> {
   const fe = env as FleetEnv // vars and secrets declared in wrangler.jsonc next to this file
-  if (url.pathname.startsWith("/api/accounts/")) return place(req, fe, url, forget)
   if (!(await person(req, fe))) return Response.json({ error: "access required" }, { status: 401 })
-  if (req.method !== "GET") return Response.json({ error: "no such route" }, { status: 404 })
-  if (url.pathname === "/") return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } })
-  if (url.pathname === "/api/fleet") {
-    try { return await view(fe, url.searchParams.has("fresh")) }
-    catch (e) { return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status: 502 }) }
+  if (req.method === "GET" && url.pathname === "/") return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } })
+  if (!fe.HETZNER_TOKEN) return Response.json({ error: "HETZNER_TOKEN not set" }, { status: 503 })
+  const hz = hetzner(fe.HETZNER_TOKEN)
+  try {
+    if (req.method === "GET" && url.pathname === "/api/fleet") return await view(fe, hz, url.searchParams.has("fresh"))
+    // Writes: same-origin only. The Access cookie would ride a cross-site form; the browser's own header says where the request came from.
+    if (url.pathname.startsWith("/api/accounts") && req.method !== "GET") {
+      if (req.headers.get("sec-fetch-site") !== "same-origin") throw err(403, "same-origin only")
+      return await write(req, fe, hz, url, forget)
+    }
+    throw err(404, "no such route")
+  } catch (e) {
+    const status = e && typeof e === "object" && "status" in e && typeof e.status === "number" ? e.status : 500
+    return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status })
   }
-  return Response.json({ error: "no such route" }, { status: 404 })
 }

@@ -15,7 +15,6 @@ export type Env = {
   ASSETS: Fetcher
   AUTHZ: DurableObjectNamespace<Authz>
   APEX: string
-  ADMIN_TOKEN?: string
   DEMO?: string // handle of the public read-only demo
   DEMO_CODE?: string
 }
@@ -31,7 +30,7 @@ export function handleOf(pathname: string): string | null {
   return /^[a-z0-9][a-z0-9-]{0,31}$/.test(seg) && !RESERVED.includes(seg) && !/\.(js|css|svg|html|json)$/.test(seg) ? seg : null
 }
 
-export function same(a: string, b: string): boolean {
+function same(a: string, b: string): boolean {
   const x = Buffer.from(a), y = Buffer.from(b)
   return x.length === y.length && timingSafeEqual(x, y)
 }
