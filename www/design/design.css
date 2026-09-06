@@ -3,7 +3,7 @@ html, body { margin: 0; background: #0a0a0a; color: #fff; }
 body { font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
 * { box-sizing: border-box; }
 .wrap { max-width: none; margin: 0; padding: 0; }
-html { scroll-snap-type: y proximity; scroll-behavior: auto; }
+html { scroll-snap-type: y mandatory; scroll-behavior: auto; } /* ↓ snaps design to design as → snaps screen to screen */
 .nodemo { position: fixed; top: 0; left: 0; right: 0; z-index: 40; margin: 0; padding: 10px 16px; background: #e0a92e; color: #000; font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; }
 .nodemo a, .nodemo code { color: inherit; font: inherit; }
 
@@ -11,22 +11,28 @@ html { scroll-snap-type: y proximity; scroll-behavior: auto; }
    Simulator bezel = /Library/Developer/DeviceKit/Chrome/{phone9,tablet5}.devicechrome, measured: from the screen out, black, a #2c2c2c band, a 1 pt #7e7e7e rim, a faint shadow; outer radius 75 pt, 18 pt (phone) / 46 pt (iPad) thick. Side buttons hide under the bezel until hovered, so none here. */
 .frame { position: relative; overflow: hidden; flex: none; background: #efece6; color: #1a1916; }
 body.palette-b .frame { background: #0c0c0b; color: #f3f1ec; }
-.frame iframe { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; border: 0; background: transparent; }
+.frame iframe { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; border: 0; background: inherit; } /* the app's paper, until the app paints it */
 .phone { width: 393px; height: 852px; border-radius: 57px; box-shadow: 0 0 0 9.6px #000, 0 0 0 14.6px #2c2c2c, 0 0 0 15.2px #555, 0 0 0 16.1px #7e7e7e, 0 0 0 16.5px #2a2a2a, 0 0 1.5px 17px rgba(0,0,0,.14), 0 20px 50px rgba(0,0,0,.3); }
-.phone iframe { top: 54px; height: calc(100% - 54px); }
-.island { position: absolute; top: 11px; left: 50%; transform: translateX(-50%); width: 125px; height: 37px; background: #000; border-radius: 20px; z-index: 6; }
-.status { position: absolute; top: 0; left: 0; right: 0; height: 54px; padding: 16px 32px 0; display: flex; justify-content: space-between; font-size: 16px; font-weight: 600; z-index: 4; }
-.status span:last-child::after { content: "●●● ▲ ▮"; letter-spacing: 2px; font-size: 11px; }
+/* status bar: the emulator's own, shot on the app (devices/<device>/status-{light,dark}.png: Simulator with status_bar override 9:41, emulator as it is, no demo mode); its height is the safe area the app starts under */
+.status { position: absolute; top: 0; left: 0; right: 0; z-index: 4; background: 0 0 / 100% 100% no-repeat; }
+.phone iframe { top: 59px; height: calc(100% - 59px); }
+.phone .status { height: 59px; background-image: url(devices/iphone_15_pro/status-light.png); }
+body.palette-b .phone .status { background-image: url(devices/iphone_15_pro/status-dark.png); }
 .home { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); width: 139px; height: 5px; border-radius: 4px; z-index: 7; background: currentColor; opacity: .22; pointer-events: none; }
-/* Pixel 8: the emulator skin (devices/pixel_8/back.webp, 1187 × 2513 around a 1080 × 2400 hole at 49,55; the screen is 412 × 915 css px, so ÷ 2.622).
-   The skin is a border-image pushed outside the screen box; its own hole (corner radius 80, camera ⌀ 65 at 540,65) becomes the box radius and the island. */
-body.device-b .phone { width: 412px; height: 915px; border-radius: 30.5px; box-shadow: 0 20px 50px rgba(0,0,0,.3); border-image: url(devices/pixel_8/back.webp) 55 58 58 49 / 21px 22.1px 22.1px 18.7px / 21px 22.1px 22.1px 18.7px; }
-body.device-b .island { top: 12.4px; width: 24.8px; height: 24.8px; border-radius: 50%; background: url(devices/pixel_8/back.webp) -212.4px -33.6px / 452.7px 958.4px; }
-body.device-b .status { padding-top: 12px; font-size: 14px; font-weight: 500; }
+/* Pixel 8: the emulator skin. devices/pixel_8/back.webp is 1187 × 2513 around a 1080 × 2400 hole at 49,55 (the screen is 412 × 915 css px: ÷ 2.622); as a filled border-image it draws the body outside the
+   screen box and the glass corners + camera inside it. The screen layers are cut with the skin's own mask (mask.png, the emulator's mask.webp with alpha = visible), so nothing is a guessed radius. */
+body.device-b .phone { width: 412px; height: 915px; border-radius: 0; background: none; box-shadow: 0 20px 50px rgba(0,0,0,.3); border-image: url(devices/pixel_8/back.webp) 55 58 58 49 fill / 21px 22.1px 22.1px 18.7px / 21px 22.1px 22.1px 18.7px; }
+body.device-b .phone iframe { background: #efece6; }
+body.device-b.palette-b .phone iframe { background: #0c0c0b; }
+body.device-b .phone .status, body.device-b .phone iframe { mask: url(devices/pixel_8/mask.png) 0 0 / 412px 915px no-repeat; }
+body.device-b .phone iframe { top: 51.8px; height: calc(100% - 51.8px); mask-position: 0 -51.8px; }
+body.device-b .phone .status { height: 51.8px; background-image: url(devices/pixel_8/status-light.png); }
+body.device-b.palette-b .phone .status { background-image: url(devices/pixel_8/status-dark.png); }
 body.device-b .home { width: 108px; height: 4px; }
-.desk { width: 1366px; height: 1024px; border-radius: 29px; box-shadow: 0 0 0 37.6px #000, 0 0 0 42.6px #2c2c2c, 0 0 0 43.2px #555, 0 0 0 44.1px #7e7e7e, 0 0 0 44.5px #2a2a2a, 0 0 1.5px 45px rgba(0,0,0,.14), 0 20px 50px rgba(0,0,0,.3); }
-.desk iframe { top: 24px; height: calc(100% - 24px); }
-.desk .status { height: 24px; padding: 4px 28px 0; font-size: 12px; }
+.desk { width: 1376px; height: 1032px; border-radius: 29px; box-shadow: 0 0 0 37.6px #000, 0 0 0 42.6px #2c2c2c, 0 0 0 43.2px #555, 0 0 0 44.1px #7e7e7e, 0 0 0 44.5px #2a2a2a, 0 0 1.5px 45px rgba(0,0,0,.14), 0 20px 50px rgba(0,0,0,.3); }
+.desk iframe { top: 32px; height: calc(100% - 32px); }
+.desk .status { height: 32px; background-image: url(devices/ipad_pro_13/status-light.png); }
+body.palette-b .desk .status { background-image: url(devices/ipad_pro_13/status-dark.png); }
 .desk .home { width: 300px; height: 6px; }
 body:not(.device-c) .desk, body.device-c .phone { display: none; }
 
