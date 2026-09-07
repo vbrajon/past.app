@@ -3,9 +3,14 @@ import Foundation
 enum DiskSession {
     static let group = "group.com.vbrajon.drive"
 
+    // iOS: the app group, shared with the File Provider extension. macOS: the app's own support dir until it has one.
     static var dir: URL {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
+        #if os(macOS)
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Past")
+        #else
+        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        #endif
     }
 
     static var file: URL { dir.appendingPathComponent("disk-session.json") }

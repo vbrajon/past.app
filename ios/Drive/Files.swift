@@ -3,13 +3,19 @@ import Foundation
 import os.log
 import LocalAuthentication
 import UniformTypeIdentifiers
+#if os(iOS)
 import UIKit
+#else
+import AppKit
+#endif
 
-final class FilesHost: NSObject, UIDocumentPickerDelegate {
+final class FilesHost: NSObject {
     var emit: (String, String?, String?) -> Void = { _, _, _ in }
-    private var pendingPick: String?
-    private var pendingImport: String?
+    fileprivate var pendingPick: String?
+    fileprivate var pendingImport: String?
+    #if os(iOS)
     private var bgTask = UIBackgroundTaskIdentifier.invalid
+    #endif
     private var fpPrimed = false // one unconditional signal per launch primes a freshly added domain
     private let defaults = UserDefaults.standard
 
@@ -86,17 +92,21 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
                     if changed || !self.fpPrimed { self.signalFP(domain, origin: p["origin"] as? String ?? "") }
                     self.ok(cbId, ["ok": true])
                 case "bgStart":
+                    #if os(iOS)
                     DispatchQueue.main.async {
                         self.bgTask = UIApplication.shared.beginBackgroundTask(withName: p["title"] as? String) {
                             UIApplication.shared.endBackgroundTask(self.bgTask)
                             self.bgTask = .invalid
                         }
                     }
+                    #endif
                     self.ok(cbId, ["ok": true])
                 case "bgEnd":
+                    #if os(iOS)
                     DispatchQueue.main.async {
                         if self.bgTask != .invalid { UIApplication.shared.endBackgroundTask(self.bgTask); self.bgTask = .invalid }
                     }
+                    #endif
                     self.ok(cbId, ["ok": true])
                 case "deviceId":
                     self.ok(cbId, ["id": self.deviceId()])
@@ -117,10 +127,26 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
                     Import.start(p["items"] as? [[String: Any]] ?? [])
                     self.ok(cbId, ["ok": true])
                 case "importState":
-                    self.ok(cbId, Import.state() ?? NSNull())
+                    var st = Import.state()
+                    #if os(macOS)
+                    let links = Takeout.shared.links.count
+                    if links > 0 { st = (st ?? [:]).merging(["links": links]) { a, _ in a } }
+                    #endif
+                    if let st { self.ok(cbId, st) } else { self.emit(cbId, "null", nil) } // JSONSerialization refuses a bare null
                 case "importCancel":
                     Import.cancel()
+                    #if os(macOS)
+                    if p["all"] as? Bool == true { Takeout.shared.clear() } else { Takeout.shared.next() }
+                    #endif
                     self.ok(cbId, ["ok": true])
+                #if os(macOS)
+                case "importLinks":
+                    Takeout.shared.add(p["urls"] as? [String] ?? [])
+                    self.ok(cbId, ["queued": Takeout.shared.links.count])
+                case "takeoutNext":
+                    Takeout.shared.next()
+                    self.ok(cbId, ["ok": true])
+                #endif
                 default:
                     self.emit(cbId, nil, "unknown op: \(op)")
                 }
@@ -130,6 +156,7 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
         }
     }
 
+    #if os(iOS)
     private func pickTree(cbId: String) {
         pendingPick = cbId
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
@@ -145,15 +172,24 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
         picker.allowsMultipleSelection = true
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first { $0.isKeyWindow }?.rootViewController?.present(picker, animated: true)
     }
-
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        if let cb = pendingImport {
-            pendingImport = nil
-            DispatchQueue.global().async { self.ok(cb, Import.adopt(urls)) }
-            return
+    #else
+    private func panel(_ types: [UTType], dirs: Bool, cbId: String, _ then: @escaping ([URL]) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = dirs
+        panel.canChooseFiles = !dirs
+        panel.allowsMultipleSelection = !dirs
+        panel.allowedContentTypes = types
+        panel.begin { r in
+            if r == .OK, !panel.urls.isEmpty { then(panel.urls) } else { self.emit(cbId, nil, "cancelled") }
         }
-        let cbId = pendingPick; pendingPick = nil
-        guard let url = urls.first else { emit(cbId ?? "", nil, "cancelled"); return }
+    }
+    private func pickTree(cbId: String) { panel([.folder], dirs: true, cbId: cbId) { self.adoptTree($0[0], cbId: cbId) } }
+    // Takeout zips: copied into the app, the same as the iOS picker's copies.
+    private func pickZips(cbId: String) { panel([.zip], dirs: false, cbId: cbId) { urls in DispatchQueue.global().async { self.ok(cbId, Import.adopt(urls, copy: true)) } } }
+    #endif
+
+    /// A picked folder becomes a sync tree: a security-scoped bookmark the extension can resolve too.
+    fileprivate func adoptTree(_ url: URL, cbId: String?) {
         let ok = url.startAccessingSecurityScopedResource()
         defer { if ok { url.stopAccessingSecurityScopedResource() } }
         guard let bookmark = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) else {
@@ -167,12 +203,6 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
             saveTrees(trees)
         }
         ok_(cbId, ["treeId": treeId, "name": name])
-    }
-
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        let cbId = pendingImport ?? pendingPick
-        pendingImport = nil; pendingPick = nil
-        emit(cbId ?? "", nil, "cancelled")
     }
 
     private func list(treeId: String) throws -> [[String: Any]] {
@@ -261,9 +291,13 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
     // (Secure Enclave enforces Face ID at read; re-enrollment invalidates the item).
     private static let sessionService = "com.vbrajon.drive.session"
     private static func sessionQuery() -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: sessionService,
-         kSecAttrAccount as String: "unlock"]
+        var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                kSecAttrService as String: sessionService,
+                                kSecAttrAccount as String: "unlock"]
+        #if os(macOS)
+        q[kSecUseDataProtectionKeychain as String] = true // access control needs the iOS-style keychain
+        #endif
+        return q
     }
     private static func sessionSave(_ p: [String: Any]) -> OSStatus {
         guard let code = p["code"] as? String,
@@ -324,3 +358,24 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
     private func ok_(_ cbId: String?, _ obj: Any) { if let cbId { ok(cbId, obj) } }
     private func err(_ m: String) -> NSError { NSError(domain: "drive", code: 1, userInfo: [NSLocalizedDescriptionKey: m]) }
 }
+
+#if os(iOS)
+extension FilesHost: UIDocumentPickerDelegate {
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        if let cb = pendingImport {
+            pendingImport = nil
+            DispatchQueue.global().async { self.ok(cb, Import.adopt(urls, copy: false)) }
+            return
+        }
+        let cbId = pendingPick; pendingPick = nil
+        guard let url = urls.first else { emit(cbId ?? "", nil, "cancelled"); return }
+        adoptTree(url, cbId: cbId)
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        let cbId = pendingImport ?? pendingPick
+        pendingImport = nil; pendingPick = nil
+        emit(cbId ?? "", nil, "cancelled")
+    }
+}
+#endif

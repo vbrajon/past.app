@@ -1,18 +1,21 @@
-import BackgroundTasks
 import Compression
 import Foundation
-import UIKit
 import UserNotifications
+#if os(iOS)
+import BackgroundTasks
+import UIKit
+#endif
 
 /// Takeout import, the shell's half. The page planned (www/importer/import.js, `nativePlan`) and handed flat
 /// items — zip, entry offsets, destination, sidecar, twin hashes, the entry a new version supersedes. This
-/// inflates, seals, PUTs and journals each one like Backup: in the foreground right away (`kick`), then as a
-/// BGProcessingTask whenever iOS lets the app run, a local notification at the end. plan.json is the
-/// checkpoint — one save per item, a killed run resumes at the next. Every rule stayed in the page.
+/// inflates, seals, PUTs and journals each one like Backup: in the foreground right away (`kick`), then on iOS
+/// as a BGProcessingTask whenever the system lets the app run (a Mac app simply keeps running), a local
+/// notification at the end. plan.json is the checkpoint — one save per item, a killed run resumes at the next.
+/// Every rule stayed in the page.
 enum Import {
     static let taskId = "com.vbrajon.drive.import"
     static var dir: URL {
-        let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("import")
+        let d = DiskSession.dir.appendingPathComponent("import")
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }
@@ -21,6 +24,7 @@ enum Import {
     private static var cancelled = false // pause: the task expired, the user cancelled — stop after this item
     private static var dropped = false // the user cancelled: nothing is written back
 
+    #if os(iOS)
     static func register() {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: taskId, using: nil) { task in
             guard let task = task as? BGProcessingTask else { return }
@@ -40,16 +44,19 @@ enum Import {
         req.requiresNetworkConnectivity = true
         try? BGTaskScheduler.shared.submit(req)
     }
+    #endif
 
     // ---- bridge (Files.swift) ----
 
-    /// The picked zips, copied by the picker (Google Drive included), become this batch; the previous one goes.
-    static func adopt(_ urls: [URL]) -> [[String: Any]] {
+    /// The picked zips become this batch; the previous one goes. iOS hands temp copies (moved), the Mac panel
+    /// the user's own files (copied).
+    static func adopt(_ urls: [URL], copy: Bool) -> [[String: Any]] {
         clear()
         return urls.enumerated().compactMap { i, url in
             let id = "\(i)-\(url.lastPathComponent)"
             var dst = dir.appendingPathComponent(id)
-            guard (try? FileManager.default.moveItem(at: url, to: dst)) != nil else { return nil }
+            let placed: Void? = copy ? (try? FileManager.default.copyItem(at: url, to: dst)) : (try? FileManager.default.moveItem(at: url, to: dst))
+            guard placed != nil else { return nil }
             var v = URLResourceValues()
             v.isExcludedFromBackup = true
             try? dst.setResourceValues(v)
@@ -92,10 +99,16 @@ enum Import {
     /// Foreground run: the app is alive; the background grace period covers the user leaving mid-item.
     static func kick() {
         DispatchQueue.global().async {
+            #if os(iOS)
             var bg = UIBackgroundTaskIdentifier.invalid
             DispatchQueue.main.sync { bg = UIApplication.shared.beginBackgroundTask(withName: "import") { UIApplication.shared.endBackgroundTask(bg); bg = .invalid } }
             _ = run()
             DispatchQueue.main.async { if bg != .invalid { UIApplication.shared.endBackgroundTask(bg); bg = .invalid } }
+            #else
+            let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Takeout import")
+            _ = run()
+            ProcessInfo.processInfo.endActivity(activity)
+            #endif
         }
     }
 
