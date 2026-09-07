@@ -21,13 +21,14 @@ targets:
     info:
       path: Drive/Info.plist
       properties:
+        CFBundleDisplayName: Past
         UILaunchScreen: {}
         NSPhotoLibraryUsageDescription: Encrypted backup of your photos to your drive, and verified local space freeing.
         NSFaceIDUsageDescription: Unlock your drive.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         UIBackgroundModes: [processing, fetch]
-        BGTaskSchedulerPermittedIdentifiers: [com.vbrajon.drive.backup]
+        BGTaskSchedulerPermittedIdentifiers: [com.vbrajon.drive.backup, com.vbrajon.drive.import]
     dependencies:
       - sdk: FileProvider.framework
       - target: DriveFileProvider

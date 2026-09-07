@@ -116,10 +116,10 @@ class DriveDocumentsProvider : DocumentsProvider() {
         val row = c.newRow()
         row.add(DocumentsContract.Root.COLUMN_ROOT_ID, "drive")
         row.add(DocumentsContract.Root.COLUMN_DOCUMENT_ID, "/")
-        row.add(DocumentsContract.Root.COLUMN_TITLE, "Drive")
+        row.add(DocumentsContract.Root.COLUMN_TITLE, "Past")
         row.add(DocumentsContract.Root.COLUMN_FLAGS, DocumentsContract.Root.FLAG_SUPPORTS_CREATE)
         row.add(DocumentsContract.Root.COLUMN_MIME_TYPES, "*/*")
-        row.add(DocumentsContract.Root.COLUMN_ICON, R.drawable.ic_drive)
+        row.add(DocumentsContract.Root.COLUMN_ICON, R.drawable.ic_past)
         return c
     }
 
