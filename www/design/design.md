@@ -11,6 +11,7 @@ Deck: `bun tools/demo.ts`, then `http://127.0.0.1:8091/design/`. Every frame is 
 
 - **A, shipped** - mark + name + Unlock · name + place in the header, mark → root · 56 px rows, meta under the name · wide preview pane · mosaic + year rail on the right · ⌘K card · share sheet.
 - **B, quieter** - `body.design-b` in `app.css`: no name on the lock · one-line title · rail on the left · search card at the thumb · 52 px rows.
+- **C, full-bleed photos** - `body.design-c`: Photos without a header · folder + search float bottom-left, the search icon unfolds into a pill (✕ clears the field, Cancel leaves) · rail over the mosaic, a hover tint only, translucent year badges (always on wide, while touched on a phone), the short month chip always · Back from the Photos folder returns to the gallery. Other screens as A.
 
 ## Rules
 
