@@ -298,6 +298,13 @@ body.logo-c { --m1: #ff5e5b; --m2: #ffb400; --m3: #2ec4b6; }
 .frame.android .status { height: 51.8px; background-image: url(/design/devices/pixel_8/status-dark.png); mask: url(/design/devices/pixel_8/mask.png) 0 0 / 412px 915px no-repeat; }
 .frame.android .home { width: 108px; height: 4px; }
 .stage-foot { display: flex; flex-direction: column; align-items: flex-start; gap: 24px; }
+/* App step: three Android Files stills side by side, caption under them; the live frame hides */
+.phone-stage .trio { display: none; }
+.phone-stage.trio { grid-template-columns: 1fr; justify-items: center; }
+.phone-stage.trio > .frame { display: none; }
+.phone-stage.trio .trio { display: flex; flex-wrap: wrap; justify-content: center; gap: 32px; }
+.phone-stage.trio .trio .frame { margin: 0; }
+.phone-stage.trio .stage-foot { align-items: center; text-align: center; }
 .stage-foot .caption { font-size: 18px; color: var(--body); max-width: 520px; margin: 0; white-space: pre-line; }
 @media (max-width: 1000px) { .phone-stage { grid-template-columns: 1fr; justify-items: center; padding: 32px 16px; } .stage-foot { align-items: center; text-align: center; } .journey .sep { display: none; } }
 

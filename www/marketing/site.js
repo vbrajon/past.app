@@ -12,20 +12,22 @@ document.body.insertAdjacentHTML('afterbegin', `<svg width="0" height="0" style=
 // device demo: the real app in a phone frame, on the public read-only demo drive (past.app/demo). Chips are URLs into it
 // and the page hash (#photos, #share…): the nav's Drive / Photos and a shared link land on the right screen.
 // `?scene=` is the app's deck mode (paintScene in app.js); `lock` boots without the code so the visitor meets the lock screen.
+// A step without a path (App) shows the three Android Files screenshots in the markup instead of the live frame.
 const DEMO = { app: "https://past.app/demo", code: "1234-5678-9abc-def0-1234-5678-9abc-def0" }
 const JOURNEY = [
+  ['app', 'App', 'Past shows up next to your other drives.\nOpen a folder, long-press for the actions.\nNo app to learn, the one you already use.', null],
   ['unlock', 'Unlock', 'Face ID or Touch ID. No password.\nNothing to remember, nothing to leak.\nLost every device? A paper code gets you back in.', '/?scene=lock', false],
-  ['files', 'Files', 'One drive, every device.\nSame folders on the web, in the iOS Files app, in the Android picker.\nTrash keeps 30 days. Go back to any day.', '/files'],
+  ['files', 'Files', 'One drive, every device.\niOS Files app, Android picker, or web explorer.\nTrash keeps 30 days. Go back to any day.', '/files'],
   ['photos', 'Photos', 'Your camera roll, backed up every 6 hours.\nMonth by month.\nScrolls fast, even with ten years of photos.', '/photos'],
   ['search', 'Search', '“sunset”, as you type.\nSearch runs on your phone. Nothing leaves it.\nTap a photo for the ones like it. Words inside photos, too.', '/photos?scene=photos&q=sunset'],
   ['share', 'Share', 'Pick a folder. Share.\nA link, a password if you want.\nRevoke any time.', '/?scene=share&path=/Photos'],
 ]
-const DEFAULT = 2 // photos
+const DEFAULT = 3 // photos
 const demoUrl = (path, unlocked = true) => `${DEMO.app}${path}${unlocked ? `${path.includes('?') ? '&' : '?'}code=${DEMO.code}` : ''}`
 const stepOf = hash => JOURNEY.findIndex(([id]) => id === hash.replace(/^#/, ''))
 for (const a of document.querySelectorAll('a[data-demo]')) a.href = demoUrl('/files') // “Try now”: the demo drive, new tab
 for (const demo of document.querySelectorAll('[data-journey]')) {
-  const row = demo.querySelector('.journey'), chips = demo.querySelector('.pages'), cap = demo.querySelector('.caption'), openBtn = demo.querySelector('[data-demo-open]')
+  const row = demo.querySelector('.journey'), chips = demo.querySelector('.pages'), cap = demo.querySelector('.caption'), openBtn = demo.querySelector('[data-demo-open]'), stage = demo.querySelector('.phone-stage')
   const frames = [...demo.querySelectorAll('[data-role]')].map(img => {
     const f = document.createElement('iframe'); f.title = img.alt; f.loading = 'lazy'; f.allow = 'publickey-credentials-get *; publickey-credentials-create *; camera; microphone'
     img.replaceWith(f); return f
@@ -34,9 +36,9 @@ for (const demo of document.querySelectorAll('[data-journey]')) {
     const [id, , text, path, unlocked = true] = JOURNEY[i]
     ;[...chips.children].forEach((c, j) => c.classList.toggle('on', j === i))
     cap.textContent = text
-    const u = demoUrl(path, unlocked)
-    for (const f of frames) if (f.src !== u) f.src = u
-    openBtn.href = unlocked ? u : demoUrl('/files') // the lock screen is for the frame; the new tab opens the drive
+    stage.classList.toggle('trio', !path)
+    if (path) { const u = demoUrl(path, unlocked); for (const f of frames) if (f.src !== u) f.src = u }
+    openBtn.href = path && unlocked ? demoUrl(path) : demoUrl('/files') // the lock screen and the stills are for the frame; the new tab opens the drive
     if (hash) history.replaceState(null, '', `#${id}`)
     if (scroll) row.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
