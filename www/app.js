@@ -2130,19 +2130,37 @@ async function pickNative() {
   } catch (e) { if (!/cancel/i.test(e.message)) alert(e.message) }
   finally { dispatch({ type: "busy", text: "" }) }
 }
-async function startNative(plan, items) {
+async function startNative(plan, items, quiet = false) {
   dispatch({ type: "busy", text: "Starting import…" })
   try {
     const { nativePlan } = await import("./importer/import.js")
     const { uploads, links } = await nativePlan(drive, plan, items)
-    localStorage.driveImportLinks = JSON.stringify(links)
+    localStorage.driveImportLinks = JSON.stringify([...JSON.parse(localStorage.driveImportLinks || "[]"), ...links])
     await drive.nativeCall(uploads.length ? "importStart" : "importCancel", { items: uploads })
     await refreshDrive()
     await importTick()
-    if (uploads.length) alert(`Importing ${uploads.length} files. It goes on in the background; you will be notified when it is done.`)
+    if (uploads.length && !quiet) alert(`Importing ${uploads.length} files. It goes on in the background; you will be notified when it is done.`)
   } catch (e) { alert(e.message) }
   finally { dispatch({ type: "busy", text: "" }) }
 }
+// Mac shell: Takeout download links go to the shell, which fetches one zip at a time (Takeout.swift) and
+// raises `drive-import` when it landed — planned here with every group ticked, then imported like a picked batch.
+// `takeoutNext` tells the shell this zip is planned (or had nothing new), so the next download may start.
+async function queueLinks(urls) {
+  urls = urls.map((u) => u.trim()).filter((u) => /^https?:\/\//.test(u))
+  if (!urls.length) return
+  const r = await drive.nativeCall("importLinks", { urls }).catch((e) => (alert(e.message), null))
+  if (r) { await importTick(); alert(`${r.queued} Takeout link${r.queued === 1 ? "" : "s"} queued. Sign in to Google in the Takeout window if it asks; each zip is imported as it lands.`) }
+}
+addEventListener("drive-import", async (e) => {
+  try {
+    const { planTakeout } = await import("./importer/import.js")
+    const plan = await planTakeout(drive, e.detail.map(nativeZip))
+    if (plan.items.length) await startNative(plan, plan.items, true)
+    else await drive.nativeCall("importCancel")
+  } catch (err) { alert(err.message) }
+  finally { drive.nativeCall("takeoutNext").catch(() => {}) }
+})
 // Every sync tick on a shell: progress for the palette, links whose photo has landed, the final word.
 async function importTick() {
   if (!drive.hasFiles()) return
@@ -2159,10 +2177,10 @@ async function importTick() {
   }
   if (st?.finished) {
     await drive.nativeCall("importCancel").catch(() => {})
-    alert(`Imported ${st.done - st.failed} files.${failed(st.errors)}`)
+    if (!st.links) alert(`Imported ${st.done - st.failed} files.${failed(st.errors)}`) // a queue of links: the shell notifies per zip, an alert here would freeze the page
   }
   const now = st && !st.finished ? st : null
-  if ((now?.done ?? -1) !== (importState?.done ?? -1)) { importState = now; render() }
+  if ((now?.done ?? -1) !== (importState?.done ?? -1) || (now?.links ?? 0) !== (importState?.links ?? 0)) { importState = now; render() }
 }
 
 const pickZip = Object.assign(document.createElement("input"), { type: "file", multiple: true, accept: ".zip,application/zip", hidden: true })
@@ -2173,15 +2191,18 @@ pickZip.addEventListener("change", () => {
   pickZip.value = ""
   previewTakeout(files)
 })
-// Dropzone: the whole window while unlocked. dragleave with no relatedTarget = left the window.
-const dropOk = (e) => e.dataTransfer?.types.includes("Files") && state.session === "unlocked" && !drive.link
+// Dropzone: the whole window while unlocked — zips, or Takeout links where the shell can fetch them.
+// dragleave with no relatedTarget = left the window.
+const dropKind = (e) => (e.dataTransfer?.types.includes("Files") ? "files" : e.dataTransfer?.types.includes("text/uri-list") && drive.hasLinks() ? "links" : null)
+const dropOk = (e) => dropKind(e) && state.session === "unlocked" && !drive.link
 addEventListener("dragover", (e) => { if (!dropOk(e)) return; e.preventDefault(); document.body.classList.add("dropping") })
 addEventListener("dragleave", (e) => { if (!e.relatedTarget) document.body.classList.remove("dropping") })
 addEventListener("drop", (e) => {
   document.body.classList.remove("dropping")
   if (!dropOk(e)) return
   e.preventDefault()
-  previewTakeout([...e.dataTransfer.files])
+  if (dropKind(e) === "links") queueLinks(e.dataTransfer.getData("text/uri-list").split(/\r?\n/).filter((l) => !l.startsWith("#")))
+  else previewTakeout([...e.dataTransfer.files])
 })
 
 const groupOf = (path) => { const y = path.match(/^\/photos\/(\d{4})\//)?.[1]; return y ? `Photos/${y}` : path.startsWith("/Albums/") ? "Albums" : path.startsWith("/gdrive/") ? "Drive" : "Other" }
@@ -2219,14 +2240,19 @@ document.addEventListener("change", (e) => {
   dispatch({ type: "sheet", sheet: { kind: "import" } })
 })
 
+// What the palette and the status sheet say about a running shell import: files of this zip, zips still to fetch.
+const importLine = (st) => [st.total != null && `${st.done}/${st.total} files${st.failed ? ` · ${st.failed} failed` : ""}`, st.links && `${st.links} zip${st.links === 1 ? "" : "s"} to fetch`].filter(Boolean).join(" · ")
 apps.import = {
-  commands: () => (drive.link ? [] : [{ name: importState ? `Importing ${importState.done}/${importState.total}…` : "Import Takeout", act: "import-takeout" }]),
+  commands: () => (drive.link ? [] : [
+    { name: importState ? `Importing · ${importLine(importState)}` : "Import Takeout", act: "import-takeout" },
+    ...(drive.hasLinks() && !importState ? [{ name: "Import Takeout links", act: "import-links" }] : []),
+  ]),
   tick: importTick,
   sheet(s) {
     if (s.kind === "import-status") {
       const st = importState
       return `<h2>Import Takeout</h2>
-      <div class="meta">${st ? `${st.done}/${st.total} files${st.failed ? ` · ${st.failed} failed` : ""} · goes on in the background` : "Finished."}</div>
+      <div class="meta">${st ? `${importLine(st)} · goes on in the background` : "Finished."}</div>
       <div class="row">${st ? `<button class="alt" data-act="import-abort">Stop import</button>` : ""}<button class="alt" data-act="sheet-off">Close</button></div>`
     }
     if (s.kind !== "import") return null
@@ -2256,11 +2282,17 @@ apps.import = {
       if (drive.hasFiles()) drive.nativeCall("importCancel").catch(() => {})
       return true
     }
+    if (act === "import-links") {
+      dispatch({ type: "palette", open: false })
+      const text = prompt("Takeout download links")
+      if (text) queueLinks(text.split(/\s+/))
+      return true
+    }
     if (act === "import-abort") {
       dispatch({ type: "sheet", sheet: null })
       delete localStorage.driveImportLinks
       importState = null
-      drive.nativeCall("importCancel").catch(() => {})
+      drive.nativeCall("importCancel", { all: true }).catch(() => {})
       return true
     }
     if (act !== "import-go") return false
