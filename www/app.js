@@ -479,7 +479,9 @@ async function boot() {
   let cached = null
   try { cached = await (await indexStore.match("/index")).json() } catch {}
   if (cached?.entries) { trash = cached.trash ?? {}; adopt(cached.entries); performance.mark("boot:cache-paint") } // instant paint, same view as the store truth below (no late /Trash pop-in)
-  const res = await drive.loadDrive()
+  // No cache: paint the index as soon as it is in (its own map: the replay mutates the store's, and photos()
+  // caches by identity); the journal delta replays under the busy pill and repaints.
+  const res = await drive.loadDrive(cached?.entries ? null : (idx) => { trash = idx.trash; adopt({ ...idx.entries }); performance.mark("boot:index-paint") })
   driveVersion = res.version
   tombstones = res.tomb
   shares = res.shares
@@ -518,8 +520,9 @@ function ago(t) {
   return m < 2 ? "just now" : m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`
 }
 
-function expiryText(s) {
-  return s.exp ? (s.exp < Date.now() ? "expired" : `until ${new Date(s.exp).toISOString().slice(0, 10)}`) : "no expiry"
+function shareMeta(s) {
+  const exp = s.exp ? (s.exp < Date.now() ? "expired" : `until ${new Date(s.exp).toISOString().slice(0, 10)}`) : "no expiry"
+  return `${exp}${s.uses ? ` · ${s.uses === 1 ? "one device" : `${s.uses} devices`}` : ""}${s.pw ? " · password" : ""}`
 }
 
 function sheetHTML(s) {
@@ -528,6 +531,8 @@ function sheetHTML(s) {
     return `<h2>Share ${esc(shareName(s))}</h2>
       <label class="row"><span class="meta">Expires</span>
         <select id="sh-exp"><option value="">Never</option><option value="7">In 7 days</option><option value="30">In 30 days</option><option value="90">In 90 days</option></select></label>
+      <label class="row"><span class="meta">Opens on</span>
+        <select id="sh-uses"><option value="">Any device</option><option value="1">One device</option><option value="3">3 devices</option><option value="10">10 devices</option></select></label>
       <details><summary>Advanced</summary>
         <label class="row"><span class="meta">Password</span><input id="sh-pw" type="password" autocomplete="new-password" placeholder="optional" /></label></details>
       <div class="row"><button class="go" data-act="share-create">Create link</button><button class="alt" data-act="sheet-off">Cancel</button></div>`
@@ -535,7 +540,7 @@ function sheetHTML(s) {
   if (s.kind === "share") {
     return `<h2>${esc(shareName(s.rec))}</h2>
       <input id="sh-url" readonly value="${esc(drive.shareUrl(s.rec))}" />
-      <div class="meta">${expiryText(s.rec)}${s.rec.pw ? " · password" : ""}</div>
+      <div class="meta">${shareMeta(s.rec)}</div>
       <div class="row"><button class="go" data-act="share-copy">Copy</button>${navigator.share ? `<button class="go" data-act="share-native">Share…</button>` : ""}<button class="alt" data-act="sheet-off">Done</button></div>`
   }
   if (s.kind === "activity") {
@@ -556,7 +561,7 @@ function sheetHTML(s) {
   const rows = Object.entries(shares).map(([key, r]) => r.op === "follow"
     ? `<div class="row">${icon("shared")}<div class="body"><div class="name">${esc(r.name)}</div><div class="meta">followed · ${esc(new URL(r.host).host)}</div></div>
         <button class="alt" data-act="go-path" data-path="/Shared">Open</button><button class="alt" data-act="unshare" data-key="${esc(key)}">Unfollow</button></div>`
-    : `<div class="row">${icon("share")}<div class="body"><div class="name">${esc(shareName(r))}</div><div class="meta" data-stats="${esc(r.sid)}">${expiryText(r)}${r.pw ? " · password" : ""}</div></div>
+    : `<div class="row">${icon("share")}<div class="body"><div class="name">${esc(shareName(r))}</div><div class="meta" data-stats="${esc(r.sid)}">${shareMeta(r)}</div></div>
         <button class="alt" data-act="share-open" data-sid="${esc(r.sid)}">Link</button><button class="alt" data-act="unshare" data-key="${esc(key)}">Delete</button></div>`)
   return `<h2>Shares</h2>
     ${rows.join("") || `<div class="meta">No links yet. Open a folder and tap the share icon, or share a file from its preview.</div>`}
@@ -665,15 +670,16 @@ async function fillShareStats(root) {
     try {
       const st = await drive.api(`/share?id=${el.dataset.stats}`)
       if (!el.isConnected) return
-      el.textContent = `${el.textContent} · ${st.visits} visit${st.visits === 1 ? "" : "s"} · ${st.devices} device${st.devices === 1 ? "" : "s"}${st.last ? ` · ${ago(st.last)}` : ""}`
+      const devices = st.uses ? `${st.used} of ${st.uses} device${st.uses === 1 ? "" : "s"}` : `${st.devices} device${st.devices === 1 ? "" : "s"}`
+      el.textContent = `${el.textContent} · ${st.visits} visit${st.visits === 1 ? "" : "s"} · ${devices}${st.last ? ` · ${ago(st.last)}` : ""}`
     } catch (e) { if (el.isConnected) el.textContent = e.status === 404 ? "missing on the authorizer" : el.textContent }
   }
 }
 
-async function doShare(src, { exp, password }) {
+async function doShare(src, opts) {
   dispatch({ type: "busy", text: "Sharing…" })
   try {
-    const rec = await drive.share(src, { exp, password }, owned)
+    const rec = await drive.share(src, opts, owned)
     applyRec(owned, rec)
     dispatch({ type: "sheet", sheet: { kind: "share", src, rec } })
   } catch (e) { alert(e.message) }
@@ -2293,7 +2299,8 @@ function onAct(t) {
   if (act === "sheet-off") { dispatch({ type: "sheet", sheet: null }); return }
   if (act === "share-create") {
     const days = Number(document.getElementById("sh-exp").value)
-    doShare(state.sheet.src, { exp: days ? Date.now() + days * 864e5 : null, password: document.getElementById("sh-pw").value })
+    const uses = Number(document.getElementById("sh-uses").value)
+    doShare(state.sheet.src, { exp: days ? Date.now() + days * 864e5 : null, uses: uses || null, password: document.getElementById("sh-pw").value })
     return
   }
   if (act === "share-copy") {
@@ -2384,10 +2391,7 @@ if (linkSid) {
   try {
     await drive.recover(bootCode)
     stripCodeParam()
-    state.session = "unlocked"
-    state.lockErr = ""
-    state.code = ""
-    await boot()
+    await finishUnlock()
     if (deckQ.has("scene")) paintScene(deckQ) // a ?code= link is a demo or a deck: never offer a passkey there
   } catch (e) {
     stripCodeParam()
@@ -2399,7 +2403,10 @@ if (linkSid) {
   render() // the deck's lock frame: no session restore, no auto-unlock
 } else if (await drive.restore()) {
   state.session = "unlocked"
+  state.busy = "Loading…"
+  render()
   try { await boot() } catch {} // offline/expired: cached paint stands, 401 locks via drive-lock
+  state.busy = ""
   render()
 } else {
   render()

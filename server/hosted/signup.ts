@@ -3,13 +3,13 @@
 // link by redirecting to it. The payer invites from the drive: `/join/<payer>?invite=` is the
 // same page for the same `create`. Stripe is the registry: `subscription.metadata.handle`
 // finds the account again on a reload, the webhook and the monthly meter. No table.
-import { CLAIM_MS, handleOf, same, type Env, type Household } from "./account"
+import { CLAIM_MS, GRACE_MS, handleOf, same, type Env, type Household } from "./account"
 import { createAccount, err, fail, hetzner, rand, removeAccount, statusOf, type Created, type Hetzner } from "./fleet"
 import html from "./signup.html"
 
 export type SignupEnv = Env & { HETZNER_TOKEN?: string; STRIPE_KEY?: string; STRIPE_WEBHOOK_SECRET?: string }
 type Price = { id: string; recurring: { interval: string; usage_type: string } | null }
-type Sub = { id: string; status: string; customer: string; metadata: Record<string, string>; items: { data: { price: Price }[] } }
+type Sub = { id: string; status: string; customer: string; ended_at: number | null; metadata: Record<string, string>; items: { data: { price: Price }[] } }
 type Session = { id: string; status: string; subscription: Sub | null }
 type Event = { type: string; data: { object: Sub } } // the webhook body, signed by Stripe
 const LIVE = ["trialing", "active", "past_due"]
@@ -18,7 +18,7 @@ const TB = 2 ** 40
 
 type Stripe = {
   session(id: string): Promise<Session>
-  households(): Promise<Sub[]>
+  households(status: "live" | "canceled"): Promise<Sub[]>
   adopt(sub: Sub, handle: string): Promise<void>
   portal(customer: string, back: string): Promise<string>
   meter(customer: string, tb: number, month: string): Promise<unknown>
@@ -36,12 +36,12 @@ function stripe(key: string): Stripe {
   }
   return {
     session: (id: string) => api<Session>("GET", `/checkout/sessions/${encodeURIComponent(id)}?expand[]=subscription`),
-    // Every live subscription that pays for an account (the Stripe account also bills other products).
-    async households(): Promise<Sub[]> {
+    // Every subscription that pays (or paid) for an account; the Stripe account also bills other products.
+    async households(status: "live" | "canceled"): Promise<Sub[]> {
       const out: Sub[] = []
       for (let after = ""; ;) {
-        const page = await api<{ data: Sub[]; has_more: boolean }>("GET", `/subscriptions?status=all&limit=100${after && `&starting_after=${after}`}`)
-        out.push(...page.data.filter((s) => s.metadata.handle && LIVE.includes(s.status)))
+        const page = await api<{ data: Sub[]; has_more: boolean }>("GET", `/subscriptions?status=${status === "live" ? "all" : "canceled"}&limit=100${after && `&starting_after=${after}`}`)
+        out.push(...page.data.filter((s) => s.metadata.handle && (status === "canceled" || LIVE.includes(s.status))))
         if (!page.has_more) return out
         after = page.data.at(-1)!.id
       }
@@ -138,13 +138,18 @@ async function dissolve(env: Env, hz: Hetzner, payer: string, forget: (handle: s
   for (const m of [...hh.members, payer]) await removeAccount(env, hz, m, forget).catch((e) => { if (statusOf(e) !== 404) throw e })
 }
 
-// `POST /stripe`: the subscription ended (trial without a card, cancellation, dunning gave up) → the household goes.
-async function webhook(env: SignupEnv, hz: Hetzner, req: Request, forget: (handle: string) => void): Promise<Response> {
+// `POST /stripe`: the subscription ended (trial without a card, cancellation, dunning gave up) → the household
+// turns read-only at once; `reap` drops it GRACE_MS later.
+async function webhook(env: SignupEnv, req: Request): Promise<Response> {
   const body = await req.text()
   if (!env.STRIPE_WEBHOOK_SECRET || !(await signed(req, body, env.STRIPE_WEBHOOK_SECRET))) throw err(401, "bad signature")
   const ev: Event = JSON.parse(body)
   const handle = handleOf(`/${ev.data.object.metadata?.handle ?? ""}`)
-  if (ev.type === "customer.subscription.deleted" && handle) await dissolve(env, hz, handle, forget)
+  if (ev.type === "customer.subscription.deleted" && handle) {
+    const at = (ev.data.object.ended_at ?? Date.now() / 1000) * 1000
+    const payer = env.AUTHZ.get(env.AUTHZ.idFromName(handle))
+    for (const h of [handle, ...(await payer.household()).members]) await env.AUTHZ.get(env.AUTHZ.idFromName(h)).end(at)
+  }
   return Response.json({ received: true })
 }
 
@@ -156,7 +161,7 @@ async function members(env: SignupEnv, hh: Household, handle: string): Promise<R
     return { handle: h, usage: await a.usage().catch(() => null), claimed: (await a.claim()) === null }
   }))
   const invites = Object.entries(hh.invites).filter(([, i]) => !i.handle && Date.now() - i.at <= CLAIM_MS).map(([token, i]) => ({ url: `https://${env.APEX}/join/${handle}?invite=${token}`, at: i.at }))
-  return Response.json({ plan: !!hh.plan, members: people, invites })
+  return Response.json({ plan: !!hh.plan, ended: hh.ended, members: people, invites })
 }
 
 // Owner routes under `/<handle>/…`: a live session of that account, checked by its DO.
@@ -195,7 +200,7 @@ export async function signup(req: Request, env: Env, url: URL, forget: (handle: 
     if (handle && rest) return await household(se, hz, st, req, handle, rest, forget)
     const [, top] = url.pathname.split("/")
     if (top === "join") return await join(se, hz, req, url)
-    if (top === "stripe" && req.method === "POST") return await webhook(se, hz, req, forget)
+    if (top === "stripe" && req.method === "POST") return await webhook(se, req)
     if (!st) throw err(503, "STRIPE_KEY not set")
     if (top === "welcome") return await welcome(se, hz, st, req, url)
     throw err(404, "no such route")
@@ -208,12 +213,26 @@ export async function meter(env: Env): Promise<void> {
   if (!se.STRIPE_KEY) return
   const st = stripe(se.STRIPE_KEY)
   const month = new Date().toISOString().slice(0, 7)
-  for (const sub of await st.households()) {
+  for (const sub of await st.households("live")) {
     const payer = env.AUTHZ.get(env.AUTHZ.idFromName(sub.metadata.handle!))
     const hh = await payer.household()
     let bytes = 0
     for (const h of [sub.metadata.handle!, ...hh.members]) bytes += (await env.AUTHZ.get(env.AUTHZ.idFromName(h)).usage().catch(() => null))?.bytes ?? 0
     const tb = Math.max(0, Math.ceil(bytes / TB) - 1)
     if (tb) await st.meter(sub.customer, tb, month)
+  }
+}
+
+// Daily: households whose subscription ended GRACE_MS ago are dropped — members first, then the payer.
+export async function reap(env: Env): Promise<void> {
+  const se = env as SignupEnv
+  if (!se.STRIPE_KEY || !se.HETZNER_TOKEN) return
+  const st = stripe(se.STRIPE_KEY)
+  const hz = hetzner(se.HETZNER_TOKEN)
+  for (const sub of await st.households("canceled")) {
+    const handle = sub.metadata.handle!
+    if (!sub.ended_at || Date.now() - sub.ended_at * 1000 < GRACE_MS) continue
+    if (!(await env.AUTHZ.get(env.AUTHZ.idFromName(handle)).route(handle))) continue // gone already
+    await dissolve(env, hz, handle, () => {})
   }
 }
