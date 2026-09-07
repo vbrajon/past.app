@@ -12,4 +12,5 @@
         <item name="android:enforceNavigationBarContrast">false</item>
         <item name="android:windowBackground">#efece6</item>
     </style>
+    <color name="ic_launcher_bg">#0B0B0B</color>
 </resources>
