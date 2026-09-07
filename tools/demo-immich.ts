@@ -28,11 +28,8 @@ const immich = async (path: string, init: RequestInit = {}) => {
 await drive.recover(CODE)
 const state = await drive.loadDrive()
 const entries = state.entries as Record<string, { path: string }>
-// The deck seed painted /Photos with placeholder entries (ids p<n>, no object behind them): real photos replace them.
-const fake = Object.keys(entries).filter((id) => !/^[0-9a-f]{32}$/.test(id) && entries[id]!.path.startsWith("/Photos/"))
-if (fake.length) { await drive.journal({ op: "rm", ids: fake }); for (const id of fake) delete entries[id] }
 const have = new Set(Object.values(entries).map((e) => e.path))
-console.log(`demo drive: ${have.size} entries (${fake.length} placeholders dropped); importing up to ${COUNT} photos`)
+console.log(`demo drive: ${have.size} entries; importing up to ${COUNT} photos`)
 
 const pathOf = (a: Asset) => {
   const d = new Date(a.fileCreatedAt)

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Privacy — Past</title>
+  <link rel="stylesheet" href="site.css" />
+  <link rel="stylesheet" href="doc.css" />
+</head>
+<body>
+  <main class="doc">
+    <a class="back" href="/">← past.app</a>
+    <h1>Privacy</h1>
+    <p class="meta">Version 1 · effective [launch date] · <a href="terms.html">Terms</a> · <a href="legal.html">Legal notice</a></p>
+
+    <div class="tldr">
+      <p><b>In short.</b> Your files, photos, file names and folders are encrypted on your device with keys we never have. What we can see: your handle, your billing details at Stripe, the size and number of your encrypted objects, when they move, and the technical logs any web service has. No analytics, no advertising, no sale of data.</p>
+    </div>
+
+    <h2>1. Controller</h2>
+    <p>[Name], sole trader, [address], France — <a href="mailto:hello@past.app">hello@past.app</a>. See the <a href="legal.html">legal notice</a>.</p>
+
+    <h2>2. What we cannot see</h2>
+    <p>Every file, photo, thumbnail, file name, folder name and search index is encrypted on your device before upload, with keys derived from your passkey (WebAuthn PRF) or your recovery code. The servers store and move ciphertext only. We have no way to decrypt it, and no key escrow exists.</p>
+
+    <h2>3. What we process</h2>
+    <table>
+      <tr><th>Data</th><th>Why</th><th>Where</th><th>Kept</th></tr>
+      <tr><td>Your handle; the handles of household members; invitation links</td><td>Running your account (contract)</td><td>Cloudflare Durable Objects</td><td>Until the account is deleted</td></tr>
+      <tr><td>Passkey public keys, credential IDs, device labels; the encrypted key envelopes they unlock</td><td>Signing you in (contract)</td><td>With your encrypted data</td><td>Until revoked or the account is deleted</td></tr>
+      <tr><td>Encrypted objects: their size, count, timestamps, access patterns</td><td>Storing and serving your drive, measuring storage for billing (contract)</td><td>Hetzner Online GmbH, Germany; served through Cloudflare</td><td>Until deleted by you, or 30 days after the subscription ends; server snapshots 30 days</td></tr>
+      <tr><td>Email, card details, billing address, country, invoices</td><td>Payment (contract), accounting (legal obligation)</td><td>Stripe. We see the email, the customer and subscription IDs, never the card number</td><td>Invoices 10 years (French commercial law)</td></tr>
+      <tr><td>Share links: visit count, read count, coarse device type of visitors</td><td>Showing you how your links are used (contract)</td><td>Cloudflare Durable Objects</td><td>Until the link is deleted or expires</td></tr>
+      <tr><td>Technical logs: IP address, user agent, URL, timestamp, status</td><td>Security, abuse prevention, debugging (legitimate interest)</td><td>Cloudflare</td><td>Short-lived; Cloudflare's standard retention</td></tr>
+      <tr><td>Emails you send us</td><td>Support (legitimate interest)</td><td>Our mailbox</td><td>3 years after the last exchange</td></tr>
+    </table>
+
+    <h2>4. Cookies</h2>
+    <p>Two functional cookies, no consent needed: <code>handle</code> remembers which drive this device opens; <code>claim</code> carries a one-time signup or invitation token for the first passkey. Stripe sets its own cookies on its checkout and billing pages. No analytics or advertising cookies, no trackers.</p>
+
+    <h2>5. Processors and transfers</h2>
+    <ul>
+      <li><b>Hetzner Online GmbH</b> (Gunzenhausen, Germany) — storage of encrypted data. EU.</li>
+      <li><b>Cloudflare, Inc.</b> (San Francisco, USA) — network, application code, account state. Encrypted data transits through Cloudflare's edge; account metadata is stored in Cloudflare's Durable Objects. Transfers are covered by the EU–US Data Privacy Framework and Cloudflare's standard contractual clauses.</li>
+      <li><b>Stripe Payments Europe, Ltd.</b> (Dublin, Ireland) — payments; Stripe's own privacy policy applies to the data you enter at checkout.</li>
+    </ul>
+    <p>We do not sell data and we do not share it with anyone else, except when the law requires it. Since your content is encrypted with your keys, a legal request can only obtain the metadata listed above.</p>
+
+    <h2>6. Your rights</h2>
+    <p>Under the GDPR you may access, correct, delete and export your data, object to or restrict processing, and withdraw consent where it applies. Most of this is in your hands: download your files from the app; delete your account by cancelling the subscription, which deletes the encrypted data within 30 days. For anything else, write to <a href="mailto:hello@past.app">hello@past.app</a>. You may complain to the CNIL (<a href="https://www.cnil.fr">cnil.fr</a>) or to your local authority.</p>
+
+    <h2>7. Security</h2>
+    <p>Encryption on your device, passkeys instead of passwords, and a storage server that never talks to a client. If we learn of a breach affecting your data, we notify you and the authorities as the law requires. A breach of our servers exposes ciphertext and the metadata above, not your files.</p>
+
+    <h2>8. Changes</h2>
+    <p>We update this page when the processing changes, and tell you by email or in the app when a change matters.</p>
+  </main>
+</body>
+</html>
