@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Past — Your photos. Nobody else's.</title>
-  <meta name="description" content="Past is an end-to-end encrypted drive for your photos and files. Encrypted on your phone, stored in Germany or self-hosted. 1 TB for $4 a month." />
+  <title>Past — The private cloud for your photos and files.</title>
+  <meta name="description" content="Better prices, better privacy, better search. Photos and files encrypted on your phone, stored in Germany or self-hosted. 1 TB for $4 a month." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet" />
@@ -15,20 +15,21 @@
     <nav id="nav-b" class="sticky">
       <div class="left">
         <a class="brand" href="#top"><svg><use href="#g-past"/></svg>Past</a>
-        <div class="links"><a href="#files">Drive</a><a href="#photos">Photos</a><a href="https://copy.past.app/">Copy</a></div>
+        <div class="links"><a href="#files">Drive</a><a href="#photos">Photos</a><a href="https://copy.past.app/">Copy</a><span class="sep">/</span><a href="#price">Pricing</a></div>
       </div>
       <div class="right"><a class="btn ghost sm icon" href="https://github.com/vbrajon/drive" title="GitHub"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a><a class="btn ghost sm" href="https://drive.past.app/">Sign in</a><a class="btn blue sm" data-cta href="https://buy.stripe.com/test_4gM4gscWT8zpaNmgMo18c02">Start now</a></div>
     </nav>
 
-    <header id="hero-f" class="hero center">
+    <header id="hero" class="hero center">
       <div>
-        <h1><s>iCloud</s> <s>Google Photos</s><br>Past.</h1>
-        <p class="sub">Half the price. Same camera roll backup. Same Files app. Except nobody can read it, and you can leave with a copy.</p>
-        <div class="cta"><a class="btn blue" data-cta href="#cta-d">1 TB, $4/mo</a><a class="btn ghost" data-demo target="_blank" rel="noopener">Try now ↗</a></div>
+        <h1>The private cloud<br>for your photos and files.</h1>
+        <p class="sub">Better <a href="#price">prices</a>, better <a href="#privacy">privacy</a>, every <a href="#platforms">platform</a>.</p>
+        <div class="cta"><a class="btn blue" data-cta href="#price">1 TB, $4/mo</a><a class="btn ghost" data-demo target="_blank" rel="noopener">Try the demo ↗</a></div>
       </div>
     </header>
 
-    <section id="devices-a" class="devices-live" data-journey>
+    <section id="platforms" class="devices-live" data-journey>
+      <h3 class="h3">Every platform.<span>iPhone, Android, any browser. Same drive, same folders.</span></h3>
       <div class="journey">
         <div class="pages"></div>
         <span class="sep"></span>
@@ -46,63 +47,57 @@
       </div>
     </section>
 
-    <section id="photos-b">
-      <h3 class="h3">Everything Google Photos does.<span>On your device instead of theirs.</span></h3>
-      <div class="grid g4">
-        <div class="card"><h5 class="mono">Backup</h5><p>Every 6 h while the app is open. New photos only.</p></div>
-        <div class="card"><h5 class="mono">Free up</h5><p>Deletes local copies older than 30 days, only after re-verifying each on the drive.</p></div>
-        <div class="card"><h5 class="mono">Search</h5><p>“boat at sunset”, as you type. Or a photo, and the ones like it. On your device.</p></div>
-        <div class="card"><h5 class="mono">Text</h5><p>Words in your photos: receipts, boards, signs. Read on your device.</p></div>
-      </div>
+    <section id="privacy">
+      <h3 class="h3">Better privacy.<span>Nobody can read your photos. Not even us.</span></h3>
+      <p class="lines">Every photo is encrypted on your phone before it leaves.<br>The keys stay on your device. We never have them.<br>Unlock with Face ID. No password to forget, none to leak.<br>Stored in Germany, or on your own disk.</p>
     </section>
 
-    <section id="leave-a">
-      <h3 class="h3">Leaving takes an afternoon.<span>Not a weekend.</span></h3>
+    <section id="search">
+      <h3 class="h3">Better search.<span>Everything Google Photos does. On your device instead of theirs.</span></h3>
+      <dl class="facts">
+        <dt>Search</dt><dd>“boat at sunset”, as you type. Search runs on your phone, nothing leaves it.</dd>
+        <dt>Similar</dt><dd>Tap a photo. Get the ones like it.</dd>
+        <dt>Text</dt><dd>Words in your photos: receipts, signs, whiteboards. Found.</dd>
+        <dt>Backup</dt><dd>Every new photo, every 6 hours. Automatic.</dd>
+        <dt>Free up</dt><dd>Your phone keeps 30 days. The drive keeps everything.</dd>
+        <dt>Share</dt><dd>A link, a password if you want. Revoke any time.</dd>
+        <dt>Undo</dt><dd>30 days of history. Deleted Tuesday, back Friday.</dd>
+      </dl>
+    </section>
+
+    <section id="leave">
+      <h3 class="h3">Switch in an afternoon.<span>Three steps.</span></h3>
       <div class="steps">
-        <div><div class="n">1</div><h5>Ask Google or Apple for your files</h5><p>Takeout at Google. Export from Photos on the Mac. Both give you folders of originals.</p></div>
-        <div><div class="n">2</div><h5>Drop them in Past</h5><p>Zips are read in the browser, encrypted on your device, uploaded. Stop and drop again; what's there is skipped.</p></div>
-        <div><div class="n">3</div><h5>Turn the old one off</h5><p>Your phone now backs up to Past. Turn iCloud Photos off.</p></div>
+        <div><div class="n">1</div><h5>Get your files</h5><p>Google: Takeout.<br>Apple: Export from Photos on the Mac.</p></div>
+        <div><div class="n">2</div><h5>Drop them in Past</h5><p>Zips open in the browser.<br>Encrypted on your device.<br>Stop any time, drop again. Nothing is lost.</p></div>
+        <div><div class="n">3</div><h5>Turn the old one off</h5><p>Your phone now backs up to Past.<br>Cancel iCloud. Cancel Google One.</p></div>
       </div>
     </section>
 
-    <section id="leave-b">
-      <h3 class="h3">Easy in. Easy out.<span>Both matter.</span></h3>
-      <div class="grid g3">
-        <div class="card"><h5>From Google</h5><p>Drop the Takeout zips in the browser. Read locally, encrypted, resumable. A 96 GB library is an afternoon.</p><div class="art"><img src="img/docker-3a.png" alt=""></div></div>
-        <div class="card"><h5>From iCloud</h5><p>Export originals from Photos on the Mac, drop the folder. Same importer, same afternoon.</p><div class="art"><img src="img/docker-2a.png" alt=""></div></div>
-        <div class="card"><h5>Out of Past</h5><p>Your files are plain objects in a store. Copy the bucket. No export request, no 48-hour wait.</p>
-          <div class="term"><div class="dots"><i></i><i></i><i></i></div>
-    <pre>$ past import ~/Downloads/takeout-*.zip
-    7 zips · 8,412 photos · 1,231 videos · 96 GB
-    sealed on this Mac · 4 uploads at a time
-    <span class="g">████████████░░░░░░░░</span> 61 %   resumable</pre></div>
-        </div>
-      </div>
+    <section id="open">
+      <h3 class="h3">Open source. Self-hostable.<span>Read every line. Run it on your own disk.</span></h3>
+      <p class="lines">The whole thing is on GitHub.<br>Host it on S3, WebDAV, or a disk in your closet.<br>Same app, same keys, your server.<br>Or let us host it. Germany, $4 a month.</p>
+      <div class="cta" style="margin-top:32px"><a class="btn ghost" href="https://github.com/vbrajon/drive">GitHub ↗</a></div>
     </section>
 
-    <section id="share-a">
-      <h3 class="h3">Share a folder. Keep the keys.</h3>
-      <div class="grid g3">
-        <div class="card"><h5>A link</h5><p>The key rides in the link after <code>#</code>; the host never receives it. It sees an id and the reader's IP, nothing else.</p><div class="art"><img src="img/loop.png" alt=""></div></div>
-        <div class="card"><h5>A password</h5><p>Optional. The link alone opens nothing.</p><div class="art"><img src="img/cube-green.png" alt=""></div></div>
-        <div class="card"><h5>A follow</h5><p>Paste someone's link into your drive; it appears under <code>/Shared</code>, read-only, kept fresh.</p>
-          <div class="term" style="margin-top:auto"><div class="dots"><i></i><i></i><i></i></div><pre>$ past share Photos/2024/Corsica --password
-    <span class="g">https://drive.past.app/s/8f3a2c#k=…</span>
-    expires: never   readers: 0</pre></div></div>
+    <section id="price">
+      <h3 class="h3">Better prices.<span>$4 for the terabyte. Apple and Google make you buy two, at $9.99.</span></h3>
+      <div class="compare">
+        <div class="row hd"><div></div><div class="us">Past</div><div>iCloud+</div><div>Google One</div></div>
+        <div class="row"><div>1 TB</div><div class="ok us">$4 / mo</div><div class="no">No such plan</div><div class="no">No such plan</div></div>
+        <div class="row"><div>2 TB</div><div class="ok us">$8 / mo</div><div>$9.99 / mo</div><div>$8.33 / mo</div></div>
+        <div class="row"><div>People</div><div class="ok us">10, each their own drive</div><div>6, one shared pool</div><div>6, one shared pool</div></div>
+        <div class="row"><div>Can they read it</div><div class="ok us">No</div><div class="no">Yes, unless ADP</div><div class="no">Yes</div></div>
+        <div class="row"><div>Leaving</div><div class="ok us">Download, any day</div><div class="no">By hand</div><div class="no">Takeout, 48 h</div></div>
       </div>
-    </section>
-
-    <div id="cta-d" class="cta-wide">
-      <h2>1 TB, $4/mo.</h2>
-      <p>Up to ten people, each with their own keys. 30 days free, card required, so we never have to ask twice.</p>
-      <div class="cta plans2">
+      <div class="cta plans2" style="margin-top:40px">
         <div class="plan"><a class="btn blue" href="https://buy.stripe.com/test_4gM4gscWT8zpaNmgMo18c02">$4/mo</a><span class="badge">yearly · $48</span></div>
         <div class="plan"><a class="btn ghost" href="https://buy.stripe.com/test_dRmaEQ3mj16X6x6gMo18c03">$5/mo</a><span class="badge">monthly</span></div>
       </div>
-      <p class="fine">Per terabyte, all your accounts together. Above 1 TB, $4 more per TB.</p>
-    </div>
+      <p class="fine" style="text-align:center">30 days free. Card required, so we ask once.<br>Above 1 TB, $4 more per TB. All your people together.</p>
+    </section>
 
-    <footer id="footer-b" style="margin-top:0;padding:28px 0">
+    <footer id="footer-b" style="padding:28px 0">
       <div style="display:flex;justify-content:space-between;align-items:center;font-family:var(--mono);font-size:11px;color:var(--muted)">
         <a class="brand" href="#top" style="font-size:16px;color:var(--fg)"><svg style="width:18px;height:18px"><use href="#g-past"/></svg>Past</a>
         <span>© 2026 Past &nbsp;·&nbsp; <a href="privacy.html">Privacy</a> &nbsp;·&nbsp; <a href="terms.html">Terms</a> &nbsp;·&nbsp; <a href="legal.html">Legal</a></span>
