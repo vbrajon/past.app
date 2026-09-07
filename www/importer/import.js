@@ -99,9 +99,10 @@ async function sidecarMeta(blob, e) {
 }
 
 // ---- DRV1 seal from a stream: sealed 64 KiB chunks become Blob parts, so a
-// multi-GB video never lives in memory (browsers spill big Blobs to disk) ----
+// multi-GB video never lives in memory (browsers spill big Blobs to disk). The same pass
+// yields `h`, the plaintext sha-256 ----
 async function sealStream(drv, stream) {
-  const ctx = await drv.beginSeal()
+  const ctx = await drv.beginSeal(), hash = drv.sha256()
   const parts = [ctx.header]
   const reader = stream.getReader()
   let buf = new Uint8Array(drv.CHUNK), fill = 0, size = 0
@@ -109,6 +110,7 @@ async function sealStream(drv, stream) {
     const { done, value } = await reader.read()
     if (done) break
     size += value.length
+    hash.update(value)
     for (let o = 0; o < value.length;) {
       if (fill === drv.CHUNK) { // full and more data exists → non-final
         parts.push(await drv.sealChunk(ctx, buf, false))
@@ -122,19 +124,28 @@ async function sealStream(drv, stream) {
     }
   }
   parts.push(await drv.sealChunk(ctx, buf.subarray(0, fill), true))
-  return { sealed: new Blob(parts), size }
+  return { sealed: new Blob(parts), size, k: ctx.key, h: hash.digest() }
+}
+async function hashStream(drv, stream) {
+  const hash = drv.sha256()
+  for await (const value of stream) hash.update(value)
+  return hash.digest()
 }
 
 // ---- plan: central directories only, no bytes read but sidecars — the preview is free ----
-// `items` still to bring in, in zip order: { blob, e, path, key?, meta?, restore? }. A path+size
+// `items` still to bring in, in zip order: { blob, e, path, key?, meta?, restore?, twins? }. A path+size
 // live on the drive is `present` (skipped); an album copy of a year-folder file is a `repeat`
 // (skipped); a path+size waiting in Trash is `restore`d — its object is still there within
-// retention, so the import is one journal record and zero bytes, like Restore in the app.
+// retention, so the import is one journal record and zero bytes, like Restore in the app. A size
+// shared with live entries that carry `h` names `twins`: the run hashes the zip entry once and
+// uploads nothing when the bytes match (renamed, moved, other year).
 // The rest of the plan is what importTakeout needs to run a subset of them.
 export async function planTakeout(drv, blobs) {
   const { entries, trash } = await drv.loadDrive()
   const byPath = new Map(Object.entries(entries).map(([id, e]) => [e.path, { id, size: e.size }]))
   const trashed = new Map(Object.entries(trash).map(([id, e]) => [`${e.path}:${e.size}`, { id, e }]))
+  const bySize = new Map() // size → live entries carrying h: the only candidates a hash can confirm
+  for (const e of Object.values(entries)) if (e.h) (bySize.get(e.size) ?? bySize.set(e.size, []).get(e.size)).push(e)
   const claimed = new Map(Object.values(entries).map((e) => [e.path, e.size])) // path → size, drive then plan
   const seen = new Set(Object.values(entries).filter((e) => e.path.startsWith("/photos/")).map((e) => `${e.path.split("/").pop()}:${e.size}`))
   const plan = [], albums = [], sidecars = new Map(), truncated = []
@@ -171,7 +182,11 @@ export async function planTakeout(drv, blobs) {
     claimed.set(it.path, it.e.size)
   }
   const items = plan.filter(({ e, path }) => byPath.get(path)?.size !== e.size)
-  for (const it of items) { const t = trashed.get(`${it.path}:${it.e.size}`); if (t) it.restore = t }
+  for (const it of items) {
+    const t = trashed.get(`${it.path}:${it.e.size}`)
+    if (t) it.restore = t
+    else if (bySize.has(it.e.size)) it.twins = bySize.get(it.e.size) // same bytes under another name? one read decides
+  }
   return { items, present: plan.length - items.length, repeats, sidecar, byPath }
 }
 
@@ -179,7 +194,7 @@ export async function planTakeout(drv, blobs) {
 export async function importTakeout(drv, plan, { items = plan.items, parallel = 4, onProgress = () => {} } = {}) {
   const { sidecar, byPath } = plan
   const errors = []
-  let done = 0, bytes = 0, restored = 0
+  let done = 0, bytes = 0, restored = 0, same = 0
   const t0 = Date.now()
   const run = async (it) => {
     const { blob, e, path } = it
@@ -189,16 +204,18 @@ export async function importTakeout(drv, plan, { items = plan.items, parallel = 
         await drv.journal({ op: "put", id: it.restore.id, ...old })
         byPath.set(path, { id: it.restore.id, size: old.size })
         restored++
+      } else if (it.twins && await hashStream(drv, await zipStream(blob, e)).then((h) => it.twins.some((t) => t.h === h))) {
+        same++ // the bytes are on the drive under another name: nothing to upload
       } else {
         const s = it.meta ? null : it.key && sidecar(it)
         const meta = it.meta ?? (s ? await sidecarMeta(s.blob, s.e) : {})
-        const { sealed, size } = await sealStream(drv, await zipStream(blob, e))
+        const { sealed, size, k, h } = await sealStream(drv, await zipStream(blob, e))
         const id = drv.randId()
         const r = await drv.xfer("PUT", `/o/${id}`, sealed)
         if (!r.ok) throw new Error(`PUT: ${r.status}`)
         const old = byPath.get(path)
         if (old) await drv.journal({ op: "rm", id: old.id })
-        await drv.journal({ op: "put", id, path, size, mtime: meta.t ?? e.mtime, ...meta })
+        await drv.journal({ op: "put", id, path, size, h, mtime: meta.t ?? e.mtime, k, ...meta })
         byPath.set(path, { id, size })
         bytes += size
       }
@@ -212,5 +229,5 @@ export async function importTakeout(drv, plan, { items = plan.items, parallel = 
   await Promise.all(Array.from({ length: Math.min(parallel, items.length) }, async () => {
     while (next < items.length) await run(items[next++])
   }))
-  return { imported: done - errors.length, restored, errors, bytes, seconds: (Date.now() - t0) / 1000 }
+  return { imported: done - errors.length - restored - same, restored, same, errors, bytes, seconds: (Date.now() - t0) / 1000 }
 }

@@ -60,6 +60,66 @@ const json = { enc: (v) => new TextEncoder().encode(JSON.stringify(v)), dec: (b)
 async function each(list, fn, n = 8) {
   for (let i = 0; i < list.length; i += n) await Promise.all(list.slice(i, i + n).map((x, j) => fn(x, i + j)))
 }
+// Streaming SHA-256: WebCrypto digests whole buffers only, and a video never is one. `h` on a
+// put record = sha-256 of the plaintext (b64u), the identity of the bytes inside the encrypted
+// index — dedup without the provider learning anything. Standard, so `shasum -a 256` agrees.
+const SHA_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+])
+export function sha256() {
+  const H = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19])
+  const W = new Uint32Array(64), block = new Uint8Array(64)
+  let fill = 0, total = 0
+  const rotr = (x, n) => (x >>> n) | (x << (32 - n))
+  const compress = (b, o) => {
+    for (let i = 0; i < 16; i++, o += 4) W[i] = (b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(W[i - 15], 7) ^ rotr(W[i - 15], 18) ^ (W[i - 15] >>> 3)
+      const s1 = rotr(W[i - 2], 17) ^ rotr(W[i - 2], 19) ^ (W[i - 2] >>> 10)
+      W[i] = W[i - 16] + s0 + W[i - 7] + s1
+    }
+    let [a, b2, c, d, e, f, g, h] = H
+    for (let i = 0; i < 64; i++) {
+      const t1 = (h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + SHA_K[i] + W[i]) | 0
+      const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b2) ^ (a & c) ^ (b2 & c))) | 0
+      h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b2; b2 = a; a = (t1 + t2) | 0
+    }
+    H[0] += a; H[1] += b2; H[2] += c; H[3] += d; H[4] += e; H[5] += f; H[6] += g; H[7] += h
+  }
+  return {
+    update(bytes) {
+      total += bytes.length
+      let o = 0
+      if (fill) {
+        const n = Math.min(64 - fill, bytes.length)
+        block.set(bytes.subarray(0, n), fill)
+        fill += n
+        o = n
+        if (fill < 64) return
+        compress(block, 0)
+        fill = 0
+      }
+      for (; o + 64 <= bytes.length; o += 64) compress(bytes, o)
+      if (o < bytes.length) { block.set(bytes.subarray(o)); fill = bytes.length - o }
+    },
+    digest() {
+      block[fill++] = 0x80
+      if (fill > 56) { block.fill(0, fill); compress(block, 0); fill = 0 }
+      block.fill(0, fill, 56)
+      const bits = total * 8
+      const dv = new DataView(block.buffer)
+      dv.setUint32(56, Math.floor(bits / 0x100000000))
+      dv.setUint32(60, bits % 0x100000000)
+      compress(block, 0)
+      const out = new Uint8Array(32)
+      for (let i = 0; i < 8; i++) new DataView(out.buffer).setUint32(i * 4, H[i])
+      return b64u.enc(out)
+    },
+  }
+}
 // The app may live under a path (`<base href="/vbrajon/">` set by a host): every authorizer
 // call and every per-account browser key carries it, so accounts share an origin safely.
 export const BASE = typeof document !== "undefined" ? new URL(document.baseURI).pathname.replace(/\/$/, "") : ""
@@ -569,7 +629,9 @@ export const drive = {
     const url = await this.sign("PUT", path)
     await this.nativeCall("tempPut", { id: tmpId, url: url.startsWith("http") ? url : location.origin + this.origin + url })
   },
+  // Resolves to { k: raw file key (b64u), h: sha-256 of the plaintext (b64u) }.
   async putReader(path, size, read) {
+    const hash = sha256()
     const ctx = await this.beginSeal()
     const n = Math.max(1, Math.ceil(size / this.CHUNK) || 1)
     if (this.hasFiles()) {
@@ -581,6 +643,7 @@ export const drive = {
         for (let i = 0; i < n; i++) {
           const want = size === 0 ? 0 : Math.min(this.CHUNK, size - o)
           const plain = want ? await read(o, want) : new Uint8Array()
+          hash.update(plain)
           o += plain.length
           await this.nativeCall("tempAppend", { id, body: this.b64enc(await this.sealChunk(ctx, plain, i === n - 1)) })
         }
@@ -588,20 +651,21 @@ export const drive = {
       } finally {
         await this.nativeCall("tempRm", { id }).catch(() => {})
       }
-      return ctx.key
+      return { k: ctx.key, h: hash.digest() }
     }
     const parts = [ctx.header]
     let o = 0
     for (let i = 0; i < n; i++) {
       const want = size === 0 ? 0 : Math.min(this.CHUNK, size - o)
       const plain = want ? await read(o, want) : new Uint8Array()
+      hash.update(plain)
       o += plain.length
       parts.push(await this.sealChunk(ctx, plain, i === n - 1))
     }
     const sealed = concat(...parts)
     const r = await this.xfer("PUT", path, sealed)
     if (!r.ok) throw new Error(`PUT ${path}: ${r.status}`)
-    return ctx.key
+    return { k: ctx.key, h: hash.digest() }
   },
   async rm(path) {
     const r = await this.xfer("DELETE", path)
@@ -621,12 +685,14 @@ export const drive = {
   // random names so writers never collide; index (.index) is a compacted cache, rebuilt
   // by replaying the journal. Objects live at opaque keys o/<id> (thumbs t/<id>).
   // Drive state = { entries, tomb, shares, trash }:
-  //   entries  id → { path, size, mtime, ph?, k?, tk? }
+  //   entries  id → { path, size, mtime, h?, ph?, k?, tk? } — h: sha-256 of the bytes (b64u), absent on shell writes for now
   //   tomb     path → deleted-at ms; mirrors (backup, folder sync) never resurrect these
   //   shares   sid → share record, follow:<sid> → follow record
   //   trash    id → entry + { at }: rm'd or superseded, restorable for RETENTION (objects stay put)
   RETENTION: 30 * 864e5,
   randId() { return hex(crypto.getRandomValues(new Uint8Array(16))) },
+  sha256,
+  hash(bytes) { const s = sha256(); s.update(bytes); return s.digest() },
   // Record a mutation: { op: "put"|"rm"|"mv"|"meta"|"share"|"unshare"|"follow"|"unfollow", ... } —
   // rm takes id or ids[], mv is a prefix rename { from, to } (objects stay put, only paths change).
   // Timestamped key (fixed-width ms → lexicographic order = time order).

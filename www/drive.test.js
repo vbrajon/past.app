@@ -2,7 +2,18 @@ import { afterAll, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { drive } from "./drive.js"
+import { drive, sha256 } from "./drive.js"
+
+// `h` must equal what any sha-256 tool says, whatever the chunking of the stream.
+test("sha256 streams like WebCrypto digests", async () => {
+  const ref = async (u8) => Buffer.from(await crypto.subtle.digest("SHA-256", u8)).toString("base64url")
+  for (const n of [0, 55, 56, 64, 65, 119, 65537, 300_001]) {
+    const data = crypto.getRandomValues(new Uint8Array(n))
+    const s = sha256()
+    for (let o = 0; o < n; o += 1 + (o % 97)) s.update(data.subarray(o, Math.min(n, o + 1 + (o % 97))))
+    expect([drive.hash(data), s.digest()]).toEqual([await ref(data), await ref(data)])
+  }
+})
 
 test("exists true on 200 and cancels body", async () => {
   let cancelled = false

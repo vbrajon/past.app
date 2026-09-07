@@ -703,21 +703,26 @@ async function upload(event) {
   event.target.value = ""
   if (!files.length) return
   let n = 0
+  const same = []
   if (readOnlyAt(state.path)) { alert("Shared folders are read-only"); return }
   for (const f of files) {
     dispatch({ type: "busy", text: `Encrypting ${++n}/${files.length}` })
     try {
       const bytes = new Uint8Array(await f.arrayBuffer())
+      const h = drive.hash(bytes)
+      const twin = Object.values(owned).find((e) => e.size === bytes.length && e.h === h)
+      if (twin) { same.push(`${f.name} = ${twin.path}`); continue }
       const when = f.lastModified || Date.now()
       const path = IMAGE.test(f.name)
         ? `/photos/${new Date(when).getFullYear()}/${f.name}`
         : `${state.path === "/" ? "" : state.path.replace(/\/$/, "")}/${f.name}`
       const entries = { ...owned }
-      applyRec(entries, await saveObject(bytes, path, when))
+      applyRec(entries, await saveObject(bytes, path, when, h))
       adopt(entries)
     } catch (e) { alert(`${f.name}: ${e.message}`); break }
   }
   dispatch({ type: "busy", text: "" })
+  if (same.length) alert(`Already on the drive, same bytes:\n${same.join("\n")}`)
 }
 
 // Decrypted-thumb cache (Cache API), namespaced by MK fingerprint like the index
@@ -945,8 +950,9 @@ async function saveIndex(entries, version) {
   try { await indexStore.put("/index", new Response(JSON.stringify({ entries, trash, version }))) } catch {}
 }
 
-// Journal carries the object keys (k, tk): a later share needs no head read.
-async function saveObject(bytes, path, mtime) {
+// Journal carries the object keys (k, tk): a later share needs no head read. `h` = sha-256 of
+// the bytes: the identity behind every dedup (upload, import), computed once here if not given.
+async function saveObject(bytes, path, mtime, h = drive.hash(bytes)) {
   const id = drive.randId()
   const k = await drive.put(`/o/${id}`, bytes)
   let ph, tk
@@ -960,7 +966,7 @@ async function saveObject(bytes, path, mtime) {
       tk = await drive.put(`/t/${id}`, new Uint8Array(await t.arrayBuffer()))
     } catch { ph = undefined } // undecodable here (HEIC…): thumb stays lazy
   }
-  const rec = { op: "put", id, path, size: bytes.length, mtime, k, ...(ph ? { ph, tk } : {}) }
+  const rec = { op: "put", id, path, size: bytes.length, h, mtime, k, ...(ph ? { ph, tk } : {}) }
   await drive.journal(rec)
   return rec
 }
@@ -982,7 +988,7 @@ function nativeReader(fileId) {
 
 async function saveStream(fileId, size, path, mtime) {
   const id = drive.randId()
-  const rec = { op: "put", id, path, size, mtime, k: await drive.putReader(`/o/${id}`, size, nativeReader(fileId)) }
+  const rec = { op: "put", id, path, size, mtime, ...(await drive.putReader(`/o/${id}`, size, nativeReader(fileId))) }
   await drive.journal(rec)
   return rec
 }
@@ -2144,7 +2150,7 @@ apps.import = {
       const { importTakeout } = await import("./importer/import.js")
       const r = await importTakeout(drive, plan, { items, onProgress: ({ done, total, bytes }) => progress(`Importing ${done}/${total} · ${pretty(bytes)}`) })
       await refreshDrive()
-      return `Imported ${r.imported} files · ${pretty(r.bytes)} in ${Math.round(r.seconds)} s.${r.restored ? `\n${r.restored} restored from Trash.` : ""}${failed(r.errors)}`
+      return `Imported ${r.imported} files · ${pretty(r.bytes)} in ${Math.round(r.seconds)} s.${r.restored ? `\n${r.restored} restored from Trash.` : ""}${r.same ? `\n${r.same} already on the drive under another name, same bytes.` : ""}${failed(r.errors)}`
     })
     return true
   },
