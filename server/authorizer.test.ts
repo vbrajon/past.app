@@ -297,6 +297,22 @@ test("share scope: GET on listed ids only, Range slices, expiry and revoke close
   expect(stats.last as number).toBeGreaterThan(Date.now() - 5000)
   expect((await fetch(`${base}/share?id=${sid}`, { headers: share })).status).toBe(401)
 
+  // Device cap: the first device opens the manifest (and again after a reload); a second one
+  // is refused; a re-POST (folder edit) keeps the admitted device; file GETs stay open.
+  const post = (body: object) => fetch(`${base}/share`, { method: "POST", headers: owner, body: JSON.stringify(body) })
+  expect((await post({ id: sid, ids: ["o/aaa"], uses: 0 })).status).toBe(400)
+  await post({ id: sid, ids: ["o/aaa"], uses: 1 })
+  const device = (ua: string) => (path: string) => fetch(`${base}/sign?method=GET&path=${path}`, { headers: { ...share, "user-agent": ua } })
+  const phone = device("phone"), laptop = device("laptop")
+  expect((await phone(`/share/${sid}`)).status).toBe(200)
+  expect((await phone(`/share/${sid}`)).status).toBe(200)
+  expect((await laptop(`/share/${sid}`)).status).toBe(410)
+  expect((await laptop("/o/aaa")).status).toBe(200)
+  await post({ id: sid, ids: ["o/aaa"], uses: 1 })
+  expect((await laptop(`/share/${sid}`)).status).toBe(410)
+  expect((await phone(`/share/${sid}`)).status).toBe(200)
+  expect(await (await fetch(`${base}/share?id=${sid}`, { headers: owner })).json()).toMatchObject({ uses: 1, used: 1 })
+
   await fetch(`${base}/share`, { method: "POST", headers: owner, body: JSON.stringify({ id: sid, ids: ["o/aaa"], exp: Date.now() - 1 }) })
   expect((await sign("GET", "/o/aaa")).status).toBe(410)
   expect((await fetch(`${base}/share?id=${sid}`, { method: "DELETE", headers: owner })).status).toBe(200)

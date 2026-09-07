@@ -771,7 +771,8 @@ export const drive = {
   },
   // Drive state: .index + journal delta on top. Truth ALWAYS comes from the store;
   // a client cache (other account, stale tab) must never seed compaction.
-  async loadDrive() {
+  // `onIndex(st)` fires once the index is in, before the delta: the app paints, the replay follows.
+  async loadDrive(onIndex) {
     const st = { entries: {}, tomb: {}, shares: {}, trash: {}, maintAt: "" }
     let version = ""
     let hadIndex = false
@@ -789,6 +790,7 @@ export const drive = {
       // error must NOT: the boot would compact a partial view over the real index.
       if ((e.status && e.status !== 404) || e instanceof TypeError) throw e
     }
+    if (hadIndex) onIndex?.(st)
     const delta = await this.journalSince(version)
     for (const [k, rec] of delta) { this.apply(st, rec, Number(k.split("-")[0]) || 0); version = k }
     // Heal duplicates compacted into .index before path uniqueness existed:
@@ -988,12 +990,12 @@ export const drive = {
     if (Object.keys(learned).length) await this.journal({ op: "meta", m: learned })
     const name = root ? root.split("/").pop() : "Shared"
     await this.put(`/share/${s.sid}`, json.enc({ name, files }), b64u.dec(s.wrap))
-    await this.api("/share", { method: "POST", body: JSON.stringify({ id: s.sid, ids: acl, exp: s.exp ?? null }) })
+    await this.api("/share", { method: "POST", body: JSON.stringify({ id: s.sid, ids: acl, exp: s.exp ?? null, uses: s.uses ?? null }) })
     this._shareSig[s.sid] = ids.join()
   },
-  async share(src, { exp = null, password = "" } = {}, entries) {
+  async share(src, { exp = null, password = "", uses = null } = {}, entries) {
     const key = b64u.enc(crypto.getRandomValues(new Uint8Array(32)))
-    const rec = { op: "share", sid: this.randId(), key, wrap: b64u.enc(await this.shareWrap(key, password)), src, ...(exp ? { exp } : {}), ...(password ? { pw: true } : {}) }
+    const rec = { op: "share", sid: this.randId(), key, wrap: b64u.enc(await this.shareWrap(key, password)), src, ...(exp ? { exp } : {}), ...(uses ? { uses } : {}), ...(password ? { pw: true } : {}) }
     await this.publishShare(rec, entries)
     await this.journal(rec)
     return rec

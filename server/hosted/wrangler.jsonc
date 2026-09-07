@@ -26,8 +26,9 @@
   //   STRIPE_WEBHOOK_SECRET — signing secret of the `https://past.app/stripe` endpoint (`customer.subscription.deleted`)
   // members.js is the app module the worker injects into the page: text, not a bundled import.
   "rules": [{ "type": "Text", "globs": ["**/*.html", "**/members.js"], "fallthrough": false }],
-  // First of the month, 06:00 UTC: terabytes beyond the first per household → Stripe meter `storage_tb_months`.
-  "triggers": { "crons": ["0 6 1 * *"] },
+  // First of the month, 06:00 UTC: terabytes beyond the first per household → Stripe meter `storage_tb_months` (worker.ts METER_CRON).
+  // Daily 07:00 UTC: households whose subscription ended 14 days ago are dropped.
+  "triggers": { "crons": ["0 6 1 * *", "0 7 * * *"] },
   "assets": {
     "directory": "../../www",
     "binding": "ASSETS",

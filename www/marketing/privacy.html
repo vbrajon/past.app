@@ -28,7 +28,7 @@
       <tr><th>Data</th><th>Why</th><th>Where</th><th>Kept</th></tr>
       <tr><td>Your handle; the handles of household members; invitation links</td><td>Running your account (contract)</td><td>Cloudflare Durable Objects</td><td>Until the account is deleted</td></tr>
       <tr><td>Passkey public keys, credential IDs, device labels; the encrypted key envelopes they unlock</td><td>Signing you in (contract)</td><td>With your encrypted data</td><td>Until revoked or the account is deleted</td></tr>
-      <tr><td>Encrypted objects: their size, count, timestamps, access patterns</td><td>Storing and serving your drive, measuring storage for billing (contract)</td><td>Hetzner Online GmbH, Germany; served through Cloudflare</td><td>Until deleted by you, or 30 days after the subscription ends; server snapshots 30 days</td></tr>
+      <tr><td>Encrypted objects: their size, count, timestamps, access patterns</td><td>Storing and serving your drive, measuring storage for billing (contract)</td><td>Hetzner Online GmbH, Germany; served through Cloudflare</td><td>Until deleted by you, or 14 days after the subscription ends (read-only meanwhile); server snapshots 30 days</td></tr>
       <tr><td>Email, card details, billing address, country, invoices</td><td>Payment (contract), accounting (legal obligation)</td><td>Stripe. We see the email, the customer and subscription IDs, never the card number</td><td>Invoices 10 years (French commercial law)</td></tr>
       <tr><td>Share links: visit count, read count, coarse device type of visitors</td><td>Showing you how your links are used (contract)</td><td>Cloudflare Durable Objects</td><td>Until the link is deleted or expires</td></tr>
       <tr><td>Technical logs: IP address, user agent, URL, timestamp, status</td><td>Security, abuse prevention, debugging (legitimate interest)</td><td>Cloudflare</td><td>Short-lived; Cloudflare's standard retention</td></tr>
@@ -47,7 +47,7 @@
     <p>We do not sell data and we do not share it with anyone else, except when the law requires it. Since your content is encrypted with your keys, a legal request can only obtain the metadata listed above.</p>
 
     <h2>6. Your rights</h2>
-    <p>Under the GDPR you may access, correct, delete and export your data, object to or restrict processing, and withdraw consent where it applies. Most of this is in your hands: download your files from the app; delete your account by cancelling the subscription, which deletes the encrypted data within 30 days. For anything else, write to <a href="mailto:hello@past.app">hello@past.app</a>. You may complain to the CNIL (<a href="https://www.cnil.fr">cnil.fr</a>) or to your local authority.</p>
+    <p>Under the GDPR you may access, correct, delete and export your data, object to or restrict processing, and withdraw consent where it applies. Most of this is in your hands: download your files from the app; delete your account by cancelling the subscription, which deletes the encrypted data 14 days after it ends. For anything else, write to <a href="mailto:hello@past.app">hello@past.app</a>. You may complain to the CNIL (<a href="https://www.cnil.fr">cnil.fr</a>) or to your local authority.</p>
 
     <h2>7. Security</h2>
     <p>Encryption on your device, passkeys instead of passwords, and a storage server that never talks to a client. If we learn of a breach affecting your data, we notify you and the authorities as the law requires. A breach of our servers exposes ciphertext and the metadata above, not your files.</p>

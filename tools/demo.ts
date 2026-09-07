@@ -11,20 +11,16 @@ const PORT = Number(process.env.PORT ?? 8091)
 const ORIGIN = `http://127.0.0.1:${PORT}`
 export const CODE = "1234-5678-9abc-def0-1234-5678-9abc-def0"
 
+// Files without bytes behind them, enough for the deck's Files scenes. Media come from demo-immich.ts: a
+// placeholder .mp4 would show up in Photos as a grey tile.
 function seedEntries() {
   const entries: Record<string, { o: string; path: string; size: number; mtime: number }> = {}
   let n = 0
-  for (let y = 2024; y >= 2019; y--) {
-    for (let m = 12; m >= 1; m--) {
-      const count = m === 7 ? 28 : 12
-      for (let d = 1; d <= count; d++) {
-        const id = "p" + n++
-        entries[id] = { o: id, path: `/Photos/${y}/${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}.jpg`, size: 1_800_000 + n * 97, mtime: Date.UTC(y, m - 1, d) }
-      }
+  for (const [folder, name, count] of [["Music", "track-%.mp3", 30], ["Notes", "note-%.md", 12]] as const) {
+    for (let i = 1; i <= count; i++) {
+      const id = "f" + n++
+      entries[id] = { o: id, path: `/${folder}/${name.replace("%", String(i).padStart(2, "0"))}`, size: 4096 * i, mtime: Date.now() - i * 86400000 }
     }
-  }
-  for (const [folder, count] of [["Archive", 48], ["Notes", 12], ["Music", 30], ["Videos", 9]] as const) {
-    for (let i = 1; i <= count; i++) entries["f" + n] = { o: "f" + n++, path: `/${folder}/item-${String(i).padStart(2, "0")}`, size: 4096 * i, mtime: Date.now() - i * 86400000 }
   }
   return entries
 }

@@ -151,7 +151,9 @@ export function cors(res: Response): Response {
 type Cred = { pub: string; envelope?: string; label: string; counter: number; at: number; proof?: string; rev?: number; for?: string }
 // Share ACL: the object ids one link may read. Keys travel in the link fragment and
 // never reach the authorizer — the host sees a group of opaque ids, nothing more.
-type Share = { ids: string[]; exp?: number; at: number }
+// `uses` caps the distinct devices (hashed ip+ua) that may open the manifest; `seen`
+// lives here, not in kv, so losing the trace cannot re-arm a one-device link.
+type Share = { ids: string[]; exp?: number; uses?: number; seen?: string[]; at: number }
 type ShareStats = { visits: number; reads: number; last: number; devices: Record<string, number> }
 const STATE_PATH = ".auth/state.json"
 const SHARE_PATH = (sid: string) => `.auth/share/${sid}.json`
@@ -323,15 +325,23 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
     const auth = req.headers.get("authorization") ?? ""
     if (!auth.startsWith("Share ")) { await session(req); return { allow() {}, async commit() {} } }
     const sid = auth.slice(6)
-    const ids = new Set((await shareOf(sid)).ids)
+    const s = await shareOf(sid)
+    const ids = new Set(s.ids)
     const st = (await kv.get<ShareStats>(`sh:${sid}`)) ?? { visits: 0, reads: 0, last: 0, devices: {} }
     const who = b64u.enc((await sha256(te.encode(`${req.headers.get("cf-connecting-ip") ?? "local"}\n${req.headers.get("user-agent") ?? ""}`))).slice(0, 6))
+    let admit = false
     return {
       allow(method, key) {
         if (method !== "GET" || !(key === `share/${sid}` || ids.has(key))) throw err(403, "outside share")
-        if (key === `share/${sid}`) st.visits++
+        if (key !== `share/${sid}`) return
+        if (s.uses && !s.seen?.includes(who)) {
+          if ((s.seen?.length ?? 0) >= s.uses) throw err(410, "share used up")
+          admit = true
+        }
+        st.visits++
       },
       async commit() {
+        if (admit) await store.put(SHARE_PATH(sid), te.encode(JSON.stringify({ ...s, seen: [...(s.seen ?? []), who] })))
         st.reads++
         st.last = Date.now()
         st.devices[who] = st.last
@@ -564,20 +574,28 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
             if (r.status === 404) throw err(404, "no such share")
             const s = await r.json() as Share
             const st = (await kv.get<ShareStats>(`sh:${sid}`)) ?? { visits: 0, reads: 0, last: 0, devices: {} }
-            return Response.json({ ids: s.ids.length, exp: s.exp ?? null, at: s.at, visits: st.visits, reads: st.reads, last: st.last, devices: Object.keys(st.devices).length })
+            return Response.json({ ids: s.ids.length, exp: s.exp ?? null, uses: s.uses ?? null, used: s.seen?.length ?? 0, at: s.at, visits: st.visits, reads: st.reads, last: st.last, devices: Object.keys(st.devices).length })
           }
           // Share ACL: the owner names the object ids a link may read (o/<id>, t/<id>);
-          // the sealed manifest share/<sid> is implied. Re-POST replaces the list.
+          // the sealed manifest share/<sid> is implied. Re-POST replaces the list and
+          // keeps the devices already admitted, so editing a shared folder never re-arms a link.
           case "POST /share": {
             await session(req)
-            const body = await req.json() as { id?: string; ids?: unknown; exp?: unknown }
+            const body = await req.json() as { id?: string; ids?: unknown; exp?: unknown; uses?: unknown }
             const sid = body.id ?? ""
             if (!SHARE_ID.test(sid)) throw err(400, "bad share id")
             if (!Array.isArray(body.ids)) throw err(400, "ids required")
             for (const k of body.ids) {
               if (typeof k !== "string" || !/^[ot]\//.test(k) || checkPath(`/${k}`).split("/").length !== 3) throw err(400, `bad id ${k}`)
             }
+            if (body.uses != null && !(Number.isInteger(body.uses) && (body.uses as number) > 0)) throw err(400, "bad uses")
             const share: Share = { ids: body.ids as string[], at: Date.now(), ...(body.exp ? { exp: Number(body.exp) } : {}) }
+            if (body.uses) {
+              share.uses = body.uses as number
+              const prev = await store.get(SHARE_PATH(sid))
+              const seen = prev.ok ? (await prev.json() as Share).seen : undefined
+              if (seen?.length) share.seen = seen
+            }
             await store.put(SHARE_PATH(sid), te.encode(JSON.stringify(share)))
             return Response.json({ ok: true })
           }

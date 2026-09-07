@@ -5,12 +5,13 @@ mock.module("./fleet.html", () => ({ default: "" }))
 mock.module("./signup.html", () => ({ default: "<title>{{title}}</title><h1>{{title}}</h1>{{body}}" })) // a wrangler Text rule in prod
 mock.module("./members.js", () => ({ default: "// members" }))
 // Dynamic on purpose: the mocks above must be registered before the modules resolve their imports.
-const { meter, signup } = await import("./signup")
+const { meter, reap, signup } = await import("./signup")
 const worker = (await import("./worker")).default
 
 // Stripe: one paid session on a yearly subscription, one incomplete; a metered yearly price. Hetzner: one box.
-const sub = { id: "sub_1", status: "trialing", customer: "cus_1", metadata: {} as Record<string, string>, items: { data: [{ price: { id: "price_year", recurring: { interval: "year", usage_type: "licensed" } } }] } }
+const sub = { id: "sub_1", status: "trialing", customer: "cus_1", ended_at: null as number | null, metadata: {} as Record<string, string>, items: { data: [{ price: { id: "price_year", recurring: { interval: "year", usage_type: "licensed" } } }] } }
 const stripe: string[] = []
+const canceled: (typeof sub)[] = []
 const hz: string[] = []
 let subs = [{ id: 1, name: "ann", username: "u7-sub1", server: "u7-sub1.box", home_directory: "ann" }]
 const realFetch = globalThis.fetch
@@ -28,6 +29,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (path === "/prices") return Response.json({ data: u.searchParams.get("lookup_keys[]") === "storage-tb-year" ? [{ id: "price_tb_year", recurring: { interval: "year", usage_type: "metered" } }] : [] })
     if (path === "/subscription_items") return Response.json({ id: "si_1" })
     if (path === "/billing_portal/sessions") return Response.json({ url: `https://billing.stripe.com/p/session/x?back=${encodeURIComponent(form!.return_url!)}` })
+    if (path === "/subscriptions" && u.searchParams.get("status") === "canceled") return Response.json({ data: canceled, has_more: false })
     if (path === "/subscriptions") return Response.json({ data: [sub, { id: "sub_other", status: "active", customer: "cus_2", metadata: {}, items: { data: [] } }, { ...sub, id: "sub_dead", status: "canceled" }], has_more: false })
     if (path === "/billing/meter_events") return Response.json({ identifier: form!.identifier })
     return new Response("no route", { status: 404 })
@@ -50,19 +52,20 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 }) as typeof fetch
 
 // Durable Objects as bags of state: what the worker tells them, and what they answer.
-type Fake = { placed: boolean; claim: boolean; owner: boolean; plan: unknown; payer: string | null; members: string[]; invites: Record<string, { at: number; handle?: string }>; usage: number }
+type Fake = { placed: boolean; claim: boolean; owner: boolean; plan: unknown; payer: string | null; members: string[]; invites: Record<string, { at: number; handle?: string }>; usage: number; ended: number | null }
 const dos: Record<string, Fake> = {}
-const at = (h: string): Fake => (dos[h] ??= { placed: false, claim: false, owner: false, plan: null, payer: null, members: [], invites: {}, usage: 0 })
+const at = (h: string): Fake => (dos[h] ??= { placed: false, claim: false, owner: false, plan: null, payer: null, members: [], invites: {}, usage: 0, ended: null })
 const env = {
   ASSETS: { fetch: async () => new Response(`<html><head><base href="/"></head><body><script type="module" src="app.js"></script></body></html>`, { headers: { "content-type": "text/html" } }) } as unknown as Fetcher,
   APEX: "past.app", HETZNER_TOKEN: "rw", STRIPE_KEY: "sk_test_x", STRIPE_WEBHOOK_SECRET: "whsec_x",
   AUTHZ: { idFromName: (n: string) => n, get: (h: string) => ({
     place: async (_p: unknown, o: { claim?: string }) => { Object.assign(at(h), { placed: true, claim: !!o.claim }) },
-    unplace: async () => { dos[h] = { ...at(h), placed: false, claim: false, plan: null, payer: null, members: [], invites: {} } },
+    unplace: async () => { dos[h] = { ...at(h), placed: false, claim: false, plan: null, payer: null, members: [], invites: {}, ended: null } },
+    end: async (t: number) => { at(h).ended = t },
     reclaim: async () => at(h).claim,
     claim: async () => (at(h).claim ? 1 : null),
     owner: async (auth: string) => at(h).owner && auth === "Bearer ok",
-    household: async () => ({ plan: at(h).plan, payer: at(h).payer, members: at(h).members, invites: at(h).invites }),
+    household: async () => ({ plan: at(h).plan, payer: at(h).payer, members: at(h).members, invites: at(h).invites, ended: at(h).ended }),
     setPlan: async (p: unknown) => { at(h).plan = p },
     invite: async (t: string) => { if (at(h).members.length >= 9) return false; at(h).invites[t] = { at: Date.now() }; return true },
     adopt: async (p: string) => { at(h).payer = p },
@@ -107,7 +110,7 @@ test("welcome: the paid session is the ticket; the handle is checked where Hetzn
 test("household: the owner invites, a link makes one member with its own drive and remembers who pays, remove drops both; members cannot invite", async () => {
   expect((await go("/pam/members")).status).toBe(401)
   dos.pam!.owner = true
-  expect(await (await go("/pam/members", { headers: owner })).json()).toEqual({ plan: true, members: [{ handle: "pam", usage: { bytes: 0, files: 1, at: 1 }, claimed: true }], invites: [] })
+  expect(await (await go("/pam/members", { headers: owner })).json()).toEqual({ plan: true, ended: null, members: [{ handle: "pam", usage: { bytes: 0, files: 1, at: 1 }, claimed: true }], invites: [] })
   const inv = await (await go("/pam/invite", { method: "POST", headers: owner })).json() as { url: string }
   expect(inv.url).toMatch(/^https:\/\/past\.app\/join\/pam\?invite=[\w-]{32}$/)
   expect((await (await go("/pam/members", { headers: owner })).json() as { invites: unknown[] }).invites).toEqual([{ url: inv.url, at: expect.any(Number) }])
@@ -155,8 +158,9 @@ async function signedHook(body: string, secret = "whsec_x", t = Math.floor(Date.
   return go("/stripe", { method: "POST", body, headers: { "stripe-signature": `t=${t},v1=${mac}` } })
 }
 
-test("webhook: Stripe's signature or nothing; a deleted subscription takes the payer and every member down", async () => {
-  const ended = JSON.stringify({ type: "customer.subscription.deleted", data: { object: { ...sub, metadata: { handle: "pam" } } } })
+test("webhook: Stripe's signature or nothing; a deleted subscription turns the household read-only; reap drops it once the grace is over", async () => {
+  const endedAt = Math.floor(Date.now() / 1000) - 3600
+  const ended = JSON.stringify({ type: "customer.subscription.deleted", data: { object: { ...sub, status: "canceled", ended_at: endedAt, metadata: { handle: "pam" } } } })
   expect((await go("/stripe", { method: "POST", body: ended })).status).toBe(401)
   expect((await signedHook(ended, "whsec_wrong")).status).toBe(401)
   expect((await signedHook(ended, "whsec_x", Math.floor(Date.now() / 1000) - 600)).status).toBe(401) // replayed
@@ -168,8 +172,18 @@ test("webhook: Stripe's signature or nothing; a deleted subscription takes the p
   expect(dos.pam!.members).toEqual(["kid2"])
   hz.length = 0
   expect((await signedHook(ended)).status).toBe(200)
+  expect([dos.pam!.ended, dos.kid2!.ended, dos.pam!.placed, hz]).toEqual([endedAt * 1000, endedAt * 1000, true, []]) // read-only, nothing dropped yet
+  expect((await (await go("/pam/members", { headers: owner })).json() as { ended: number }).ended).toBe(endedAt * 1000)
+
+  canceled.push({ ...sub, status: "canceled", ended_at: endedAt, metadata: { handle: "pam" } })
+  await reap(env as never)
+  expect([dos.pam!.placed, hz]).toEqual([true, []]) // an hour in: too soon
+  canceled[0]!.ended_at = endedAt - 14 * 86400
+  await reap(env as never)
   expect([dos.kid2!.placed, dos.pam!.placed, hz.length, subs.map((s) => s.name)]).toEqual([false, false, 2, ["ann"]]) // members first, then the payer
-  expect((await signedHook(ended)).status).toBe(200) // gone already: still fine
+  hz.length = 0
+  await reap(env as never)
+  expect(hz).toEqual([]) // gone already: no Hetzner call
 })
 
 test("meter: whole terabytes beyond the first, payer and members together, one event per live household", async () => {

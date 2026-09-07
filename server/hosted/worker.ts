@@ -9,7 +9,7 @@ import { webdavStore } from "../webdav"
 import { Authz, handleOf, type Env } from "./account"
 import { fleet } from "./fleet"
 import members from "./members.js"
-import { meter, signup } from "./signup"
+import { meter, reap, signup } from "./signup"
 
 export { Authz }
 
@@ -17,6 +17,7 @@ const COOKIE = /(?:^|;\s*)handle=([a-z0-9-]+)/
 const SHARE_PAGE = /^\/s\/[0-9a-f]{32}$/
 const HOUSEHOLD = /^\/(members|invite|billing)(\/|$)/ // owner routes the worker answers (Stripe, Hetzner), not the DO
 const REFRESH_MS = 10_000
+const METER_CRON = "0 6 1 * *" // wrangler.jsonc triggers: this one meters, the daily one reaps
 
 // Data plane, one entry per handle per isolate, resolved by a single DO call: the
 // account's placement and the key that verifies its caps. A cap failing the MAC means
@@ -137,8 +138,8 @@ export default {
     fwd.headers.set("x-handle", handle)
     return env.AUTHZ.get(env.AUTHZ.idFromName(handle)).fetch(fwd)
   },
-  // First of the month: whole terabytes beyond the first, per household, to Stripe.
-  async scheduled(_c: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(meter(env))
+  // Daily: households whose subscription ended a fortnight ago go. First of the month: terabytes beyond the first, per household, to Stripe.
+  async scheduled(c: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(c.cron === METER_CRON ? meter(env) : reap(env))
   },
 }

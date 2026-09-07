@@ -25,10 +25,22 @@ type Claim = { token: string; at: number }
 export type Plan = { sub: string; customer: string }
 // A link the payer handed out: `handle` once someone took it — reopening it then reclaims that account.
 export type Invite = { at: number; handle?: string }
-export type Household = { plan: Plan | null; payer: string | null; members: string[]; invites: Record<string, Invite> }
+export type Household = { plan: Plan | null; payer: string | null; members: string[]; invites: Record<string, Invite>; ended: number | null }
 const USAGE_MS = 24 * 3600_000
 export const CLAIM_MS = 7 * 86400_000
+export const GRACE_MS = 14 * 86400_000 // subscription over → read-only this long, then the bytes go
 export const MEMBERS_MAX = 9 // the payer and nine more: "up to ten people"
+// Signing in and reading stay open on an ended account; everything that changes the drive is refused.
+const READ_POSTS = ["/register", "/login", "/recover", "/enroll", "/challenge"]
+async function writes(req: Request, url: URL): Promise<boolean> {
+  if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return url.pathname === "/sign" && (url.searchParams.get("method") ?? "GET") !== "GET"
+  if (req.method === "POST" && READ_POSTS.includes(url.pathname)) return false
+  if (req.method === "POST" && url.pathname === "/sign") {
+    const body = await req.clone().json().catch(() => null) as { items?: { method?: string }[] } | null
+    return !body?.items || body.items.some((it) => (it?.method ?? "GET") !== "GET")
+  }
+  return true
+}
 // First path segment that may be a handle: lowercase label, not a route the apex means
 // something else by (worker paths, core routes, app files, alias hosts, signup pages).
 export const RESERVED = ["marketing", "board", "design", "importer", "vendor", "photos", "files", "drive", "s", "o", "t", "j", "x", "health", "store", "challenge", "register", "enroll", "login", "envelope", "creds", "cred", "recovery", "recover", "sign", "share", "ls", "www", "box", "copy", "img", "variants", "api", "models", "welcome", "join", "stripe"]
@@ -116,6 +128,9 @@ export class Authz extends DurableObject<Env> {
         }
       }
     }
+    // The subscription is over: the drive answers reads for GRACE_MS, refuses every write, then the operator's cron drops it.
+    const ended = await this.ctx.storage.get<number>("ended")
+    if (ended && (await writes(req, url))) return Response.json({ error: `subscription ended: read-only until ${new Date(ended + GRACE_MS).toISOString().slice(0, 10)}` }, { status: 402 })
     return core.fetch(req)
   }
   // Put the account on a sub-account. With `claim`, a fresh account: its first passkey needs the link.
@@ -136,7 +151,7 @@ export class Authz extends DurableObject<Env> {
   }
   // The account is gone: every route answers `no such drive`. Its bytes are the operator's to drop.
   async unplace(): Promise<void> {
-    await this.ctx.storage.delete(["placement", "claim", "plan", "members", "invites", "payer"])
+    await this.ctx.storage.delete(["placement", "claim", "plan", "members", "invites", "payer", "ended"])
     this.impl = null
   }
   // Is this bearer token a live session of this account? The worker asks before acting for its owner.
@@ -145,12 +160,14 @@ export class Authz extends DurableObject<Env> {
     if (!p) return false
     try { await (await this.core(p, await this.handle())).session(new Request("https://owner", { headers: { authorization } })); return true } catch { return false }
   }
-  // Who pays, who came in on this account's invitations, which links are still out (or taken).
+  // Who pays, who came in on this account's invitations, which links are still out (or taken), and since when the plan is over.
   async household(): Promise<Household> {
-    const [plan, payer, members, invites] = await Promise.all([this.ctx.storage.get<Plan>("plan"), this.ctx.storage.get<string>("payer"), this.ctx.storage.get<string[]>("members"), this.ctx.storage.get<Record<string, Invite>>("invites")])
-    return { plan: plan ?? null, payer: payer ?? null, members: members ?? [], invites: invites ?? {} }
+    const [plan, payer, members, invites, ended] = await Promise.all([this.ctx.storage.get<Plan>("plan"), this.ctx.storage.get<string>("payer"), this.ctx.storage.get<string[]>("members"), this.ctx.storage.get<Record<string, Invite>>("invites"), this.ctx.storage.get<number>("ended")])
+    return { plan: plan ?? null, payer: payer ?? null, members: members ?? [], invites: invites ?? {}, ended: ended ?? null }
   }
   async setPlan(plan: Plan): Promise<void> { await this.ctx.storage.put("plan", plan) }
+  // The subscription paying for this account is over: reads only from now, gone after GRACE_MS.
+  async end(at: number): Promise<void> { await this.ctx.storage.put("ended", at) }
   // A new link; refused when the household is full — the payer and MEMBERS_MAX more.
   async invite(token: string): Promise<boolean> {
     const members = (await this.ctx.storage.get<string[]>("members")) ?? []

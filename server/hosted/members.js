@@ -42,10 +42,12 @@ register("members", {
     if (!s.data) return `<h2>Members</h2><div class="meta">Loading…</div>`
     if (s.data.payer) return `<h2>Members</h2><div class="meta">${esc(s.data.payer)} pays for this drive. Storage counts together; each drive stays its owner's.</div><div class="row"><button class="alt" data-act="sheet-off">Done</button></div>`
     const total = s.data.members.reduce((n, m) => n + (m.usage?.bytes ?? 0), 0)
+    const gone = s.data.ended ? new Date(s.data.ended + 14 * DAY).toLocaleDateString(undefined, { dateStyle: "long" }) : ""
     return `<h2>Members</h2>
+      ${gone ? `<div class="meta"><b>Subscription ended.</b> Every drive is read-only and will be deleted on ${gone}. Download what you keep before then.</div>` : ""}
       <div class="meta">${s.data.members.length} of 10 · ${size(total)} together, 1 TB included, then $4 a month per TB.</div>
       ${s.data.members.map(row).join("")}${s.data.invites.map(link).join("")}
-      <div class="row"><button class="go" data-act="invite">Invite someone</button>${s.data.plan ? `<button class="alt" data-act="billing">Billing</button>` : ""}<button class="alt" data-act="sheet-off">Done</button></div>`
+      <div class="row">${gone ? "" : `<button class="go" data-act="invite">Invite someone</button>`}${s.data.plan ? `<button class="alt" data-act="billing">Billing</button>` : ""}<button class="alt" data-act="sheet-off">Done</button></div>`
   },
   act(act, el) {
     if (act === "members") { dispatch({ type: "palette", open: false }); open(); return true }
