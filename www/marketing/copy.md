@@ -8,83 +8,34 @@ Creator's view:
 - Easy import / export
 - Self-hostable & Open-source
 
-Inspiration: https://openrouter.ai/, https://www.daytona.io/, https://perplexity.ai
+Inspiration: https://openrouter.ai/ (hero: one statement, one line of underlined links), https://www.daytona.io/, https://perplexity.ai
 
-Direction: Perplexity-minimal. Six sections, one job each, one CTA. Features as one-line facts, no cards, no art.
-Cut: `leave-b` (duplicates `leave-a`), `share-a` cards (one line in the feature list), all `img/*` illustrations, terminal mockups.
+Direction: one statement, six links, six sections, one price. Short sentences, one per line. No cards, no art, no terminals.
 
-## 1. Nav
+## Shipped (`index.html`)
 
-`Past` · Photos · Drive · Copy · — · GH · Sign in · **Start**
+Nav: `Past` · Drive · Photos · Copy · / · Pricing — GH · Sign in · **Start now**
 
-## 2. Hero — one headline, one sub, one CTA, product below
+Hero
+- H1: **The private cloud for your photos and files.**
+- Sub, each word a link to its section: Better `prices`, better `privacy`, every `platform`.
+- CTA: `1 TB, $4/mo` → #price · `Try the demo ↗`
 
-Headline
-- A. ~~iCloud~~ ~~Google Photos~~ **Past.**
-- B. Your photos. Nobody else's.
-- C. Photo backup that can't read your photos.
-- D. iCloud, without Apple.
+Sections, in order
+1. `#platforms` — Every platform. The live phone (Unlock · Files · Photos · Search · Share, iOS · Android · Web). Captions: 3 plain lines each, `site.js`. No crypto words on the page: no passkey, ciphertext, key, host.
+2. `#privacy` — Better privacy. Nobody can read your photos. Not even us. Four lines.
+3. `#search` — Better search. `<dl>`: Search · Similar · Text · Backup · Free up · Share · Undo.
+4. `#leave` — Switch in an afternoon. Three steps.
+5. `#open` — Open source. Self-hostable. Four lines, GitHub button.
+6. `#price` — Better prices. Table Past · iCloud+ · Google One (1 TB, 2 TB, People, Can they read it, Leaving), then `$4/mo` yearly · `$5/mo` monthly.
 
-Sub
-- A. Same camera roll backup. Half the price. Nobody can read it, and you can leave with a copy.
-- B. Encrypted on your phone before it leaves. Stored in Germany or on your own disk. 1 TB, $4/mo.
-- C. Backup, files, search. Keys on your device, never on ours.
+## Claims ahead of the code
 
-CTA
-- Primary: `1 TB, $4/mo` → pricing
-- Secondary (ghost): `Try the demo ↗`
+- **Backup** "every 6 hours. Automatic." — today: every 6 h while the app is open.
+- **Leaving** "Download, any day" in the price table — a whole-drive download, decrypted on the device; today: per file/folder.
+- Prices: iCloud+ 2 TB $9.99/mo (no yearly), Google One 2 TB $99.99/yr = $8.33/mo. Verify before each launch.
 
-Below the fold: the live phone stage (`devices-a`), iOS · Android · Web. This is the "product in the hero".
+## Alternatives kept
 
-## 3. Features — `<dl>`, mono label, one sentence, no cards
-
-Title
-- A. Everything Google Photos does. On your device instead of theirs.
-- B. What it does.
-- C. Six things. All of them on your device.
-
-Lines (pick 6)
-- **Backup** — Every new photo, every 6 h, while the app is open.
-  - var: New photos only, every 6 h, silent.
-- **Free up** — Local copies older than 30 days go, once the drive has re-verified each one.
-  - var: Your phone keeps 30 days. The drive keeps everything.
-- **Search** — "boat at sunset", as you type. Runs on your device, never on a server.
-  - var: Type what you remember. Or drop a photo and get the ones like it.
-- **Text** — Receipts, signs, whiteboards. Words in your photos, found.
-  - var: Every word in every photo, searchable. Read on your device.
-- **Share** — A link carries the key after `#`. The host sees an id and an IP, nothing else.
-  - var: Share a folder, keep the keys. Password optional.
-- **Undo** — 30 days of history. Restore one file, or revert the whole drive.
-  - var: Deleted Tuesday, back Friday.
-- **Leave** — Your files are plain objects in a bucket. Copy it. No export request, no 48-hour wait.
-- **Own** — Open source. Self-host on S3, WebDAV, or a disk in your closet.
-
-## 4. Switch — 3 steps, one line each
-
-Title
-- A. Leaving takes an afternoon. Not a weekend.
-- B. Switch in an afternoon.
-- C. 96 GB, one afternoon.
-
-Steps
-1. **Ask Google or Apple for your files** — Takeout, or Export from Photos on the Mac.
-2. **Drop them in Past** — Zips read in the browser, encrypted on your device, resumable.
-3. **Turn the old one off** — Your phone now backs up to Past.
-
-## 5. Price — one number
-
-Title: **1 TB, $4/mo.**
-
-Sub
-- A. 30 days free. Card required, so we ask once.
-- B. Up to ten people, each with their own keys. 30 days free.
-- C. Billed $48 a year. $5/mo if you'd rather not commit.
-
-Buttons: `$4/mo` yearly · `$5/mo` monthly. Fine print: Above 1 TB, $4 more per TB.
-
-## 6. Trust strip + footer
-
-One mono line above the footer:
-`End-to-end encrypted · Stored in Germany · Open source · Self-hostable`
-
-Footer: Past · © 2026 · Privacy · Terms · GitHub
+Headline: ~~iCloud~~ ~~Google Photos~~ **Past.** (hero-f) · iCloud, without Apple. · Your photos. Nobody else's.
+Price sub: Half the price of iCloud. Ten people, not six. · 30 days free. Card required, so we ask once.
