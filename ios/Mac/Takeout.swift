@@ -46,6 +46,7 @@ final class Takeout: NSObject, WKNavigationDelegate, WKDownloadDelegate {
     func clear() {
         links = []
         awaitingPage = false
+        expanding = false
         worked = false
         window?.orderOut(nil)
     }
@@ -67,6 +68,7 @@ final class Takeout: NSObject, WKNavigationDelegate, WKDownloadDelegate {
             if Import.state() != nil { return self.later() } // the last zip is still importing, or the page has not read its end
             self.downloading = true
             self.worked = true
+            self.expanding = !Self.isDownload(link) // an archive page: its links replace it once the page has rendered them
             self.open(link)
         }
     }
@@ -88,6 +90,35 @@ final class Takeout: NSObject, WKNavigationDelegate, WKDownloadDelegate {
         window?.title = "Takeout · fetching…"
         window?.makeKeyAndOrderFront(nil)
         web?.load(URLRequest(url: URL(string: link)!))
+    }
+
+    /// `takeout.google.com/takeout/download?j=…&i=N` is a zip; anything else on Takeout is a page listing them.
+    private static func isDownload(_ link: String) -> Bool { link.contains("/takeout/download") }
+    private var expanding = false
+    private var expandTries = 0
+    // The archive page is rendered by JavaScript after load, behind Google's sign-in if the session is cold:
+    // ask it for its download anchors once a second until they show, on every navigation that completes.
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard expanding else { return }
+        expandTries = 0
+        expand(webView)
+    }
+    private func expand(_ webView: WKWebView) {
+        guard expanding, expandTries < 60 else { return }
+        expandTries += 1
+        webView.evaluateJavaScript("[...document.querySelectorAll('a[href*=\"/takeout/download\"]')].map(a => a.href)") { [weak self] r, _ in
+            guard let self, self.expanding else { return }
+            let found = (r as? [String] ?? []).filter { $0.contains("takeout.google.com") }
+            guard !found.isEmpty else { return DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.expand(webView) } }
+            let part = { (u: String) in Int(URLComponents(string: u)?.queryItems?.first { $0.name == "i" }?.value ?? "") ?? 0 }
+            var l = Array(self.links.dropFirst())
+            for u in Array(Set(found)).sorted(by: { part($0) < part($1) }) where !l.contains(u) { l.append(u) }
+            self.links = l
+            self.expanding = false
+            self.downloading = false
+            self.window?.title = "Takeout · \(found.count) zips"
+            self.pump()
+        }
     }
 
     // A response the view cannot show, or served as an attachment, is the zip.
@@ -126,6 +157,7 @@ final class Takeout: NSObject, WKNavigationDelegate, WKDownloadDelegate {
     private func failed(_ error: Error) {
         if [NSURLErrorCancelled, 102].contains((error as NSError).code) { return } // 102: frame load interrupted — the response became a download
         progress = nil
+        expanding = false
         downloading = false
         if let dst = dest { try? FileManager.default.removeItem(at: dst) }
         dest = nil

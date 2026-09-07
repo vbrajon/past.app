@@ -2146,8 +2146,8 @@ async function startNative(plan, items, quiet = false) {
 // Mac shell: Takeout download links go to the shell, which fetches one zip at a time (Takeout.swift) and
 // raises `drive-import` when it landed — planned here with every group ticked, then imported like a picked batch.
 // `takeoutNext` tells the shell this zip is planned (or had nothing new), so the next download may start.
-async function queueLinks(urls) {
-  urls = urls.map((u) => u.trim()).filter((u) => /^https?:\/\//.test(u))
+async function queueLinks(text) {
+  const urls = text.match(/https?:\/\/[^\s"'<>,\]\[]+/g) ?? [] // a plain list, a JSON array, a page's worth of prose: only the links matter
   if (!urls.length) return
   const r = await drive.nativeCall("importLinks", { urls }).catch((e) => (alert(e.message), null))
   if (r) { await importTick(); alert(`${r.queued} Takeout link${r.queued === 1 ? "" : "s"} queued. Sign in to Google in the Takeout window if it asks; each zip is imported as it lands.`) }
@@ -2201,7 +2201,7 @@ addEventListener("drop", (e) => {
   document.body.classList.remove("dropping")
   if (!dropOk(e)) return
   e.preventDefault()
-  if (dropKind(e) === "links") queueLinks(e.dataTransfer.getData("text/uri-list").split(/\r?\n/).filter((l) => !l.startsWith("#")))
+  if (dropKind(e) === "links") queueLinks(e.dataTransfer.getData("text/uri-list"))
   else previewTakeout([...e.dataTransfer.files])
 })
 
@@ -2285,7 +2285,7 @@ apps.import = {
     if (act === "import-links") {
       dispatch({ type: "palette", open: false })
       const text = prompt("Takeout download links")
-      if (text) queueLinks(text.split(/\s+/))
+      if (text) queueLinks(text)
       return true
     }
     if (act === "import-abort") {
