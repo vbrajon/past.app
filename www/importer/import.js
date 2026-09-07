@@ -88,7 +88,7 @@ export function sidecarOf(name) {
 }
 async function sidecarMeta(blob, e) {
   try {
-    const j = await new Response(await zipStream(blob, e)).json()
+    const j = JSON.parse(await new Response(await zipStream(blob, e)).text()) // Bun: .json() on a stored slice's stream fails, .text() reads it
     const out = {}
     const t = Number(j.photoTakenTime?.timestamp) * 1000
     if (t > Date.UTC(1980, 0) && t < Date.now() + 86400e3) out.t = t
@@ -251,4 +251,44 @@ export async function importTakeout(drv, plan, { items = plan.items, parallel = 
     step(it.path)
   }
   return { imported: done - errors.length - restored - same - linked, restored, same, linked, errors, bytes, seconds: (Date.now() - t0) / 1000 }
+}
+
+// ---- shells: the plan crosses to the native executor (ios/Drive/Import.swift, android ImportJob.kt) as flat
+// items — zip id, entry name and offsets, destination, the sidecar to read, twin hashes, the entry a new version
+// supersedes. The executor only inflates, seals, PUTs and journals; every rule stayed here. Restores are
+// journaled now (zero bytes); album links wait in `links` until their photo is on the drive: `resolveLinks`.
+const entryRef = ({ name, lho, comp, method, size }) => ({ name, lho, comp, method, size })
+export async function nativePlan(drv, plan, items) {
+  const uploads = [], links = []
+  for (const it of items) {
+    if (it.restore) { const { at, ...old } = it.restore.e; await drv.journal({ op: "put", id: it.restore.id, ...old }); continue }
+    if (it.link) {
+      const p = plan.photos.get(it.src)
+      links.push({ path: it.path, from: p.path, size: p.e?.size ?? p.size, ...(p.twins ? { twins: p.twins.map((t) => t.h) } : {}) })
+      continue
+    }
+    const s = it.meta ? null : it.key && plan.sidecar(it)
+    const old = plan.byPath.get(it.path)
+    uploads.push({
+      zip: it.blob.id, ...entryRef(it.e), path: it.path, mtime: it.e.mtime,
+      ...(it.meta ? { meta: it.meta } : {}),
+      ...(s ? { sidecar: { zip: s.blob.id, ...entryRef(s.e) } } : {}),
+      ...(it.twins ? { twins: it.twins.map((t) => t.h) } : {}),
+      ...(old ? { old: old.id } : {}),
+    })
+  }
+  return { uploads, links }
+}
+// A link's source is the year entry at `from` with that size, else a live twin (same bytes under another name).
+export function resolveLinks(entries, links) {
+  const byPath = new Map(), byH = new Map()
+  for (const e of Object.values(entries)) { byPath.set(e.path, e); if (e.h) byH.set(e.h, e) }
+  const found = [], left = []
+  for (const l of links) {
+    const at = byPath.get(l.from)
+    const src = (at?.size === l.size && at) || l.twins?.map((h) => byH.get(h)).find(Boolean)
+    if (src) found.push({ src, path: l.path })
+    else left.push(l)
+  }
+  return { found, left }
 }

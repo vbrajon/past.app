@@ -8,6 +8,7 @@ import UIKit
 final class FilesHost: NSObject, UIDocumentPickerDelegate {
     var emit: (String, String?, String?) -> Void = { _, _, _ in }
     private var pendingPick: String?
+    private var pendingImport: String?
     private var bgTask = UIBackgroundTaskIdentifier.invalid
     private var fpPrimed = false // one unconditional signal per launch primes a freshly added domain
     private let defaults = UserDefaults.standard
@@ -53,7 +54,7 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
                 case "publishDisk":
                     let new = p["entries"] as? [String: Any] ?? [:]
                     let old = DiskSession.load()
-                    let domain = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("drive"), displayName: "Drive")
+                    let domain = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("drive"), displayName: "Past")
                     let log = Logger(subsystem: "com.vbrajon.drive", category: "fp")
                     // Another drive (the demo, a second account): its replica, anchor and snapshot say nothing
                     // about this one. A fresh domain enumerates the new tree paged, instead of fileproviderd
@@ -107,6 +108,19 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
                 case "sessionForget":
                     SecItemDelete(Self.sessionQuery() as CFDictionary)
                     self.ok(cbId, ["ok": true])
+                case "importPick":
+                    DispatchQueue.main.async { self.pickZips(cbId: cbId) }
+                case "importRead":
+                    let data = try Import.read(id: p["id"] as? String ?? "", offset: p["offset"] as? Int ?? 0, length: p["length"] as? Int ?? 0)
+                    self.ok(cbId, ["body": data.base64EncodedString()])
+                case "importStart":
+                    Import.start(p["items"] as? [[String: Any]] ?? [])
+                    self.ok(cbId, ["ok": true])
+                case "importState":
+                    self.ok(cbId, Import.state() ?? NSNull())
+                case "importCancel":
+                    Import.cancel()
+                    self.ok(cbId, ["ok": true])
                 default:
                     self.emit(cbId, nil, "unknown op: \(op)")
                 }
@@ -123,8 +137,21 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
         picker.allowsMultipleSelection = false
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first { $0.isKeyWindow }?.rootViewController?.present(picker, animated: true)
     }
+    // Takeout zips, as copies: the picker materialises them (Google Drive included) before returning.
+    private func pickZips(cbId: String) {
+        pendingImport = cbId
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.zip], asCopy: true)
+        picker.delegate = self
+        picker.allowsMultipleSelection = true
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first { $0.isKeyWindow }?.rootViewController?.present(picker, animated: true)
+    }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        if let cb = pendingImport {
+            pendingImport = nil
+            DispatchQueue.global().async { self.ok(cb, Import.adopt(urls)) }
+            return
+        }
         let cbId = pendingPick; pendingPick = nil
         guard let url = urls.first else { emit(cbId ?? "", nil, "cancelled"); return }
         let ok = url.startAccessingSecurityScopedResource()
@@ -143,7 +170,8 @@ final class FilesHost: NSObject, UIDocumentPickerDelegate {
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        let cbId = pendingPick; pendingPick = nil
+        let cbId = pendingImport ?? pendingPick
+        pendingImport = nil; pendingPick = nil
         emit(cbId ?? "", nil, "cancelled")
     }
 

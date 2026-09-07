@@ -51,7 +51,7 @@ targets:
     info:
       path: FileProvider/Info.plist
       properties:
-        CFBundleDisplayName: Drive
+        CFBundleDisplayName: Past
         NSExtension:
           NSExtensionFileProviderSupportsEnumeration: true
           NSExtensionFileProviderDocumentGroup: group.com.vbrajon.drive
