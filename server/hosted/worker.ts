@@ -8,11 +8,14 @@ import { cors, createObjects, PAGE, wellKnown, type Objects } from "../authz"
 import { webdavStore } from "../webdav"
 import { Authz, handleOf, type Env } from "./account"
 import { fleet } from "./fleet"
+import members from "./members.js"
+import { meter, signup } from "./signup"
 
 export { Authz }
 
 const COOKIE = /(?:^|;\s*)handle=([a-z0-9-]+)/
 const SHARE_PAGE = /^\/s\/[0-9a-f]{32}$/
+const HOUSEHOLD = /^\/(members|invite|billing)(\/|$)/ // owner routes the worker answers (Stripe, Hetzner), not the DO
 const REFRESH_MS = 10_000
 
 // Data plane, one entry per handle per isolate, resolved by a single DO call: the
@@ -52,10 +55,14 @@ async function objectFetch(env: Env, req: Request, handle: string, inner: URL): 
   return cors(res)
 }
 
-// The one app page, with its <base> pointing at the account.
+// The one app page, with its <base> pointing at the account, plus the members module — the
+// hosted layer's only addition to the app, registered through `register` in app.js.
 async function page(env: Env, origin: string, handle: string): Promise<Response> {
   const r = await env.ASSETS.fetch(new Request(new URL("/index.html", origin)))
-  const t = new HTMLRewriter().on("base", { element(e) { e.setAttribute("href", `/${handle}/`) } }).transform(r)
+  const t = new HTMLRewriter()
+    .on("base", { element(e) { e.setAttribute("href", `/${handle}/`) } })
+    .on("script[src='app.js']", { element(e) { e.after(`<script type="module" src="members.js"></script>`, { html: true }) } })
+    .transform(r)
   return new Response(t.body, t)
 }
 
@@ -102,9 +109,13 @@ export default {
     if (/^\/(marketing|board|design)\//.test(url.pathname)) {
       return env.ASSETS.fetch(new Request(new URL(url.pathname.endsWith("/") ? `${url.pathname}index.html` : url.pathname, url.origin)))
     }
+    // Signup: a paid Checkout session or a payer's invitation becomes an account here.
+    if (/^\/(welcome|join|stripe)(\/|$)/.test(url.pathname)) return signup(req, env, url, (handle) => planes.delete(handle))
     const handle = handleOf(url.pathname)
     if (!handle) return Response.json({ error: "no such drive" }, { status: 404 })
     const rest = url.pathname.slice(handle.length + 1) || "/"
+    if (rest === "/members.js") return new Response(members, { headers: { "content-type": "text/javascript; charset=utf-8" } })
+    if (HOUSEHOLD.test(rest)) return signup(req, env, url, (h) => planes.delete(h), handle, rest)
     // App files (app.js, drive.js, app.css, seek.js, icon.svg, vendor/…) are the same for every account: straight from assets.
     if (!PAGE[rest] && !rest.startsWith("/o/") && /\.\w+$/.test(rest)) return env.ASSETS.fetch(new Request(new URL(rest, url.origin)))
     if (env.DEMO && handle === env.DEMO) {
@@ -125,5 +136,9 @@ export default {
     const fwd = new Request(inner, req)
     fwd.headers.set("x-handle", handle)
     return env.AUTHZ.get(env.AUTHZ.idFromName(handle)).fetch(fwd)
+  },
+  // First of the month: whole terabytes beyond the first, per household, to Stripe.
+  async scheduled(_c: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(meter(env))
   },
 }

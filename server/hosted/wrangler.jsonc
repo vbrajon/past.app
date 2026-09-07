@@ -18,8 +18,14 @@
   // ACCESS_TEAM + ACCESS_AUD: the Cloudflare Access application in front of fleet.past.app (team `<ACCESS_TEAM>.cloudflareaccess.com`,
   // application audience tag). Empty = fleet.past.app refuses everyone.
   "vars": { "APEX": "past.app", "DEMO": "demo", "DEMO_CODE": "1234-5678-9abc-def0-1234-5678-9abc-def0", "ACCESS_TEAM": "pastapp", "ACCESS_AUD": "5b1cec5490c86578d25a9b802d81eee29a1f4184c2283b1ab38f1221bac9316c" },
-  // Secret, `wrangler secret put HETZNER_TOKEN`: Hetzner Cloud token of the project holding the Storage Boxes; fleet.ts creates, re-keys and drops sub-accounts with it
-  "rules": [{ "type": "Text", "globs": ["**/*.html"], "fallthrough": false }],
+  // Secrets, `wrangler secret put <NAME>`:
+  //   HETZNER_TOKEN — Hetzner Cloud token of the project holding the Storage Boxes; fleet.ts and signup.ts create and drop sub-accounts with it
+  //   STRIPE_KEY — Stripe secret key; signup.ts reads Checkout sessions, tags subscriptions, opens the portal, posts meter events
+  //   STRIPE_WEBHOOK_SECRET — signing secret of the `https://past.app/stripe` endpoint (`customer.subscription.deleted`)
+  // members.js is the app module the worker injects into the page: text, not a bundled import.
+  "rules": [{ "type": "Text", "globs": ["**/*.html", "**/members.js"], "fallthrough": false }],
+  // First of the month, 06:00 UTC: terabytes beyond the first per household → Stripe meter `storage_tb_months`.
+  "triggers": { "crons": ["0 6 1 * *"] },
   "assets": {
     "directory": "../../www",
     "binding": "ASSETS",

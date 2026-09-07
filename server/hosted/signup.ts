@@ -1,0 +1,219 @@
+// Signup and the household. Stripe Checkout pays; `/welcome` turns the paid session into an
+// account (handle chosen here, where Hetzner says whether it is free) and hands over the claim
+// link by redirecting to it. The payer invites from the drive: `/join/<payer>?invite=` is the
+// same page for the same `create`. Stripe is the registry: `subscription.metadata.handle`
+// finds the account again on a reload, the webhook and the monthly meter. No table.
+import { CLAIM_MS, handleOf, same, type Env, type Household } from "./account"
+import { createAccount, err, fail, hetzner, rand, removeAccount, statusOf, type Created, type Hetzner } from "./fleet"
+import html from "./signup.html"
+
+export type SignupEnv = Env & { HETZNER_TOKEN?: string; STRIPE_KEY?: string; STRIPE_WEBHOOK_SECRET?: string }
+type Price = { id: string; recurring: { interval: string; usage_type: string } | null }
+type Sub = { id: string; status: string; customer: string; metadata: Record<string, string>; items: { data: { price: Price }[] } }
+type Session = { id: string; status: string; subscription: Sub | null }
+type Event = { type: string; data: { object: Sub } } // the webhook body, signed by Stripe
+const LIVE = ["trialing", "active", "past_due"]
+const METER = "storage_tb_months" // one event a month per household: whole terabytes beyond the first
+const TB = 2 ** 40
+
+type Stripe = {
+  session(id: string): Promise<Session>
+  households(): Promise<Sub[]>
+  adopt(sub: Sub, handle: string): Promise<void>
+  portal(customer: string, back: string): Promise<string>
+  meter(customer: string, tb: number, month: string): Promise<unknown>
+}
+// The Stripe API, form-encoded like Stripe wants. Secrets never leave the worker.
+function stripe(key: string): Stripe {
+  async function api<T>(method: string, path: string, form?: Record<string, string>): Promise<T> {
+    const r = await fetch(`https://api.stripe.com/v1${path}`, {
+      method,
+      headers: { authorization: `Basic ${btoa(`${key}:`)}`, ...(form ? { "content-type": "application/x-www-form-urlencoded" } : {}) },
+      body: form ? new URLSearchParams(form) : undefined,
+    })
+    if (!r.ok) throw err(502, `stripe ${method} ${path}: ${r.status} ${await r.text()}`)
+    return r.json() as Promise<T>
+  }
+  return {
+    session: (id: string) => api<Session>("GET", `/checkout/sessions/${encodeURIComponent(id)}?expand[]=subscription`),
+    // Every live subscription that pays for an account (the Stripe account also bills other products).
+    async households(): Promise<Sub[]> {
+      const out: Sub[] = []
+      for (let after = ""; ;) {
+        const page = await api<{ data: Sub[]; has_more: boolean }>("GET", `/subscriptions?status=all&limit=100${after && `&starting_after=${after}`}`)
+        out.push(...page.data.filter((s) => s.metadata.handle && LIVE.includes(s.status)))
+        if (!page.has_more) return out
+        after = page.data.at(-1)!.id
+      }
+    },
+    // The account this subscription pays for, and the metered line (`storage-tb-<interval>`) its overage bills on.
+    async adopt(sub: Sub, handle: string): Promise<void> {
+      await api("POST", `/subscriptions/${sub.id}`, { "metadata[handle]": handle })
+      const interval = sub.items.data.find((i) => i.price.recurring?.usage_type === "licensed")?.price.recurring?.interval ?? "month"
+      const price = (await api<{ data: Price[] }>("GET", `/prices?lookup_keys[]=storage-tb-${interval}&active=true`)).data[0]
+      if (!price) throw err(502, `stripe: no price storage-tb-${interval}`)
+      if (!sub.items.data.some((i) => i.price.id === price.id)) await api("POST", "/subscription_items", { subscription: sub.id, price: price.id })
+    },
+    portal: async (customer: string, back: string) => (await api<{ url: string }>("POST", "/billing_portal/sessions", { customer, return_url: back })).url,
+    // Idempotent per household and month: Stripe drops a repeated identifier.
+    meter: (customer: string, tb: number, month: string) => api("POST", "/billing/meter_events", { event_name: METER, identifier: `${customer}-${month}`, "payload[stripe_customer_id]": customer, "payload[value]": String(tb) }),
+  }
+}
+
+// `Stripe-Signature: t=<unix>,v1=<hmac>`; the MAC covers `<t>.<body>`, five minutes of skew.
+async function signed(req: Request, body: string, secret: string): Promise<boolean> {
+  const sig = req.headers.get("stripe-signature") ?? ""
+  const t = sig.match(/(?:^|,)t=(\d+)/)?.[1]
+  if (!t || Math.abs(Date.now() / 1000 - Number(t)) > 300) return false
+  const key = await crypto.subtle.importKey("raw", Buffer.from(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"])
+  const mac = Buffer.from(await crypto.subtle.sign("HMAC", key, Buffer.from(`${t}.${body}`))).toString("hex")
+  return [...sig.matchAll(/(?:^|,)v1=([0-9a-f]+)/g)].some((m) => same(m[1]!, mac))
+}
+
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!)
+function page(status: number, title: string, body: string): Response {
+  return new Response(html.replaceAll("{{title}}", esc(title)).replace("{{body}}", body), { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } })
+}
+// The one form: pick a handle. `hidden` carries the proof of entry (session or invite) along.
+function form(hidden: Record<string, string>, error = ""): Response {
+  const inputs = Object.entries(hidden).map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join("")
+  return page(error ? 409 : 200, "Choose your address", `<form method="post">${inputs}
+    <label>past.app/<input name="handle" placeholder="you" pattern="[a-z0-9][a-z0-9-]{0,31}" maxlength="32" autocapitalize="none" autocomplete="off" spellcheck="false" required autofocus></label>
+    ${error ? `<p class="err">${esc(error)}</p>` : `<p class="fine">Lowercase letters, digits and dashes. This is your drive's address — pick it once.</p>`}
+    <button class="btn blue">Continue</button></form>`)
+}
+// An account already exists for this proof: back into it while unclaimed, else it is someone's drive.
+async function again(env: Env, handle: string): Promise<Response> {
+  const token = rand(24)
+  if (await env.AUTHZ.get(env.AUTHZ.idFromName(handle)).reclaim(token)) return Response.redirect(`https://${env.APEX}/${handle}/?claim=${token}`, 303)
+  return page(200, "Already set up", `<p><a class="btn blue" href="https://${env.APEX}/${esc(handle)}/">Open past.app/${esc(handle)}</a></p><p class="fine">This drive has its passkey. Unlock it on the device that created it, or use its recovery code.</p>`)
+}
+// Handle from the form, or the form again saying why not; then the account, or the form saying it is taken.
+async function create(env: Env, hz: Hetzner, hidden: Record<string, string>, wanted: string, done: (handle: string) => Promise<void>): Promise<Response> {
+  const handle = handleOf(`/${wanted.trim().toLowerCase()}`)
+  if (!handle) return form(hidden, wanted.trim() ? `${wanted.trim()} is not available: lowercase letters, digits and dashes, 32 at most.` : "Pick an address.")
+  let created: Created
+  try { created = await createAccount(env, hz, handle) }
+  catch (e) { if (statusOf(e) === 409) return form(hidden, `past.app/${handle} is taken. Another?`); throw e }
+  await done(handle)
+  return Response.redirect(created.url, 303)
+}
+
+// `/welcome?session_id=`: the paid Checkout session is the ticket. Its subscription remembers the handle.
+async function welcome(env: SignupEnv, hz: Hetzner, st: Stripe, req: Request, url: URL): Promise<Response> {
+  const body = req.method === "POST" ? new URLSearchParams(await req.text()) : url.searchParams
+  const id = body.get("session_id") ?? ""
+  if (!/^cs_\w+$/.test(id)) return page(400, "No session", `<p class="fine">This page follows a Stripe checkout. <a href="/">Back to the site</a>.</p>`)
+  const s = await st.session(id)
+  const sub = s.subscription
+  if (s.status !== "complete" || !sub || !LIVE.includes(sub.status)) return page(402, "Payment not complete", `<p class="fine">Stripe has not confirmed this checkout. <a href="/">Back to the site</a>.</p>`)
+  if (sub.metadata.handle) return again(env, sub.metadata.handle)
+  if (req.method !== "POST") return form({ session_id: id })
+  return create(env, hz, { session_id: id }, body.get("handle") ?? "", async (handle) => {
+    await env.AUTHZ.get(env.AUTHZ.idFromName(handle)).setPlan({ sub: sub.id, customer: sub.customer })
+    await st.adopt(sub, handle)
+  })
+}
+
+// `/join/<payer>?invite=`: the payer's link is the ticket. The payer's account remembers who took it.
+async function join(env: SignupEnv, hz: Hetzner, req: Request, url: URL): Promise<Response> {
+  const payer = handleOf(`/${url.pathname.split("/")[2] ?? ""}`)
+  const body = req.method === "POST" ? new URLSearchParams(await req.text()) : url.searchParams
+  const token = body.get("invite") ?? ""
+  const host = payer ? env.AUTHZ.get(env.AUTHZ.idFromName(payer)) : null
+  const inv = host && /^[\w-]{32}$/.test(token) ? (await host.household()).invites[token] : undefined
+  if (!inv || !payer) return page(401, "Not an invitation", `<p class="fine">This link is not one of ours, or it was withdrawn. Ask for another.</p>`)
+  if (inv.handle) return again(env, inv.handle)
+  if (Date.now() - inv.at > CLAIM_MS) return page(410, "Invitation expired", `<p class="fine">Links last seven days. Ask ${esc(payer)} for another.</p>`)
+  if (req.method !== "POST") return form({ invite: token })
+  return create(env, hz, { invite: token }, body.get("handle") ?? "", async (handle) => {
+    await host!.joined(token, handle)
+    await env.AUTHZ.get(env.AUTHZ.idFromName(handle)).adopt(payer)
+  })
+}
+
+// The payer and everyone on the plan go together; the members first, so no drive outlives its payer.
+async function dissolve(env: Env, hz: Hetzner, payer: string, forget: (handle: string) => void): Promise<void> {
+  const hh = await env.AUTHZ.get(env.AUTHZ.idFromName(payer)).household()
+  for (const m of [...hh.members, payer]) await removeAccount(env, hz, m, forget).catch((e) => { if (statusOf(e) !== 404) throw e })
+}
+
+// `POST /stripe`: the subscription ended (trial without a card, cancellation, dunning gave up) → the household goes.
+async function webhook(env: SignupEnv, hz: Hetzner, req: Request, forget: (handle: string) => void): Promise<Response> {
+  const body = await req.text()
+  if (!env.STRIPE_WEBHOOK_SECRET || !(await signed(req, body, env.STRIPE_WEBHOOK_SECRET))) throw err(401, "bad signature")
+  const ev: Event = JSON.parse(body)
+  const handle = handleOf(`/${ev.data.object.metadata?.handle ?? ""}`)
+  if (ev.type === "customer.subscription.deleted" && handle) await dissolve(env, hz, handle, forget)
+  return Response.json({ received: true })
+}
+
+// What the members sheet paints. A member sees who pays; a payer (or an operator-made account) sees the household.
+async function members(env: SignupEnv, hh: Household, handle: string): Promise<Response> {
+  if (hh.payer) return Response.json({ payer: hh.payer })
+  const people = await Promise.all([handle, ...hh.members].map(async (h) => {
+    const a = env.AUTHZ.get(env.AUTHZ.idFromName(h))
+    return { handle: h, usage: await a.usage().catch(() => null), claimed: (await a.claim()) === null }
+  }))
+  const invites = Object.entries(hh.invites).filter(([, i]) => !i.handle && Date.now() - i.at <= CLAIM_MS).map(([token, i]) => ({ url: `https://${env.APEX}/join/${handle}?invite=${token}`, at: i.at }))
+  return Response.json({ plan: !!hh.plan, members: people, invites })
+}
+
+// Owner routes under `/<handle>/…`: a live session of that account, checked by its DO.
+async function household(env: SignupEnv, hz: Hetzner, st: Stripe | null, req: Request, handle: string, rest: string, forget: (handle: string) => void): Promise<Response> {
+  const authz = env.AUTHZ.get(env.AUTHZ.idFromName(handle))
+  if (!(await authz.owner(req.headers.get("authorization") ?? ""))) throw err(401, "session required")
+  const hh = await authz.household()
+  const [, route, arg] = rest.split("/")
+  if (req.method === "GET" && route === "members" && !arg) return members(env, hh, handle)
+  if (hh.payer) throw err(403, `${hh.payer} pays for this account`)
+  if (req.method === "POST" && route === "invite") {
+    const token = rand(24)
+    if (!(await authz.invite(token))) throw err(409, "the plan is full")
+    return Response.json({ url: `https://${env.APEX}/join/${handle}?invite=${token}`, at: Date.now() })
+  }
+  if (req.method === "DELETE" && route === "members" && arg) {
+    if (!hh.members.includes(arg)) throw err(404, "not a member")
+    await removeAccount(env, hz, arg, forget)
+    await authz.drop(arg)
+    return Response.json({ handle: arg })
+  }
+  if (req.method === "POST" && route === "billing") {
+    if (!hh.plan || !st) throw err(404, "no subscription")
+    return Response.json({ url: await st.portal(hh.plan.customer, `https://${env.APEX}/${handle}/`) })
+  }
+  throw err(404, "no such route")
+}
+
+// Apex: `/welcome`, `/join/<payer>`, `/stripe`. Under a handle: `/members`, `/invite`, `/billing`.
+export async function signup(req: Request, env: Env, url: URL, forget: (handle: string) => void, handle?: string, rest?: string): Promise<Response> {
+  const se = env as SignupEnv // vars and secrets declared in wrangler.jsonc next to this file
+  if (!se.HETZNER_TOKEN) return Response.json({ error: "HETZNER_TOKEN not set" }, { status: 503 })
+  const hz = hetzner(se.HETZNER_TOKEN)
+  const st = se.STRIPE_KEY ? stripe(se.STRIPE_KEY) : null
+  try {
+    if (handle && rest) return await household(se, hz, st, req, handle, rest, forget)
+    const [, top] = url.pathname.split("/")
+    if (top === "join") return await join(se, hz, req, url)
+    if (top === "stripe" && req.method === "POST") return await webhook(se, hz, req, forget)
+    if (!st) throw err(503, "STRIPE_KEY not set")
+    if (top === "welcome") return await welcome(se, hz, st, req, url)
+    throw err(404, "no such route")
+  } catch (e) { return fail(e) }
+}
+
+// Monthly: whole terabytes beyond the first, payer and members together, one meter event per household.
+export async function meter(env: Env): Promise<void> {
+  const se = env as SignupEnv
+  if (!se.STRIPE_KEY) return
+  const st = stripe(se.STRIPE_KEY)
+  const month = new Date().toISOString().slice(0, 7)
+  for (const sub of await st.households()) {
+    const payer = env.AUTHZ.get(env.AUTHZ.idFromName(sub.metadata.handle!))
+    const hh = await payer.household()
+    let bytes = 0
+    for (const h of [sub.metadata.handle!, ...hh.members]) bytes += (await env.AUTHZ.get(env.AUTHZ.idFromName(h)).usage().catch(() => null))?.bytes ?? 0
+    const tb = Math.max(0, Math.ceil(bytes / TB) - 1)
+    if (tb) await st.meter(sub.customer, tb, month)
+  }
+}

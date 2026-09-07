@@ -59,17 +59,21 @@ async function person(req: Request, env: FleetEnv): Promise<string | null> {
 }
 
 type ActionJson = { action: { id: number; status: "running" | "success" | "error"; error?: { message: string } | null } }
-const rand = (n: number) => Buffer.from(crypto.getRandomValues(new Uint8Array(n))).toString("base64url")
-const err = (status: number, message: string) => Object.assign(new Error(message), { status })
+export const rand = (n: number) => Buffer.from(crypto.getRandomValues(new Uint8Array(n))).toString("base64url")
+export const err = (status: number, message: string) => Object.assign(new Error(message), { status })
+// The HTTP status an error carries, 500 for anything not thrown by `err`.
+export const statusOf = (e: unknown): number => (e && typeof e === "object" && "status" in e && typeof e.status === "number" ? e.status : 500)
+export const fail = (e: unknown): Response => Response.json({ error: e instanceof Error ? e.message : String(e) }, { status: statusOf(e) })
+export type Created = { handle: string; box: string; username: string; url: string }
 
-type Hetzner = {
+export type Hetzner = {
   boxes(): Promise<StorageBoxJson[]>
   subaccounts(box: number): Promise<SubaccountJson[]>
   create(box: number, handle: string, password: string): Promise<SubaccountJson>
   resetPassword(box: number, sub: number, password: string): Promise<void>
   delete(box: number, sub: number): Promise<void>
 }
-function hetzner(token: string): Hetzner {
+export function hetzner(token: string): Hetzner {
   async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
     const r = await fetch(`https://api.hetzner.com/v1${path}`, {
       method,
@@ -142,26 +146,40 @@ async function locate(hz: Hetzner, handle: string): Promise<{ box: StorageBoxJso
   throw err(404, `${handle}: no such account`)
 }
 
+// New account: the box with the most free bytes that still has sub-accounts to give, unless one is named.
+// The sub-account password is born here and goes to the DO with a claim; the link is the only way in.
+export async function createAccount(env: Env, hz: Hetzner, handle: string, pick?: number): Promise<Created> {
+  const boxes = await hz.boxes()
+  const subs = Object.fromEntries(await Promise.all(boxes.map(async (b) => [b.id, await hz.subaccounts(b.id)] as const)))
+  if (Object.values(subs).flat().some((s) => s.name === handle)) throw err(409, "handle taken")
+  const box = pick
+    ? boxes.find((b) => b.id === pick)
+    : boxes.filter((b) => subs[b.id]!.length < b.storage_box_type.subaccounts_limit).sort((x, y) => (y.storage_box_type.size - y.stats.size_data) - (x.storage_box_type.size - x.stats.size_data))[0]
+  if (!box) throw err(pick ? 404 : 507, pick ? "no such box" : "no box with room")
+  const pass = rand(24) + "!"
+  const sub = await hz.create(box.id, handle, pass)
+  const claim = rand(24)
+  try { await env.AUTHZ.get(env.AUTHZ.idFromName(handle)).place({ url: `https://${sub.server}`, user: sub.username, pass }, { handle, claim }) }
+  catch (e) { await hz.delete(box.id, sub.id); throw e }
+  return { handle, box: box.name, username: sub.username, url: `https://${env.APEX}/${handle}/?claim=${claim}` }
+}
+
+// The drive answers 404 first, then the sub-account goes. Its home stays on the box for the main account to drop.
+export async function removeAccount(env: Env, hz: Hetzner, handle: string, forget: (handle: string) => void): Promise<{ handle: string; home: string }> {
+  const { box, sub } = await locate(hz, handle)
+  await env.AUTHZ.get(env.AUTHZ.idFromName(handle)).unplace()
+  forget(handle)
+  await hz.delete(box.id, sub.id)
+  return { handle, home: `${box.server}/${handle}` }
+}
+
 async function write(req: Request, env: FleetEnv, hz: Hetzner, url: URL, forget: (handle: string) => void): Promise<Response> {
   const [, , , seg, action] = url.pathname.split("/") // /api/accounts[/<h>[/reset]]
   if (req.method === "POST" && !seg) {
-    // New account: the box with the most free bytes that still has sub-accounts to give, unless one is named.
     const body = await req.json() as { handle?: string; box?: number }
     const handle = handleOf(`/${body.handle ?? ""}`)
     if (!handle) throw err(400, "bad handle")
-    const boxes = await hz.boxes()
-    const subs = Object.fromEntries(await Promise.all(boxes.map(async (b) => [b.id, await hz.subaccounts(b.id)] as const)))
-    if (Object.values(subs).flat().some((s) => s.name === handle)) throw err(409, "handle taken")
-    const box = body.box
-      ? boxes.find((b) => b.id === body.box)
-      : boxes.filter((b) => subs[b.id]!.length < b.storage_box_type.subaccounts_limit).sort((x, y) => (y.storage_box_type.size - y.stats.size_data) - (x.storage_box_type.size - x.stats.size_data))[0]
-    if (!box) throw err(body.box ? 404 : 507, body.box ? "no such box" : "no box with room")
-    const pass = rand(24) + "!"
-    const sub = await hz.create(box.id, handle, pass)
-    const claim = rand(24)
-    try { await env.AUTHZ.get(env.AUTHZ.idFromName(handle)).place({ url: `https://${sub.server}`, user: sub.username, pass }, { handle, claim }) }
-    catch (e) { await hz.delete(box.id, sub.id); throw e }
-    return Response.json({ handle, box: box.name, username: sub.username, url: `https://${env.APEX}/${handle}/?claim=${claim}` })
+    return Response.json(await createAccount(env, hz, handle, body.box))
   }
   const handle = handleOf(`/${seg ?? ""}`)
   if (!handle) throw err(404, "no such route")
@@ -181,14 +199,7 @@ async function write(req: Request, env: FleetEnv, hz: Hetzner, url: URL, forget:
     if (!(await authz.reclaim(claim))) throw err(409, "already claimed")
     return Response.json({ handle, url: `https://${env.APEX}/${handle}/?claim=${claim}` })
   }
-  if (req.method === "DELETE" && !action) {
-    // The drive answers 404 first, then the sub-account goes. Its home stays on the box for the main account to drop.
-    const { box, sub } = await locate(hz, handle)
-    await authz.unplace()
-    forget(handle)
-    await hz.delete(box.id, sub.id)
-    return Response.json({ handle, home: `${box.server}/${handle}` })
-  }
+  if (req.method === "DELETE" && !action) return Response.json(await removeAccount(env, hz, handle, forget))
   throw err(404, "no such route")
 }
 
@@ -206,8 +217,5 @@ export async function fleet(req: Request, env: Env, url: URL, forget: (handle: s
       return await write(req, fe, hz, url, forget)
     }
     throw err(404, "no such route")
-  } catch (e) {
-    const status = e && typeof e === "object" && "status" in e && typeof e.status === "number" ? e.status : 500
-    return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status })
-  }
+  } catch (e) { return fail(e) }
 }

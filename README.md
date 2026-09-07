@@ -25,7 +25,6 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
 - [x] trash, time travel 30d
 - [x] drive.past.app/ - storage box, worker, do
 - [x] past.app/<handle> - accounts, one sub-account each, claim, CLI
-- [ ] importer
 - [ ] signup + stripe
 - [ ] sync realtime, reactive
 - [ ] sync engine, rules, dispatch
@@ -42,10 +41,6 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
   - core = authorizer, store, mobile backup, explorer (`§ glue/services/explorer` in `www/app.js`)
   - photos = `§ photos` in `www/app.js`; removing it leaves a files-only drive
   - seek = `§ seek-ui` in `www/seek.js`; removing it leaves date/camera search
-  - import = `§ import` in `www/app.js` + `www/importer/import.js`: Takeout zips read by `Blob.slice`, sealed in 64 KiB parts, resumed by path+size; the journal carries the records, the next boot compacts
-    - photos land in `/photos/<year>/<name>`; album folders repeat the year folders (same name+size → skipped, in the batch or on the drive), album-only files take their sidecar's taken year; a name clash in one year → `name (2).jpg`, never a supersede
-    - sidecars (`x.jpg.json`, `.supplemental-metadata.json`, truncations, `x.jpg(1).json`) give `t`/`ll` and `mtime`, then vanish; Drive → `/gdrive`, the rest → `/takeout`
-  - transfer = `§ transfer` in `www/app.js`: `Keep a copy` of a followed share
   - core only iterates the registry, never names a layer
   - cost for 9k entries, 8k photos:
     - `j/` journal · 300 B per record · listed every 15 s, records dropped up to the oldest kept snapshot
@@ -142,8 +137,6 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
   - painted read-only under `/Shared/<name>`, clash → `<name> (2)`
   - only owned entries reach the journal, the index cache and the shells
   - host authorizer answers CORS `*` for share-scoped requests and `/o/` only
-  - **Keep a copy** (palette, inside `/Shared/<name>`): ciphertext copied as is, the 64-byte head re-wrapped under my MK (`rewrap`), `k`/`tk`/`ph`/EXIF carried over, new ids, landed at `/<name>/…`; a path already there with the same size is skipped
-  - a move between two accounts = keep a copy, then the owner deletes: pull only, the owner never sees my MK, bytes cross twice (host → me → my store), plaintext never
 
 - **Seek** · vectors are a cache, the model runs where the plaintext is, `www/seek.js`
   - SigLIP2-384, ONNX, WebGPU/wasm, in a client Worker, fed by decrypted 384px thumbs; zero original downloads
@@ -233,4 +226,4 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
 - A recovery code exists only if `/recover` returns 200. The unlabeled `recovery` slot is a singleton; named `code:<label>` slots coexist.
 - WebViews have no background: the shells' refresh tasks trigger `syncTick`.
 
-File Provider / DocumentsProvider list and open DRV1 after unlock (`publishDisk`); writes journal a new object. Crypto in the extension is the DRV1 subset of `drive.js`. A publish from another origin (the demo, a second account) drops and re-adds the domain: a fresh paged enumeration, never a diff of one drive against another.
+File Provider / DocumentsProvider list and open DRV1 after unlock (`publishDisk`); writes journal a new object. Crypto in the extension is the DRV1 subset of `drive.js`.
