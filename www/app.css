@@ -263,3 +263,35 @@ html[data-scheme="dark"] .th.t4 { background: #7a7469 } html[data-scheme="dark"]
 .design-b .palette { top: auto; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
 .design-b .q-row .meta { margin-top: 0; }
 .design-b .q-row { height: 52px; }
+
+/* Design C (body.design-c): Photos full-bleed — no header, folder + search float bottom-left, the rail rides over the mosaic */
+.design-c .hdr.over { position: absolute; inset: 0; z-index: 5; display: block; padding: 0; min-height: 0; background: none; pointer-events: none; }
+.design-c .float { position: absolute; left: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); display: flex; gap: 8px; pointer-events: auto; }
+.design-c .float .ghost { width: 44px; height: 44px; flex: none; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 6px 20px rgba(0, 0, 0, .18); }
+/* search: the icon unfolds into a pill — the field, ✕ clears it (shown with text), Cancel leaves */
+.design-c .float.open { right: 16px; }
+.design-c .pill {
+  flex: 1; min-width: 0; height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 13px; overflow: hidden;
+  border-radius: 999px; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 6px 20px rgba(0, 0, 0, .18);
+  animation: unfold .2s ease-out;
+}
+@keyframes unfold { from { max-width: 44px; } to { max-width: 900px; } }
+.design-c .pill > svg { width: 18px; height: 18px; flex: none; }
+.design-c .pill .pq { flex: 1; min-width: 0; height: 100%; border: 0; background: none; font-size: 17px; letter-spacing: -0.02em; outline: none; -webkit-appearance: none; }
+.design-c .pill .pq::-webkit-search-cancel-button { display: none; }
+.design-c .pill .clear { width: 28px; height: 28px; font-size: 12px; background: var(--hit); border: 0; box-shadow: none; }
+.design-c .pill .pq:placeholder-shown + .clear { display: none; }
+.design-c .pill .cancel { flex: none; height: 32px; padding: 0 12px; border: 0; border-radius: 999px; background: var(--btn); color: var(--on-btn); font-size: 13px; font-weight: 600; }
+@media (min-width: 768px) { .design-c .pill { flex: 0 1 440px; } }
+/* rail: a tint on hover, years as translucent badges — always on wide, on a phone only while the rail is touched; the month chip stays */
+.design-c .photos .rail { position: absolute; top: env(safe-area-inset-top, 0px); right: 0; bottom: 0; z-index: 2; transition: background .15s; }
+.design-c .photos .rail:hover, .design-c .photos .rail.live { background: var(--hit); }
+.design-c .chip-date, .design-c .chip-mark { margin-top: env(safe-area-inset-top, 0px); }
+.design-c .rail-y span {
+  padding: 2px 7px; border-radius: 999px; font-weight: 500; color: var(--fg);
+  background: color-mix(in srgb, var(--bg) 65%, transparent); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  opacity: 0; transition: opacity .15s;
+}
+.design-c .rail-y.on span { background: color-mix(in srgb, var(--fg) 75%, transparent); color: var(--bg); }
+.design-c .rail.live .rail-y span { opacity: 1; }
+@media (min-width: 768px) { .design-c .rail-y span { opacity: 1; } }
