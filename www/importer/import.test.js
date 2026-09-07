@@ -107,11 +107,34 @@ test("trashed files are restored, not re-uploaded", async () => {
   const plan = await planTakeout(drive, [zip])
   expect({ n: plan.items.length, restore: plan.items.map((it) => !!it.restore), present: plan.present }).toEqual({ n: 1, restore: [true], present: 1 })
   const res = await importTakeout(drive, plan)
-  expect({ imported: res.imported, restored: res.restored, bytes: res.bytes }).toEqual({ imported: 1, restored: 1, bytes: 0 })
+  expect({ imported: res.imported, restored: res.restored, bytes: res.bytes }).toEqual({ imported: 0, restored: 1, bytes: 0 })
   const after = await replay()
   expect(after.byPath["/photos/2023/a.jpg"]).toEqual(before.byPath["/photos/2023/a.jpg"])
   expect(Object.keys(after.trash)).toEqual([])
   expect([...store.keys()].filter((k) => k.startsWith("/o/")).length).toBe(objects)
+})
+
+// Same bytes under another name or year: the entry's `h` decides after one read, no upload.
+// Same size, other bytes: uploaded like any new file.
+test("renamed twins skipped by h, same-size strangers uploaded", async () => {
+  const store = mockStore()
+  const a = crypto.getRandomValues(new Uint8Array(3000))
+  await imp(makeTakeoutZip({ "Takeout/Google Photos/Photos from 2023/a.jpg": a }))
+  const first = await replay()
+  expect(first.byPath["/photos/2023/a.jpg"].h).toBe(drive.hash(a))
+  const objects = [...store.keys()].filter((k) => k.startsWith("/o/")).length
+
+  const zip = makeTakeoutZip({
+    "Takeout/Google Photos/Photos from 2024/renamed.jpg": a,
+    "Takeout/Google Photos/Photos from 2024/other.jpg": crypto.getRandomValues(new Uint8Array(3000)),
+  })
+  const plan = await planTakeout(drive, [zip])
+  expect(plan.items.map((it) => [it.path, !!it.twins])).toEqual([["/photos/2024/other.jpg", true], ["/photos/2024/renamed.jpg", true]])
+  const res = await importTakeout(drive, plan)
+  expect({ imported: res.imported, same: res.same, bytes: res.bytes }).toEqual({ imported: 1, same: 1, bytes: 3000 })
+  const { byPath } = await replay()
+  expect(Object.keys(byPath).sort()).toEqual(["/photos/2023/a.jpg", "/photos/2024/other.jpg"])
+  expect([...store.keys()].filter((k) => k.startsWith("/o/")).length).toBe(objects + 1)
 })
 
 async function replay() {
