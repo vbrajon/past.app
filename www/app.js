@@ -23,7 +23,7 @@ const healthReady = fetch(`${BASE}/health`).then((r) => r.json()).then((h) => {
 // text/html, chrome(hdr) → bool (took the header over), searchAct, act(act, el) →
 // bool (consumed), input(e), escape(), extra() → after every shell paint,
 // commands() → palette entries, palette(q) → palette html, fillPalette(overlay),
-// sheet(s) → html for its own sheet kinds, find(id) → photo record.
+// sheet(s) → html for its own sheet kinds, find(id) → photo record, tick() → after each sync tick.
 const apps = {}
 // A module the page loads after this one (a hosting layer's, never named here) registers the same way.
 export function register(name, app) {
@@ -69,6 +69,10 @@ function wide() {
   return matchMedia("(min-width: 768px)").matches
 }
 
+function designC() { // Design C (www/design): the gallery runs full-bleed, folder + search float over it
+  return document.body.classList.contains("design-c")
+}
+
 export function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]))
 }
@@ -99,6 +103,9 @@ export function dispatch(a) {
       if (state.app === "files" && state.path !== "/") {
         const p = state.path.split("/").filter(Boolean)
         p.pop()
+        // Design C: the gallery's folder button led into its root folder; Back returns to the gallery, not the root.
+        const app = !p.length && designC() ? state.path.slice(1).toLowerCase() : ""
+        if (apps[app] && app !== "files") state.app = app
         state.path = p.length ? "/" + p.join("/") : "/"
       } else if (state.app !== "files") {
         state.app = "files"
@@ -1053,6 +1060,7 @@ async function syncTick(force = false) {
   syncBusy = true
   try {
     await refreshDrive()
+    for (const a of Object.values(apps)) await a.tick?.() // a layer's own per-tick work (import progress, pending links)
     if (force || Date.now() - folderSyncAt > 60_000) {
       folderSyncAt = Date.now()
       await syncFolders()
@@ -1521,6 +1529,11 @@ function findPhoto(id) {
   return photos().byId.get(id)
 }
 
+function photosFolder() { // the root folder behind the gallery, in the drive's casing (/photos written here, /Photos imported)
+  const p = Object.values(state.entries).find((e) => /^\/photos\//i.test(e.path || ""))?.path
+  return p ? p.slice(0, p.indexOf("/", 1)) : "/photos"
+}
+
 function tileHTML(p) {
   if (!p.image) return `<div class="th t${tint(p.id)}" data-act="photo" data-id="${esc(p.id)}"></div>`
   const blur = !p.url && p.ph ? `<img class="blur" src="${phUrl(p)}" alt="">` : ""
@@ -1598,15 +1611,12 @@ function paintPhotos(main) {
   rail.addEventListener("mousedown", onRail)
   rail.addEventListener("click", onRail)
   rail.addEventListener("pointermove", (e) => { hoverRail(e); if (e.buttons) railSeek(e) })
-  rail.addEventListener("pointerenter", hoverRail)
+  rail.addEventListener("pointerenter", (e) => { rail.classList.add("live"); hoverRail(e) }) // .live: design C shows the year badges on a phone only while touched
   rail.addEventListener("pointerleave", (e) => {
     const chip = main.querySelector(".chip-date")
-    if (e.pointerType === "mouse") {
-      if (chip) delete chip.dataset.hover
-      onPhotoScroll(scroller)
-    } else {
-      setTimeout(() => { if (chip) delete chip.dataset.hover; onPhotoScroll(scroller) }, 700)
-    }
+    const rest = () => { rail.classList.remove("live"); if (chip) delete chip.dataset.hover; onPhotoScroll(scroller) }
+    if (e.pointerType === "mouse") rest()
+    else setTimeout(rest, 700)
   })
   requestAnimationFrame(() => { fillPhotoWindow(); onPhotoScroll(scroller) })
   performance.mark("photos:grid")
@@ -1960,19 +1970,34 @@ apps.photos = {
     return place
   },
   chrome(hdr) {
-    if (state.pq == null) return false
-    if (!hdr.querySelector(".psearch")) {
-      hdr.innerHTML = `<div class="psearch">
-        <input class="pq" type="search" placeholder="Search photos" autocomplete="off" value="${esc(state.pq)}" />
-        <button class="ghost" data-act="photo-search-off" aria-label="Close">✕</button>
+    const over = designC() // no header: the search bar and the floating folder + search sit over the mosaic
+    if (state.pq == null && !over) return false
+    hdr.className = over ? "hdr over" : "hdr"
+    if (hdr.querySelector(state.pq == null ? ".float:not(.open)" : ".pq")) return true // same chrome: the field keeps its text and focus
+    const field = `<input class="pq" type="search" placeholder="Search photos" autocomplete="off" value="${esc(state.pq)}" />`
+    hdr.innerHTML = !over
+      ? `<div class="psearch">${field}<button class="ghost" data-act="photo-search-off" aria-label="Close">✕</button></div>`
+      // C: the search icon unfolds into a pill — ✕ in the field clears it, Cancel leaves the search
+      : `<div class="float${state.pq == null ? "" : " open"}">
+        <button class="ghost" data-act="go" data-app="files" data-path="${esc(photosFolder())}" aria-label="Photos folder">${icon("folder")}</button>
+        ${state.pq == null
+          ? `<button class="ghost" data-act="photo-search" aria-label="Search">${icon("search")}</button>`
+          : `<div class="pill">${icon("search")}${field}<button class="ghost clear" data-act="photo-search-clear" aria-label="Clear">✕</button><button class="cancel" data-act="photo-search-off">Cancel</button></div>`}
       </div>`
-      hdr.querySelector(".pq")?.focus()
-    }
+    hdr.querySelector(".pq")?.focus()
     return true
   },
   act(act, t) {
     if (act === "photo-search") { if (seek?.enabled()) seek.warmText?.(); dispatch({ type: "pq", value: "" }); return true }
     if (act === "photo-search-off") { photoSeek = { q: "", ids: [] }; dispatch({ type: "pq", value: null }); return true }
+    if (act === "photo-search-clear") {
+      const q = document.querySelector(".pq")
+      if (q) { q.value = ""; q.focus() }
+      state.pq = ""
+      schedulePhotoSeek()
+      paintSeekPane()
+      return true
+    }
     if (act === "seek-on") { seekOn(); render(); return true }
     if (act === "photo" && state.app === "photos" && !state.palette && seek?.enabled()) {
       if (state.pq != null && photoSeek.sim && t.dataset.id === photoSeek.sim) { openPhoto(t.dataset.id); return true }
@@ -2080,8 +2105,65 @@ function seekOn() {
 // Photos/<year>, Drive and the rest with counts and bytes; ticked groups import in that
 // order, photos first. Records land in the journal like another device's writes and
 // refreshDrive replays them. Delete this block and the directory: nothing else names them.
+// Shells: the native picker copies the zips into the app (`importPick`), the plan reads them by
+// ranges (`importRead`), and the shell runs the uploads itself (`importStart`) — now, then as a
+// background task once the app is put away, an OS notification at the end. Restores are journaled
+// here at once; album links wait in localStorage until their photo has landed (`importTick`).
 
 let takeout = null // { plan, zips, groups: [{ key, items, photos, videos, bytes, on }] } behind the sheet
+let importState = null // shell: { total, done, failed } while a native import runs
+
+const nativeZip = ({ id, name, size }) => ({
+  id, name, size,
+  slice(a = 0, b = size) {
+    const length = Math.max(0, Math.min(b, size) - a)
+    const arrayBuffer = async () => drive.b64dec((await drive.nativeCall("importRead", { id, offset: a, length })).body).buffer
+    return { size: length, arrayBuffer, stream: () => new ReadableStream({ async pull(c) { c.enqueue(new Uint8Array(await arrayBuffer())); c.close() } }) }
+  },
+})
+async function pickNative() {
+  if (mediaBusy) return
+  dispatch({ type: "busy", text: "Copying zips…" })
+  try {
+    await previewTakeout((await drive.nativeCall("importPick")).map(nativeZip))
+    if (!takeout) await drive.nativeCall("importCancel") // no sheet: the copies go
+  } catch (e) { if (!/cancel/i.test(e.message)) alert(e.message) }
+  finally { dispatch({ type: "busy", text: "" }) }
+}
+async function startNative(plan, items) {
+  dispatch({ type: "busy", text: "Starting import…" })
+  try {
+    const { nativePlan } = await import("./importer/import.js")
+    const { uploads, links } = await nativePlan(drive, plan, items)
+    localStorage.driveImportLinks = JSON.stringify(links)
+    await drive.nativeCall(uploads.length ? "importStart" : "importCancel", { items: uploads })
+    await refreshDrive()
+    await importTick()
+    if (uploads.length) alert(`Importing ${uploads.length} files. It goes on in the background; you will be notified when it is done.`)
+  } catch (e) { alert(e.message) }
+  finally { dispatch({ type: "busy", text: "" }) }
+}
+// Every sync tick on a shell: progress for the palette, links whose photo has landed, the final word.
+async function importTick() {
+  if (!drive.hasFiles()) return
+  const st = await drive.nativeCall("importState").catch(() => null)
+  if (st?.finished) await refreshDrive() // the last records landed after this tick's refresh
+  const pending = JSON.parse(localStorage.driveImportLinks || "null")
+  if (pending) {
+    const { resolveLinks } = await import("./importer/import.js")
+    const { found, left } = resolveLinks(owned, pending)
+    for (const { src, path } of found) await drive.journal(drive.linkRec(src, path))
+    if (left.length && st && !st.finished) localStorage.driveImportLinks = JSON.stringify(left)
+    else delete localStorage.driveImportLinks // the rest never got their photo: in the errors below
+    if (found.length) await refreshDrive()
+  }
+  if (st?.finished) {
+    await drive.nativeCall("importCancel").catch(() => {})
+    alert(`Imported ${st.done - st.failed} files.${failed(st.errors)}`)
+  }
+  const now = st && !st.finished ? st : null
+  if ((now?.done ?? -1) !== (importState?.done ?? -1)) { importState = now; render() }
+}
 
 const pickZip = Object.assign(document.createElement("input"), { type: "file", multiple: true, accept: ".zip,application/zip", hidden: true })
 const dropzone = Object.assign(document.createElement("div"), { className: "dropzone", textContent: "Drop Takeout zips" })
@@ -2138,8 +2220,15 @@ document.addEventListener("change", (e) => {
 })
 
 apps.import = {
-  commands: () => (drive.link ? [] : [{ name: "Import Takeout", act: "import-takeout" }]),
+  commands: () => (drive.link ? [] : [{ name: importState ? `Importing ${importState.done}/${importState.total}…` : "Import Takeout", act: "import-takeout" }]),
+  tick: importTick,
   sheet(s) {
+    if (s.kind === "import-status") {
+      const st = importState
+      return `<h2>Import Takeout</h2>
+      <div class="meta">${st ? `${st.done}/${st.total} files${st.failed ? ` · ${st.failed} failed` : ""} · goes on in the background` : "Finished."}</div>
+      <div class="row">${st ? `<button class="alt" data-act="import-abort">Stop import</button>` : ""}<button class="alt" data-act="sheet-off">Close</button></div>`
+    }
     if (s.kind !== "import") return null
     const { plan, zips, groups } = takeout
     const on = groups.filter((g) => g.on)
@@ -2151,15 +2240,35 @@ apps.import = {
     return `<h2>Import Takeout</h2>
       <div class="meta">${notes.join(" · ")}</div>
       ${rows.join("") || `<div class="meta">Nothing new in these archives.</div>`}
-      <div class="row"><button class="go" data-act="import-go"${n ? "" : " disabled"}>Import ${n} files · ${pretty(bytes)}</button><button class="alt" data-act="sheet-off">Cancel</button></div>`
+      <div class="row"><button class="go" data-act="import-go"${n ? "" : " disabled"}>Import ${n} files · ${pretty(bytes)}</button><button class="alt" data-act="import-cancel">Cancel</button></div>`
   },
   act(act) {
-    if (act === "import-takeout") { dispatch({ type: "palette", open: false }); pickZip.click(); return true }
+    if (act === "import-takeout") {
+      dispatch({ type: "palette", open: false })
+      if (importState) dispatch({ type: "sheet", sheet: { kind: "import-status" } })
+      else if (drive.hasFiles()) pickNative()
+      else pickZip.click()
+      return true
+    }
+    if (act === "import-cancel") {
+      takeout = null
+      dispatch({ type: "sheet", sheet: null })
+      if (drive.hasFiles()) drive.nativeCall("importCancel").catch(() => {})
+      return true
+    }
+    if (act === "import-abort") {
+      dispatch({ type: "sheet", sheet: null })
+      delete localStorage.driveImportLinks
+      importState = null
+      drive.nativeCall("importCancel").catch(() => {})
+      return true
+    }
     if (act !== "import-go") return false
     const { plan, groups } = takeout
     const items = groups.filter((g) => g.on).flatMap((g) => g.items)
     takeout = null
     dispatch({ type: "sheet", sheet: null })
+    if (drive.hasFiles()) { startNative(plan, items); return true }
     attended(async (progress) => {
       progress("Importing…")
       const { importTakeout } = await import("./importer/import.js")
@@ -2269,7 +2378,7 @@ function onAct(t) {
   if (act === "up") { dispatch({ type: "up" }); return }
   if (act === "search") { if (seek?.enabled()) seek.warmText?.(); dispatch({ type: "palette", open: true }); return }
   if (act === "palette-off") { dispatch({ type: "palette", open: false }); return }
-  if (act === "go") { dispatch({ type: "go", app: t.dataset.app, path: t.dataset.app === "files" ? "/" : undefined }); return }
+  if (act === "go") { dispatch({ type: "go", app: t.dataset.app, path: t.dataset.path ?? (t.dataset.app === "files" ? "/" : undefined) }); return }
   if (act === "upload") { dispatch({ type: "palette", open: false }); document.getElementById("pick").click(); return }
   if (act === "backup") { doBackup(); return }
   if (act === "freeup") { doFreeup(); return }

@@ -10,8 +10,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <application
-        android:label="Drive"
-        android:icon="@drawable/ic_drive"
+        android:label="Past"
+        android:icon="@mipmap/ic_launcher"
         android:theme="@style/Theme.Drive"
         android:usesCleartextTraffic="true">
         <activity
@@ -36,6 +36,14 @@
             android:foregroundServiceType="dataSync" />
         <service
             android:name=".BackupJob"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="true" />
+        <service
+            android:name=".ImportService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".ImportJob"
             android:permission="android.permission.BIND_JOB_SERVICE"
             android:exported="true" />
         <provider

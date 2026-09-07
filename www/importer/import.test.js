@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { drive } from "../drive.js"
-import { destPath, importTakeout, planTakeout, sidecarOf, zipList } from "./import.js"
+import { destPath, importTakeout, nativePlan, planTakeout, resolveLinks, sidecarOf, zipList } from "./import.js"
 
 // In-memory store behind drive.xfer/ls: engine + DRV1 + journal run for real.
 function mockStore() {
@@ -235,6 +235,40 @@ test("photos: albums link the year entry, album-only by taken year, sidecar t/ll
 
   const again = await imp(zip)
   expect({ imported: again.imported, linked: again.linked, skipped: again.skipped }).toEqual({ imported: 0, linked: 0, skipped: 6 }) // b.jpg is found by name on the drive: link only, no year item to skip
+})
+
+// Shells: the plan flattens to executor items (zip, entry, destination, sidecar or meta, twin hashes);
+// album links land later, once the year entry — or a twin by h — is on the drive.
+test("native plan: flat uploads, links resolve to landed photos", async () => {
+  mockStore()
+  const a = crypto.getRandomValues(new Uint8Array(3000)), b = crypto.getRandomValues(new Uint8Array(4000))
+  const taken = (y) => JSON.stringify({ photoTakenTime: { timestamp: String(Date.UTC(y, 5, 1) / 1000) } })
+  await imp(makeTakeoutZip({ "Takeout/Google Photos/Photos from 2020/old.jpg": b })) // b's bytes, another name
+  const zip = makeTakeoutZip({
+    "Takeout/Google Photos/Photos from 2023/a.jpg": a,
+    "Takeout/Google Photos/Photos from 2023/a.jpg.json": taken(2023),
+    "Takeout/Google Photos/Vacances/a.jpg": a,
+    "Takeout/Google Photos/Vacances/b.jpg": b, // album-only: year from its sidecar
+    "Takeout/Google Photos/Vacances/b.jpg.json": taken(2019),
+  })
+  zip.id = "z1"
+  const plan = await planTakeout(drive, [zip])
+  const { uploads, links } = await nativePlan(drive, plan, plan.items)
+  expect(uploads.map(({ zip, name, path, sidecar, meta, twins }) => ({ zip, name, path, sidecar: sidecar?.name, meta, twins }))).toEqual([
+    { zip: "z1", name: "Takeout/Google Photos/Photos from 2023/a.jpg", path: "/photos/2023/a.jpg", sidecar: "Takeout/Google Photos/Photos from 2023/a.jpg.json", meta: undefined, twins: undefined },
+    { zip: "z1", name: "Takeout/Google Photos/Vacances/b.jpg", path: "/photos/2019/b.jpg", sidecar: undefined, meta: { t: Date.UTC(2019, 5, 1) }, twins: [drive.hash(b)] },
+  ])
+  const linkA = { path: "/Albums/Vacances/a.jpg", from: "/photos/2023/a.jpg", size: 3000 }
+  expect(links.toSorted((x, y) => x.path.localeCompare(y.path))).toEqual([
+    linkA,
+    { path: "/Albums/Vacances/b.jpg", from: "/photos/2019/b.jpg", size: 4000, twins: [drive.hash(b)] },
+  ])
+  const { entries } = await replay()
+  const first = resolveLinks(entries, links) // b found under its old name, a not uploaded yet
+  expect(first.found.map(({ src, path }) => [src.path, path])).toEqual([["/photos/2020/old.jpg", "/Albums/Vacances/b.jpg"]])
+  expect(first.left).toEqual([linkA])
+  const landed = { ...entries, x: { path: "/photos/2023/a.jpg", size: 3000, o: "x", h: drive.hash(a) } }
+  expect(resolveLinks(landed, first.left)).toEqual({ found: [{ src: landed.x, path: "/Albums/Vacances/a.jpg" }], left: [] })
 })
 
 test("sidecarOf names the media file", () => {

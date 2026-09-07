@@ -18,6 +18,7 @@ import java.util.UUID
 
 class FilesBridge(private val act: ExplorerActivity, private val done: (String, String?, String?) -> Unit) {
     var pendingPick: String? = null
+    var pendingImport: String? = null
 
     @JavascriptInterface
     fun filesOp(op: String, payload: String, cbId: String) {
@@ -50,6 +51,20 @@ class FilesBridge(private val act: ExplorerActivity, private val done: (String, 
                     }
                     "bgEnd" -> { act.stopService(Intent(act, BackupService::class.java)); done(cbId, JSONObject().put("ok", true).toString(), null) }
                     "deviceId" -> done(cbId, JSONObject().put("id", deviceId()).toString(), null)
+                    "importPick" -> act.runOnUiThread { pickZips(cbId) }
+                    "importRead" -> {
+                        val buf = Import.read(act, p.getString("id"), p.optLong("offset", 0), p.optInt("length", 0))
+                        done(cbId, JSONObject().put("body", android.util.Base64.encodeToString(buf, android.util.Base64.NO_WRAP)).toString(), null)
+                    }
+                    "importStart" -> {
+                        if (Build.VERSION.SDK_INT >= 33 && act.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            act.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 6)
+                        }
+                        Import.start(act, p.getJSONArray("items"))
+                        done(cbId, JSONObject().put("ok", true).toString(), null)
+                    }
+                    "importState" -> done(cbId, Import.state(act)?.toString() ?: "null", null)
+                    "importCancel" -> { Import.cancel(act); done(cbId, JSONObject().put("ok", true).toString(), null) }
                     else -> done(cbId, null, "unknown op: $op")
                 }
             } catch (e: Exception) { done(cbId, null, e.message ?: "files failed") }
@@ -77,6 +92,27 @@ class FilesBridge(private val act: ExplorerActivity, private val done: (String, 
         if (!found) trees.put(JSONObject().put("treeId", uri.toString()).put("name", name))
         act.getSharedPreferences("drive", Activity.MODE_PRIVATE).edit().putString("trees", trees.toString()).apply()
         done(cbId, JSONObject().put("treeId", uri.toString()).put("name", name).toString(), null)
+    }
+
+    // Takeout zips: copied into the app on return, so the plan and the background run read plain files.
+    private fun pickZips(cbId: String) {
+        pendingImport = cbId
+        act.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/zip").addCategory(Intent.CATEGORY_OPENABLE)
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 5)
+    }
+
+    fun onZipsPicked(data: Intent?) {
+        val cbId = pendingImport ?: return
+        pendingImport = null
+        val uris = when {
+            data?.clipData != null -> List(data.clipData!!.itemCount) { data.clipData!!.getItemAt(it).uri }
+            data?.data != null -> listOf(data.data!!)
+            else -> { done(cbId, null, "cancelled"); return }
+        }
+        Thread {
+            try { done(cbId, Import.adopt(act, uris).toString(), null) }
+            catch (e: Exception) { done(cbId, null, e.message ?: "copy failed") }
+        }.start()
     }
 
     private fun trees(): JSONArray {

@@ -326,6 +326,7 @@ class ExplorerActivity : Activity() {
         setContentView(root)
         web.loadUrl(link ?: (base + "/"))
         BackupJob.schedule(this)
+        Import.schedule(this) // a plan the service left unfinished
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -347,6 +348,7 @@ class ExplorerActivity : Activity() {
                 else bridge.done(cbId, null, "delete denied")
             }
             4 -> files.onTreePicked(if (resultCode == RESULT_OK) data?.data else null)
+            5 -> files.onZipsPicked(if (resultCode == RESULT_OK) data else null)
             else -> super.onActivityResult(requestCode, resultCode, data)
         }
     }

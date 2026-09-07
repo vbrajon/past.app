@@ -36,7 +36,7 @@ let driveBg = UIColor { t in
 struct DriveApp: App {
     @Environment(\.scenePhase) private var phase
     init() {
-        let keep = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("drive"), displayName: "Drive")
+        let keep = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("drive"), displayName: "Past")
         NSFileProviderManager.remove(NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("disk"), displayName: "Drive")) { _ in }
         // One-shot: drop the replica + job queue poisoned by pre-pagination extension builds
         // (stale delete/fetch jobs kept the domain in a permanent sync-error state).
@@ -50,6 +50,7 @@ struct DriveApp: App {
             NSFileProviderManager.add(keep) { _ in }
         }
         Backup.register()
+        Import.register()
     }
     var body: some Scene {
         WindowGroup {
@@ -61,7 +62,7 @@ struct DriveApp: App {
                 }
         }
         .onChange(of: phase) { _, now in
-            if now == .background { Backup.schedule() } // refresh the request each time we leave
+            if now == .background { Backup.schedule(); Import.schedule() } // refresh the requests each time we leave
         }
     }
 }
