@@ -22,9 +22,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
             do {
                 guard let ses = DiskSession.load() else { throw NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.notAuthenticated.rawValue) }
                 let path = itemIdentifier.rawValue
-                guard let (oid, _) = DriveStore.find(ses, path: path) else { throw NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError) }
+                guard let (_, e) = DriveStore.find(ses, path: path), let o = e["o"] as? String else { throw NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError) }
                 let mk = DriveStore.b64u(ses["mk"] as? String ?? "")
-                let data = try DriveStore.get(ses, path: "/o/\(oid)")
+                let data = try DriveStore.get(ses, path: "/o/\(o)")
                 let plain = try DriveCrypto.decrypt(mk: mk, input: data)
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
                 try plain.write(to: url)
@@ -50,9 +50,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                 let oid = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
                 try DriveStore.put(ses, path: "/o/\(oid)", body: try DriveCrypto.encrypt(mk: mk, plain: plain))
                 let mtime = Int(Date().timeIntervalSince1970 * 1000)
-                try DriveStore.journal(ses, mk: mk, rec: ["op": "put", "id": oid, "path": path, "size": plain.count, "mtime": mtime])
+                let h = DriveCrypto.hash(plain)
+                try DriveStore.journal(ses, mk: mk, rec: ["op": "put", "id": oid, "o": oid, "path": path, "size": plain.count, "h": h, "mtime": mtime])
                 var entries = ses["entries"] as? [String: Any] ?? [:]
-                entries[oid] = ["path": path, "size": plain.count, "mtime": mtime]
+                entries[oid] = ["o": oid, "path": path, "size": plain.count, "h": h, "mtime": mtime]
                 ses["entries"] = entries
                 DiskSession.save(ses)
                 DiskSession.notifyJournal()
@@ -119,9 +120,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                     try DriveStore.journal(ses, mk: DriveStore.b64u(ses["mk"] as? String ?? ""), rec: ["op": "rm", "ids": victims])
                     var tomb = ses["tomb"] as? [String: Any] ?? [:]
                     let now = Date().timeIntervalSince1970 * 1000
+                    // The bytes stay: the entry waits in Trash for RETENTION and the object may be named by
+                    // other entries (album links, copies) — maintain() reaps what nothing names anymore.
                     for oid in victims {
                         if let p = (entries[oid] as? [String: Any])?["path"] as? String { tomb[p] = now }
-                        try? DriveStore.http(ses, method: "DELETE", path: "/o/\(oid)")
                         entries.removeValue(forKey: oid)
                     }
                     ses["entries"] = entries

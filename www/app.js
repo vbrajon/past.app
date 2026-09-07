@@ -708,26 +708,29 @@ async function upload(event) {
   event.target.value = ""
   if (!files.length) return
   let n = 0
-  const same = []
+  const linked = []
   if (readOnlyAt(state.path)) { alert("Shared folders are read-only"); return }
   for (const f of files) {
     dispatch({ type: "busy", text: `Encrypting ${++n}/${files.length}` })
     try {
       const bytes = new Uint8Array(await f.arrayBuffer())
       const h = drive.hash(bytes)
-      const twin = Object.values(owned).find((e) => e.size === bytes.length && e.h === h)
-      if (twin) { same.push(`${f.name} = ${twin.path}`); continue }
       const when = f.lastModified || Date.now()
       const path = IMAGE.test(f.name)
         ? `/photos/${new Date(when).getFullYear()}/${f.name}`
         : `${state.path === "/" ? "" : state.path.replace(/\/$/, "")}/${f.name}`
+      const twin = Object.values(owned).find((e) => e.size === bytes.length && e.h === h)
+      if (twin?.path === path) continue
+      let rec
+      if (twin) { rec = drive.linkRec(twin, path, when); await drive.journal(rec); linked.push(`${path} = ${twin.path}`) }
+      else rec = await saveObject(bytes, path, when, h)
       const entries = { ...owned }
-      applyRec(entries, await saveObject(bytes, path, when, h))
+      applyRec(entries, rec)
       adopt(entries)
     } catch (e) { alert(`${f.name}: ${e.message}`); break }
   }
   dispatch({ type: "busy", text: "" })
-  if (same.length) alert(`Already on the drive, same bytes:\n${same.join("\n")}`)
+  if (linked.length) alert(`Same bytes already on the drive, linked without upload:\n${linked.join("\n")}`)
 }
 
 // Decrypted-thumb cache (Cache API), namespaced by MK fingerprint like the index
@@ -792,20 +795,20 @@ async function flushMeta() {
   try { await drive.journal({ op: "meta", m }) } catch { Object.assign(metaPatch, m) }
 }
 // Generate grid thumb (384px q0.7 ≈ Google-grid weight) + placeholder from the original.
-async function genThumb(id) {
-  const bmp = await createImageBitmap(new Blob([await drive.get(`/o/${id}`)]))
+async function genThumb({ id, o }) {
+  const bmp = await createImageBitmap(new Blob([await drive.get(`/o/${o}`)]))
   stageMeta(id, { ph: phOf(bmp) })
   const t = await scaleBlob(bmp, 384, 0.7)
   bmp.close()
   const bytes = new Uint8Array(await t.arrayBuffer())
-  if (drive.mk) drive.put(`/t/${id}`, bytes).then((tk) => stageMeta(id, { tk }), () => {})
+  if (drive.mk) drive.put(`/t/${o}`, bytes).then((tk) => stageMeta(id, { tk }), () => {})
   return bytes
 }
 let firstThumbAt = false
 // Cache/store thumb, or null when not minted yet — never falls back to the original.
 async function thumbOnlyBytes(p) {
   const cache = await thumbCache()
-  const key = `/t/${p.id}`
+  const key = `/t/${p.o}`
   const hit = cache && await cache.match(key).catch(() => null)
   if (hit) return new Uint8Array(await hit.arrayBuffer())
   let bytes
@@ -820,9 +823,9 @@ async function thumbOnlyBytes(p) {
 async function thumbBytes(p) {
   const got = await thumbOnlyBytes(p)
   if (got) return got
-  const bytes = await genThumb(p.id)
+  const bytes = await genThumb(p)
   const cache = await thumbCache()
-  cache?.put(`/t/${p.id}`, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
+  cache?.put(`/t/${p.o}`, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
   return bytes
 }
 async function loadThumb(el, p) {
@@ -868,6 +871,8 @@ function byPath(entries) {
 function applyRec(entries, rec, when = Date.now()) {
   drive.apply({ entries, tomb: tombstones, shares, trash }, rec, when)
 }
+// The object behind a painted or owned entry (live, trash, past, mount all carry o).
+const objOf = (id) => (state.entries[id] ?? owned[id] ?? trash[id]).o
 
 // `entries` = my journal (owned). The painted map adds followed shares mounted under
 // /Shared/<name> and trashed entries under /Trash/<path>; only owned entries reach the
@@ -895,7 +900,7 @@ async function mountFollows() {
     catch (e) {
       if (e.status === 404 || e.status === 410 || !mounted[f.sid]) continue
       next[f.sid] = mounted[f.sid]
-      for (const id of Object.keys(mounted[f.sid])) mounts[id] = drive.mounts[id]
+      for (const e of Object.values(mounted[f.sid])) mounts[e.o] = drive.mounts[e.o]
       continue
     }
     let name = reader.link.name || f.name
@@ -904,7 +909,7 @@ async function mountFollows() {
     next[f.sid] = {}
     for (const [id, { k, tk, ...e }] of Object.entries(reader.link.files)) {
       next[f.sid][id] = { ...e, path: `/Shared/${name}${e.path}`, mount: f.sid }
-      mounts[id] = reader
+      mounts[e.o] = reader
     }
   }
   // Same ids, same paths: keep the painted map (photo records, thumb URLs) untouched.
@@ -971,7 +976,7 @@ async function saveObject(bytes, path, mtime, h = drive.hash(bytes)) {
       tk = await drive.put(`/t/${id}`, new Uint8Array(await t.arrayBuffer()))
     } catch { ph = undefined } // undecodable here (HEIC…): thumb stays lazy
   }
-  const rec = { op: "put", id, path, size: bytes.length, h, mtime, k, ...(ph ? { ph, tk } : {}) }
+  const rec = { op: "put", id, o: id, path, size: bytes.length, h, mtime, k, ...(ph ? { ph, tk } : {}) }
   await drive.journal(rec)
   return rec
 }
@@ -993,7 +998,7 @@ function nativeReader(fileId) {
 
 async function saveStream(fileId, size, path, mtime) {
   const id = drive.randId()
-  const rec = { op: "put", id, path, size, mtime, ...(await drive.putReader(`/o/${id}`, size, nativeReader(fileId))) }
+  const rec = { op: "put", id, o: id, path, size, mtime, ...(await drive.putReader(`/o/${id}`, size, nativeReader(fileId))) }
   await drive.journal(rec)
   return rec
 }
@@ -1155,7 +1160,7 @@ async function doFreeup(auto = false) {
       const cur = have.get(photoPath(a))
       if (!cur || (auto && (a.mtime || 0) > keepAfter)) continue
       dispatch({ type: "busy", text: `Verifying ${++n}/${list.length}` })
-      if (await drive.exists(`/o/${cur.id}`).catch(() => false)) safe.push(a.id)
+      if (await drive.exists(`/o/${cur.o}`).catch(() => false)) safe.push(a.id)
     }
     dispatch({ type: "busy", text: "" })
     if (!safe.length) { if (!auto) alert("Nothing to free: no local item is verified on the drive."); return }
@@ -1340,7 +1345,7 @@ async function fillPreview(root, id) {
   const kind = kindOf(name)
   try {
     if (kind === "image") {
-      const bytes = await thumbBytes({ id })
+      const bytes = await thumbBytes({ id, o: e.o })
       const img = root.querySelector(`.pv[data-id="${CSS.escape(id)}"] img[data-fid]`)
       if (!img?.isConnected) return
       img.onload = () => img.classList.add("on")
@@ -1349,7 +1354,7 @@ async function fillPreview(root, id) {
     }
     if (kind === "video" || kind === "file") return
     if (kind === "text" && (e.size ?? 0) > 262144) return // oversized text keeps the tint card
-    const bytes = await drive.get(`/o/${id}`)
+    const bytes = await drive.get(`/o/${e.o}`)
     const body = root.querySelector(`.pv[data-id="${CSS.escape(id)}"] .pv-body`)
     if (!body?.isConnected) return
     if (kind === "text") body.innerHTML = `<pre class="pv-text">${esc(new TextDecoder().decode(bytes))}</pre>`
@@ -1401,12 +1406,12 @@ async function openPhoto(id) {
   const warm = apps.photos?.find?.(id)
   if (warm?.url) media.src = warm.url
   try {
-    const bytes = await drive.get(`/o/${id}`)
+    const bytes = await drive.get(`/o/${objOf(id)}`)
     if (!video) media.onerror = async () => {
       // HEIC/TIFF originals Chrome cannot decode: keep the 384px JPEG thumb view.
       media.onerror = null
       if (warm?.url) { media.src = warm.url; return }
-      try { media.src = URL.createObjectURL(new Blob([await drive.get(`/t/${id}`)], { type: "image/jpeg" })) } catch {}
+      try { media.src = URL.createObjectURL(new Blob([await drive.get(`/t/${objOf(id)}`)], { type: "image/jpeg" })) } catch {}
     }
     media.src = URL.createObjectURL(new Blob([bytes], { type: video ? "video/mp4" : "image/jpeg" }))
   } catch (err) { alert(err.message) }
@@ -1414,7 +1419,7 @@ async function openPhoto(id) {
 
 async function openBlob(id, name) {
   try {
-    const bytes = await drive.get(`/o/${id}`)
+    const bytes = await drive.get(`/o/${objOf(id)}`)
     const a = document.createElement("a")
     a.href = URL.createObjectURL(new Blob([bytes]))
     a.download = name
@@ -1480,7 +1485,7 @@ function photoMonths(entries) {
     const year = t ? String(d.getFullYear()) : seg ? seg[1] : String(d.getFullYear())
     const m = (t ? d.getMonth() + 1 : name.match(/^\d{4}-(\d{2})-\d{2}/) ? Number(RegExp.$1) : d.getMonth() + 1) || 1
     ;(by[year] ||= {})[m] ||= []
-    by[year][m].push({ id, path, size: e.size, mtime: e.mtime, t, cam: e.cam, ph: e.ph, name, image, video })
+    by[year][m].push({ id, o: e.o, path, size: e.size, mtime: e.mtime, t, cam: e.cam, ph: e.ph, name, image, video })
     yearCounts[year] = (yearCounts[year] || 0) + 1
   }
   const years = Object.keys(by).sort((a, b) => b - a)
@@ -1775,14 +1780,14 @@ async function backfillThumbs() {
   backfillBusy = true
   try {
     const have = new Set((await drive.ls("/t")).map((o) => o.path.slice(3)))
-    const missing = [...photos().byId.values()].filter((p) => p.image && !have.has(p.id))
+    const missing = [...photos().byId.values()].filter((p) => p.image && !have.has(p.o))
     let minted = 0
     for (const p of missing) {
       if (!drive.mk || document.hidden) return // re-kicked on next photos paint
       try {
-        const bytes = await genThumb(p.id)
+        const bytes = await genThumb(p)
         const cache = await thumbCache()
-        cache?.put(`/t/${p.id}`, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
+        cache?.put(`/t/${p.o}`, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
         // Fresh thumbs sit in the local cache: hand them to seek now instead
         // of letting them wait for the 5-minute kick (cache-hit, no refetch).
         if (++minted % 32 === 0) kickSeek()
@@ -2092,8 +2097,8 @@ addEventListener("drop", (e) => {
   previewTakeout([...e.dataTransfer.files])
 })
 
-const groupOf = (path) => { const y = path.match(/^\/photos\/(\d{4})\//)?.[1]; return y ? `Photos/${y}` : path.startsWith("/gdrive/") ? "Drive" : "Other" }
-const groupRank = (k) => (k.startsWith("Photos/") ? 0 : k === "Drive" ? 1 : 2)
+const groupOf = (path) => { const y = path.match(/^\/photos\/(\d{4})\//)?.[1]; return y ? `Photos/${y}` : path.startsWith("/Albums/") ? "Albums" : path.startsWith("/gdrive/") ? "Drive" : "Other" }
+const groupRank = (k) => (k.startsWith("Photos/") ? 0 : k === "Albums" ? 1 : k === "Drive" ? 2 : 3)
 async function previewTakeout(files) {
   files = files.filter((f) => /\.zip$/i.test(f.name))
   if (!files.length) { alert("Drop Google Takeout .zip archives."); return }
@@ -2109,11 +2114,11 @@ async function previewTakeout(files) {
       const g = by.get(key)
       g.items.push(it)
       if (it.restore) g.restore++
-      else g.bytes += it.e.size // a restore uploads nothing
+      else if (!it.link) g.bytes += it.e.size // a restore or a link uploads nothing
       if (VIDEO.test(it.path)) g.videos++
       else g.photos++
     }
-    // Photos newest year first, then Drive, then the rest: the import runs in this order.
+    // Photos newest year first, then Albums (links to them), Drive, the rest: the import runs in this order.
     const groups = [...by.values()].sort((a, b) => groupRank(a.key) - groupRank(b.key) || b.key.localeCompare(a.key))
     takeout = { plan, zips: files.length, groups }
     dispatch({ type: "sheet", sheet: { kind: "import" } })
@@ -2134,10 +2139,10 @@ apps.import = {
     const { plan, zips, groups } = takeout
     const on = groups.filter((g) => g.on)
     const n = on.reduce((s, g) => s + g.items.length, 0), bytes = on.reduce((s, g) => s + g.bytes, 0)
-    const count = (g) => (g.key.startsWith("Photos/") ? `${g.photos} photos · ${g.videos} videos` : `${g.items.length} files`)
+    const count = (g) => (g.key === "Albums" ? `${g.items.length} links · ${new Set(g.items.map((it) => it.path.split("/")[2])).size} albums` : g.key.startsWith("Photos/") ? `${g.photos} photos · ${g.videos} videos` : `${g.items.length} files`)
     const rows = groups.map((g) => `<label class="row"><input type="checkbox" data-group="${esc(g.key)}"${g.on ? " checked" : ""}>
       <div class="body"><div class="name">${esc(g.key)}</div><div class="meta">${count(g)} · ${pretty(g.bytes)}${g.restore ? ` · ${g.restore} back from Trash` : ""}</div></div></label>`)
-    const notes = [`${zips} zip${zips === 1 ? "" : "s"}`, plan.present && `${plan.present} already on the drive`, plan.repeats && `${plan.repeats} album repeats`].filter(Boolean)
+    const notes = [`${zips} zip${zips === 1 ? "" : "s"}`, plan.present && `${plan.present} already on the drive`].filter(Boolean)
     return `<h2>Import Takeout</h2>
       <div class="meta">${notes.join(" · ")}</div>
       ${rows.join("") || `<div class="meta">Nothing new in these archives.</div>`}
@@ -2155,7 +2160,7 @@ apps.import = {
       const { importTakeout } = await import("./importer/import.js")
       const r = await importTakeout(drive, plan, { items, onProgress: ({ done, total, bytes }) => progress(`Importing ${done}/${total} · ${pretty(bytes)}`) })
       await refreshDrive()
-      return `Imported ${r.imported} files · ${pretty(r.bytes)} in ${Math.round(r.seconds)} s.${r.restored ? `\n${r.restored} restored from Trash.` : ""}${r.same ? `\n${r.same} already on the drive under another name, same bytes.` : ""}${failed(r.errors)}`
+      return `Imported ${r.imported} files · ${pretty(r.bytes)} in ${Math.round(r.seconds)} s.${r.restored ? `\n${r.restored} restored from Trash.` : ""}${r.same ? `\n${r.same} already on the drive under another name, same bytes.` : ""}${r.linked ? `\n${r.linked} album links.` : ""}${failed(r.errors)}`
     })
     return true
   },
@@ -2178,7 +2183,7 @@ function mountAt(path) {
 function keepCopy({ sid, files }) {
   attended(async (progress) => {
     const have = new Map(Object.values(owned).map((e) => [e.path, e.size]))
-    const todo = files.filter(([id, path]) => have.get(path) !== drive.mounts[id].link.files[id].size)
+    const todo = files.filter(([id, path]) => have.get(path) !== mounted[sid][id].size)
     const errors = []
     let done = 0, bytes = 0
     const entries = { ...owned }
@@ -2191,14 +2196,14 @@ function keepCopy({ sid, files }) {
       if (!w.ok) throw new Error(`PUT ${to}: ${w.status}`)
     }
     const run = async ([src, path]) => {
-      const reader = drive.mounts[src]
-      const { path: _, k, tk, ...fields } = reader.link.files[src]
+      const reader = drive.mounts[mounted[sid][src].o]
+      const { path: _, o, k, tk, ...fields } = reader.link.files[src]
       try {
         const id = drive.randId()
-        await copy(reader, `/o/${src}`, `/o/${id}`, k)
+        await copy(reader, `/o/${o}`, `/o/${id}`, k)
         let thumb = {}
-        if (tk) try { await copy(reader, `/t/${src}`, `/t/${id}`, tk); thumb = { tk } } catch (e) { if (e.status !== 404) throw e }
-        const rec = { op: "put", id, ...fields, ...thumb, k, path }
+        if (tk) try { await copy(reader, `/t/${o}`, `/t/${id}`, tk); thumb = { tk } } catch (e) { if (e.status !== 404) throw e }
+        const rec = { op: "put", id, o: id, ...fields, ...thumb, k, path }
         await drive.journal(rec)
         applyRec(entries, rec)
         bytes += fields.size

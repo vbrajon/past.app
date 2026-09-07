@@ -683,13 +683,21 @@ export const drive = {
 
   // ---- journal + index: journal (j/) is truth — one small encrypted file per mutation,
   // random names so writers never collide; index (.index) is a compacted cache, rebuilt
-  // by replaying the journal. Objects live at opaque keys o/<id> (thumbs t/<id>).
+  // by replaying the journal. An entry names its bytes: object o/<e.o>, thumb t/<e.o>.
+  // Several entries may name one object (an album, a copy, the same photo under two names):
+  // `h` finds the twin, the new entry reuses its `o`, nothing is uploaded. An object dies
+  // when no entry or trash item names it (maintain).
   // Drive state = { entries, tomb, shares, trash }:
-  //   entries  id → { path, size, mtime, h?, ph?, k?, tk? } — h: sha-256 of the bytes (b64u), absent on shell writes for now
+  //   entries  id → { path, o, size, mtime, h?, ph?, k?, tk? } — h: sha-256 of the bytes (b64u)
   //   tomb     path → deleted-at ms; mirrors (backup, folder sync) never resurrect these
   //   shares   sid → share record, follow:<sid> → follow record
   //   trash    id → entry + { at }: rm'd or superseded, restorable for RETENTION (objects stay put)
   RETENTION: 30 * 864e5,
+  // One more name for the same bytes: a put reusing another entry's object, keys, thumb and EXIF.
+  linkRec(src, path, mtime = src.mtime) {
+    const { op, id, at, path: _p, mtime: _m, ...fields } = src
+    return { op: "put", id: this.randId(), ...fields, path, mtime }
+  },
   randId() { return hex(crypto.getRandomValues(new Uint8Array(16))) },
   sha256,
   hash(bytes) { const s = sha256(); s.update(bytes); return s.digest() },
@@ -836,7 +844,7 @@ export const drive = {
       const folded = (await this.ls("/j")).map((o) => o.path.slice(3)).filter((k) => k <= oldest.version).sort().slice(0, 2000)
       await each(folded, (k) => this.rm(`/j/${k}`))
     }
-    const live = new Set([...Object.keys(index.entries), ...Object.keys(index.trash)])
+    const live = new Set([...Object.values(index.entries), ...Object.values(index.trash)].map((e) => e.o))
     for (const kind of ["o", "t"]) {
       const dead = (await this.ls(`/${kind}`)).filter((o) => !live.has(o.path.slice(3)) && o.mtime > 0 && o.mtime < now - this.RETENTION)
       await each(dead, (o) => this.rm(o.path))
@@ -965,16 +973,16 @@ export const drive = {
         const e = entries[id]
         const have = { k: e.k ?? keys[id]?.k, tk: e.tk ?? keys[id]?.tk }
         const got = {}
-        if (!have.k) got.k = b64u.enc(await this.headerKey(`/o/${id}`))
-        if (!have.tk && e.ph) { // a placeholder was staged when a thumb was minted: expect t/<id>
-          try { got.tk = b64u.enc(await this.headerKey(`/t/${id}`)) }
+        if (!have.k) got.k = b64u.enc(await this.headerKey(`/o/${e.o}`))
+        if (!have.tk && e.ph) { // a placeholder was staged when a thumb was minted: expect t/<o>
+          try { got.tk = b64u.enc(await this.headerKey(`/t/${e.o}`)) }
           catch (err) { if (err.status !== 404) throw err }
         }
         if (Object.keys(got).length) { Object.assign(e, got); learned[id] = got }
         const { k, tk } = { ...have, ...got }
         files[id] = { ...e, k, ...(tk ? { tk } : {}), path: root ? e.path.slice(root.length) : `/${e.path.split("/").pop()}` }
-        acl.push(`o/${id}`)
-        if (tk) acl.push(`t/${id}`)
+        acl.push(`o/${e.o}`)
+        if (tk) acl.push(`t/${e.o}`)
       }))
     }
     if (Object.keys(learned).length) await this.journal({ op: "meta", m: learned })
@@ -1017,12 +1025,14 @@ export const drive = {
     try { m = json.dec(await this.decrypt(raw, this.link.key)) }
     catch { throw Object.assign(new Error(password ? "wrong password" : "password required"), { status: 401 }) }
     this.link.files = m.files
+    this.link.byObject = new Map(Object.values(m.files).map((f) => [f.o, f]))
     this.link.name = m.name
     return m
   },
   linkKey(path) {
-    const [, kind, id] = path.split("/")
-    const k = kind === "t" ? this.link.files[id]?.tk : this.link.files[id]?.k
+    const [, kind, o] = path.split("/")
+    const f = this.link.byObject.get(o)
+    const k = kind === "t" ? f?.tk : f?.k
     if (!k) throw Object.assign(new Error(`GET ${path}: 404`), { status: 404 })
     return b64u.dec(k)
   },

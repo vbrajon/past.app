@@ -137,7 +137,7 @@ console.log(`local: ${local.size} files (${PHOTOS}, ${GDRIVE})`)
 await drive.recover(CODE)
 const st = await drive.loadDrive()
 const { entries, version } = st
-type Job = { id: string; path: string; abs?: string; video: boolean }
+type Job = { id: string; o: string; path: string; abs?: string; video: boolean }
 const jobs: Job[] = []
 let already = 0
 for (const [id, e] of Object.entries(entries) as [string, any][]) {
@@ -145,7 +145,7 @@ for (const [id, e] of Object.entries(entries) as [string, any][]) {
   const video = VIDEO.test(path)
   if (!IMAGE.test(path) && !video) continue
   if (e.t) { already++; continue }
-  jobs.push({ id, path, abs: local.get(path), video })
+  jobs.push({ id, o: e.o, path, abs: local.get(path), video })
 }
 const missing = jobs.filter((j) => !j.abs)
 console.log(`entries: ${jobs.length} to extract (${already} already have t) — ${jobs.length - missing.length} local, ${missing.length} via Range GET`)
@@ -163,7 +163,7 @@ async function headOf(j: Job): Promise<Uint8Array | null> {
     return new Uint8Array(await f.slice(Math.max(0, f.size - HEAD)).arrayBuffer()) // moov at tail
   }
   if (j.video) return null // remote videos: not worth ranged moov hunting
-  const url = await drive.sign("GET", `/o/${j.id}`)
+  const url = await drive.sign("GET", `/o/${j.o}`)
   const r = await bare(url, { headers: { range: `bytes=0-${HEAD - 1}` } })
   if (!r.ok) throw new Error(`GET ${r.status}`)
   ranged++

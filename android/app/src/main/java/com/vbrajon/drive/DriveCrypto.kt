@@ -55,7 +55,8 @@ object DriveCrypto {
         }
     }
 
-    fun encrypt(mk: ByteArray, input: InputStream, output: OutputStream, size: Long) {
+    /// Seals input → output; returns `h`, the sha-256 of the plaintext as base64url (what drive.js writes).
+    fun encrypt(mk: ByteArray, input: InputStream, output: OutputStream, size: Long): String {
         val fileKey = ByteArray(32).also { SecureRandom().nextBytes(it) }
         val wrapNonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
         val c = Cipher.getInstance("AES/GCM/NoPadding")
@@ -64,6 +65,7 @@ object DriveCrypto {
         output.write(wrapNonce)
         output.write(c.doFinal(fileKey))
         val fk = SecretKeySpec(fileKey, "AES")
+        val sha = java.security.MessageDigest.getInstance("SHA-256")
         val nChunks = if (size <= 0) 1 else ((size + CHUNK - 1) / CHUNK).toInt().coerceAtLeast(1)
         var remaining = size
         val plain = ByteArray(CHUNK)
@@ -76,9 +78,11 @@ object DriveCrypto {
                 got += n
             }
             remaining -= got
+            sha.update(plain, 0, got)
             val cc = Cipher.getInstance("AES/GCM/NoPadding")
             cc.init(Cipher.ENCRYPT_MODE, fk, GCMParameterSpec(128, nonce(i.toLong(), i == nChunks - 1)))
             output.write(cc.doFinal(plain, 0, got))
         }
+        return android.util.Base64.encodeToString(sha.digest(), android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP)
     }
 }

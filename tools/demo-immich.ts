@@ -60,7 +60,7 @@ const one = async (a: Asset) => {
   const id = drive.randId()
   const k = await drive.put(`/o/${id}`, new Uint8Array(orig))
   const tk = await drive.put(`/t/${id}`, new Uint8Array(prev))
-  await drive.journal({ op: "put", id, path, size: orig.byteLength, mtime: Date.parse(a.fileCreatedAt), k, tk })
+  await drive.journal({ op: "put", id, o: id, path, size: orig.byteLength, mtime: Date.parse(a.fileCreatedAt), k, tk })
   done++
   if (done % 25 === 0) console.log(`${done}/${picked.length} · ${path}`)
 }
