@@ -533,8 +533,7 @@ function sheetHTML(s) {
         <select id="sh-exp"><option value="">Never</option><option value="7">In 7 days</option><option value="30">In 30 days</option><option value="90">In 90 days</option></select></label>
       <label class="row"><span class="meta">Opens on</span>
         <select id="sh-uses"><option value="">Any device</option><option value="1">One device</option><option value="3">3 devices</option><option value="10">10 devices</option></select></label>
-      <details><summary>Advanced</summary>
-        <label class="row"><span class="meta">Password</span><input id="sh-pw" type="password" autocomplete="new-password" placeholder="optional" /></label></details>
+      <label class="row"><span class="meta">Password</span><input id="sh-pw" type="password" autocomplete="new-password" placeholder="optional" /></label>
       <div class="row"><button class="go" data-act="share-create">Create link</button><button class="alt" data-act="sheet-off">Cancel</button></div>`
   }
   if (s.kind === "share") {
