@@ -482,7 +482,7 @@ function adopt(id, rows, scales) {
 function w() {
   if (!worker) {
     worker = new Worker(import.meta.url, { type: "module" })
-    worker.postMessage({ op: "init", shell: !!drive.nativeKind() })
+    worker.postMessage({ op: "init", shell: seek.lean() })
     worker.onmessage = (e) => {
       if (e.data.status) { seek.state = e.data.status; seek.onchange?.(); return }
       const job = jobs.get(e.data.id)
@@ -647,6 +647,10 @@ export const seek = {
   enabled() { try { return localStorage.seek === "1" } catch { return false } },
   // The flag only. Downloads are `sync`'s job, in the order that gives a first result soonest.
   enable() { try { localStorage.seek = "1" } catch {} },
+  // One RAM class: the shells and a phone's browser. Both consume the index and warm the text tower
+  // at search open only — the desktop pipeline (GPU text graph, vision tower + thumb decode loop)
+  // jetsams a phone's tab; framed on past.app it reloaded the whole page in a loop.
+  lean() { return !!drive.nativeKind() || /iPhone|iPad|Android/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform)) },
   // Text tower (encoder + embedding table) into the worker, plus the index; a dummy forward
   // pays WebGPU's ~1 s shader compile now, so the first typed query answers in ~100 ms.
   // Shells call it when the search bar opens; desktops from `sync`, ahead of any query.
@@ -718,10 +722,10 @@ export const seek = {
         this.enable()
       }
       const todo = list.filter((p) => !idx.pos.has(p.id))
-      // Shells consume the index, they never build it: one WKWebView process
-      // cannot hold the vision tower + thumb decode loop and survive jetsam.
+      // Lean sessions (shells, phone browsers) consume the index, they never build it: one phone
+      // process cannot hold the vision tower + thumb decode loop and survive jetsam.
       // A desktop session embeds; the delta above brings its chunks here.
-      if (drive.nativeKind()) {
+      if (this.lean()) {
         this.state = todo.length ? `${idx.ids.length} indexed · ${todo.length} pending on desktop` : (idx.ids.length ? `${idx.ids.length} indexed` : "")
         this.onchange?.()
         return
