@@ -20,6 +20,9 @@ struct PastApp: App {
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .toolbar) {
+                Button("Reload") { WebShell.current?.webView?.reload() }.keyboardShortcut("r")
+            }
         }
     }
 }
