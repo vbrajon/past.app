@@ -23,7 +23,11 @@ const JOURNEY = [
   ['share', 'Share', 'Pick a folder. Share.\nA link, a password if you want.\nRevoke any time.', '/?scene=share&path=/Photos'],
 ]
 const DEFAULT = 3 // photos
-const demoUrl = (path, unlocked = true) => `${DEMO.app}${path}${unlocked ? `${path.includes('?') ? '&' : '?'}code=${DEMO.code}` : ''}`
+// The frame forces `scheme=dark` (app.js: dress()): the app follows the page and its dark status bar, not the visitor's OS. New tabs follow the OS.
+const demoUrl = (path, unlocked = true, framed = false) => {
+  const q = [framed && 'scheme=dark', unlocked && `code=${DEMO.code}`].filter(Boolean).join('&')
+  return `${DEMO.app}${path}${q ? (path.includes('?') ? '&' : '?') + q : ''}`
+}
 const stepOf = hash => JOURNEY.findIndex(([id]) => id === hash.replace(/^#/, ''))
 for (const a of document.querySelectorAll('a[data-demo]')) a.href = demoUrl('/files') // “Try now”: the demo drive, new tab
 for (const demo of document.querySelectorAll('[data-journey]')) {
@@ -37,7 +41,7 @@ for (const demo of document.querySelectorAll('[data-journey]')) {
     ;[...chips.children].forEach((c, j) => c.classList.toggle('on', j === i))
     cap.textContent = text
     stage.classList.toggle('trio', !path)
-    if (path) { const u = demoUrl(path, unlocked); for (const f of frames) if (f.src !== u) f.src = u }
+    if (path) { const u = demoUrl(path, unlocked, true); for (const f of frames) if (f.src !== u) f.src = u }
     openBtn.href = path && unlocked ? demoUrl(path) : demoUrl('/files') // the lock screen and the stills are for the frame; the new tab opens the drive
     if (hash) history.replaceState(null, '', `#${id}`)
     if (scroll) row.scrollIntoView({ behavior: 'smooth', block: 'start' })
