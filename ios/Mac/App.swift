@@ -16,6 +16,11 @@ struct PastApp: App {
     var body: some Scene {
         WindowGroup {
             WebShell(url: Drive.url).frame(minWidth: 720, minHeight: 480)
+                // `open "past://takeout?url=<archive page or download link>"`: the same queue as a drop on the page.
+                .onOpenURL { link in
+                    guard link.scheme == "past", link.host == "takeout" else { return }
+                    Takeout.shared.add(URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems?.filter { $0.name == "url" }.compactMap(\.value) ?? [])
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .commands {
@@ -45,9 +50,9 @@ struct WebShell: NSViewRepresentable {
         let view = WKWebView(frame: .zero, configuration: config)
         view.uiDelegate = context.coordinator
         view.navigationDelegate = context.coordinator
-        view.setValue(false, forKey: "drawsBackground")
-        context.coordinator.webView = view
         Takeout.shared.page = { js in DispatchQueue.main.async { view.evaluateJavaScript(js) } }
+        Takeout.shared.pump() // a queue left from the last run
+        context.coordinator.webView = view
         view.load(URLRequest(url: url))
         return view
     }

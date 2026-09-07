@@ -1,4 +1,5 @@
 import AppKit
+import os.log
 import UserNotifications
 import WebKit
 
@@ -80,6 +81,8 @@ final class Takeout: NSObject, WKNavigationDelegate, WKDownloadDelegate {
             config.websiteDataStore = .default() // the Google session persists across links and launches
             let w = WKWebView(frame: NSRect(x: 0, y: 0, width: 720, height: 640), configuration: config)
             w.navigationDelegate = self
+            // Google refuses sign-in to a bare WebKit UA ("this browser may not be secure"): say Safari, which this is.
+            w.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
             let win = NSWindow(contentRect: w.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             win.contentView = w
             win.isReleasedWhenClosed = false
@@ -99,16 +102,20 @@ final class Takeout: NSObject, WKNavigationDelegate, WKDownloadDelegate {
     // The archive page is rendered by JavaScript after load, behind Google's sign-in if the session is cold:
     // ask it for its download anchors once a second until they show, on every navigation that completes.
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        log.notice("takeout: loaded \(webView.url?.absoluteString ?? "-", privacy: .public) expanding=\(self.expanding)")
         guard expanding else { return }
         expandTries = 0
         expand(webView)
     }
+    private let log = Logger(subsystem: "com.vbrajon.drive", category: "takeout")
     private func expand(_ webView: WKWebView) {
         guard expanding, expandTries < 60 else { return }
         expandTries += 1
-        webView.evaluateJavaScript("[...document.querySelectorAll('a[href*=\"/takeout/download\"]')].map(a => a.href)") { [weak self] r, _ in
+        // Takeout renders relative `takeout/download?j=…&i=N` hrefs; `.href` resolves them.
+        webView.evaluateJavaScript("[...document.querySelectorAll('a[href*=\"takeout/download\"]')].map(a => a.href)") { [weak self] r, err in
             guard let self, self.expanding else { return }
-            let found = (r as? [String] ?? []).filter { $0.contains("takeout.google.com") }
+            let found = (r as? [String] ?? []).filter { $0.hasPrefix("https://takeout.google.com/") }
+            if self.expandTries % 10 == 1 { self.log.notice("takeout: probe \(self.expandTries) at \(webView.url?.absoluteString ?? "-", privacy: .public): \(found.count) links \(err.map { String(describing: $0) } ?? "", privacy: .public)") }
             guard !found.isEmpty else { return DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.expand(webView) } }
             let part = { (u: String) in Int(URLComponents(string: u)?.queryItems?.first { $0.name == "i" }?.value ?? "") ?? 0 }
             var l = Array(self.links.dropFirst())

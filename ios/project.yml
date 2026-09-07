@@ -87,6 +87,9 @@ targets:
         NSPhotoLibraryUsageDescription: Encrypted backup of your photos to your drive, and verified local space freeing.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+        CFBundleURLTypes:
+          - CFBundleURLName: com.vbrajon.drive
+            CFBundleURLSchemes: [past]
   DriveUITests:
     type: bundle.ui-testing
     platform: iOS
