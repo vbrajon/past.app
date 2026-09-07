@@ -22,7 +22,7 @@ Hero
 - CTA: `1 TB, $4/mo` → #price · `Try the demo ↗`
 
 Sections, in order
-1. `#platforms` — Every platform. The live phone (Unlock · Files · Photos · Search · Share, iOS · Android · Web). Captions: 3 plain lines each, `site.js`. No crypto words on the page: no passkey, ciphertext, key, host.
+1. `#platforms` — Every platform. The live phone (App · Unlock · Files · Photos · Search · Share, iOS · Android · Web). App = three stills per platform (home screen with the icon, a folder in Files, long-press actions), `img/app-<os>-{home,folder,actions}.webp`, shot on the simulator/emulator against `tools/demo.ts`. Captions: 3 plain lines each, `site.js`. No crypto words on the page: no passkey, ciphertext, key, host.
 2. `#privacy` — Better privacy. Nobody can read your photos. Not even us. Four lines.
 3. `#search` — Better search. `<dl>`: Search · Similar · Text · Backup · Free up · Share · Undo.
 4. `#leave` — Switch in an afternoon. Three steps.

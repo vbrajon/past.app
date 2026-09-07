@@ -15,7 +15,7 @@ document.body.insertAdjacentHTML('afterbegin', `<svg width="0" height="0" style=
 // A step without a path (App) shows the three Android Files screenshots in the markup instead of the live frame.
 const DEMO = { app: "https://past.app/demo", code: "1234-5678-9abc-def0-1234-5678-9abc-def0" }
 const JOURNEY = [
-  ['app', 'App', 'Past shows up next to your other drives.\nOpen a folder, long-press for the actions.\nNo app to learn, the one you already use.', null],
+  ['app', 'App', 'Past on your home screen, like any app.\nYour drive in the Files app: open a folder, long-press for the actions.\nNothing new to learn.', null],
   ['unlock', 'Unlock', 'Face ID or Touch ID. No password.\nNothing to remember, nothing to leak.\nLost every device? A paper code gets you back in.', '/?scene=lock', false],
   ['files', 'Files', 'One drive, every device.\niOS Files app, Android picker, or web explorer.\nTrash keeps 30 days. Go back to any day.', '/files'],
   ['photos', 'Photos', 'Your camera roll, backed up every 6 hours.\nMonth by month.\nScrolls fast, even with ten years of photos.', '/photos'],
@@ -47,8 +47,8 @@ for (const demo of document.querySelectorAll('[data-journey]')) {
   demo.querySelector('.platforms')?.addEventListener('click', e => {
     const a = e.target.closest('[data-os]'); if (!a) return
     for (const o of a.parentElement.children) o.classList.toggle('on', o === a)
-    const f = demo.querySelector('.frame')
-    f.classList.toggle('android', a.dataset.os === 'android'); f.classList.toggle('ios', a.dataset.os !== 'android')
+    const f = demo.querySelector('.frame'), android = a.dataset.os === 'android'
+    f.classList.toggle('android', android); f.classList.toggle('ios', !android); stage.classList.toggle('android', android)
   })
   // Nav links and typed URLs: #files, #photos… select the screen and bring the phone into view.
   for (const a of document.querySelectorAll('a[href^="#"]')) {
