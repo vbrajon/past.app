@@ -18,7 +18,7 @@ globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => bare(typeo
 
 await drive.recover(CODE)
 const st = await drive.loadDrive()
-type Entry = { path: string; size?: number }
+type Entry = { path: string; o: string; size?: number }
 const under = (p: string) => p.toLowerCase().startsWith(PREFIX.toLowerCase())
 const gone: [string, Entry][] = Object.entries(st.entries).filter(([, e]) => under(e.path))
 const trashed: [string, Entry][] = TRASH ? Object.entries(st.trash) : []
@@ -33,10 +33,12 @@ if (!PURGE) { console.log("dry run — PURGE=1 to delete"); process.exit(0) }
 // Truth first: an index without them, then the bytes. A crash in between leaves orphans that
 // maintain() reaps after RETENTION, never a live entry without its object. The empty meta record
 // moves the version: a device whose cached index still names them repaints from the store.
-const ids = [...gone, ...trashed].map(([id]) => id)
 for (const [id] of gone) delete st.entries[id]
 for (const p of Object.keys(st.tomb)) if (under(p)) delete st.tomb[p]
 if (TRASH) st.trash = {}
+// An object dies only when no remaining entry or trash item still names it (album links, copies).
+const named = new Set([...Object.values(st.entries), ...Object.values(st.trash)].map((e: Entry) => e.o))
+const objects = [...new Set([...gone, ...trashed].map(([, e]) => e.o))].filter((o) => !named.has(o))
 const version = await drive.journal({ op: "meta", m: {} })
 await drive.compact({ ...st, maintAt: "" }, version) // snapshots today, runs maintain
 console.log(`index rewritten at ${version}: ${Object.keys(st.entries).length} entries left`)
@@ -47,8 +49,8 @@ const pool = async (list: string[], fn: (x: string) => Promise<void>, n = 8) => 
     while (i < list.length) { await fn(list[i++]); if (++done % 500 === 0) console.log(`  ${done}/${list.length}`) }
   }))
 }
-await pool(ids.flatMap((id) => [`/o/${id}`, `/t/${id}`]), (p) => drive.rm(p))
-console.log(`deleted ${ids.length} objects and their thumbs`)
+await pool(objects.flatMap((o) => [`/o/${o}`, `/t/${o}`]), (p) => drive.rm(p))
+console.log(`deleted ${objects.length} objects and their thumbs`)
 
 const today = new Date().toISOString().slice(0, 10)
 const snaps = (await drive.ls("/x")).map((o) => o.path).filter((p) => p !== `/x/${today}`)

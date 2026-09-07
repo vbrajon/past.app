@@ -165,7 +165,7 @@ class DriveDocumentsProvider : DocumentsProvider() {
         if (!mode.contains("w")) {
             val e = find(ses, documentId) ?: throw IllegalArgumentException(documentId)
             val tmp = File.createTempFile("drv", null, context!!.cacheDir)
-            val url = sign(context!!, ses, "GET", "/o/${e.getString("_oid")}")
+            val url = sign(context!!, ses, "GET", "/o/${e.getString("o")}")
             (URL(url).openConnection() as HttpURLConnection).inputStream.use { inn ->
                 FileOutputStream(tmp).use { out -> DriveCrypto.decrypt(b64u(ses.getString("mk")), inn, out) }
             }
@@ -192,10 +192,11 @@ class DriveDocumentsProvider : DocumentsProvider() {
                         val size = tmp.length()
                         val oid = java.util.UUID.randomUUID().toString().replace("-", "")
                         val sealed = File.createTempFile("seal", null, context!!.cacheDir)
-                        FileInputStream(tmp).use { inn -> FileOutputStream(sealed).use { out -> DriveCrypto.encrypt(b64u(ses.getString("mk")), inn, out, size) } }
+                        val h = FileInputStream(tmp).use { inn -> FileOutputStream(sealed).use { out -> DriveCrypto.encrypt(b64u(ses.getString("mk")), inn, out, size) } }
                         putFile(context!!, ses, "/o/$oid", sealed)
-                        journal(context!!, ses, JSONObject().put("op", "put").put("id", oid).put("path", documentId).put("size", size).put("mtime", System.currentTimeMillis()))
-                        ses.getJSONObject("entries").put(oid, JSONObject().put("path", documentId).put("size", size).put("mtime", System.currentTimeMillis()))
+                        val mtime = System.currentTimeMillis()
+                        journal(context!!, ses, JSONObject().put("op", "put").put("id", oid).put("o", oid).put("path", documentId).put("size", size).put("h", h).put("mtime", mtime))
+                        ses.getJSONObject("entries").put(oid, JSONObject().put("o", oid).put("path", documentId).put("size", size).put("h", h).put("mtime", mtime))
                         DiskSession.save(context!!, ses)
                         sealed.delete()
                     } finally { tmp.delete(); thread.quitSafely() }
@@ -214,8 +215,8 @@ class DriveDocumentsProvider : DocumentsProvider() {
     override fun deleteDocument(documentId: String) {
         val ses = session() ?: return
         val e = find(ses, documentId) ?: return
+        // The bytes stay: the entry waits in Trash and other entries may name the object (album links, copies).
         val oid = e.getString("_oid")
-        http(ses, "DELETE", "/o/$oid")
         journal(context!!, ses, JSONObject().put("op", "rm").put("id", oid))
         ses.getJSONObject("entries").remove(oid)
         DiskSession.save(context!!, ses)

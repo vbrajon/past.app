@@ -84,10 +84,10 @@ function makeZip64(name, data) {
   return new Blob([local, data, central, eocd64, locator, eocd])
 }
 
-// Plan then run, as the app does: one result with the plan's skip counts folded in.
+// Plan then run, as the app does: one result with the plan's present count folded in.
 async function imp(zip) {
   const plan = await planTakeout(drive, [zip])
-  return { ...(await importTakeout(drive, plan)), skipped: plan.present + plan.repeats }
+  return { ...(await importTakeout(drive, plan)), skipped: plan.present }
 }
 
 // A trashed file comes back by its id: one journal record, no upload — the object is still there.
@@ -197,10 +197,10 @@ test("changed file supersedes, old id journaled rm", async () => {
   expect(new TextDecoder().decode(await drive.get(`/o/${byPath["/gdrive/doc.txt"].id}`))).toBe("v2 longer")
 })
 
-// Albums repeat the year folders: one copy, in its year. Sidecars give taken time and place;
-// two different photos with one name in one year stay two files.
-test("photos: album repeats skipped, album-only by taken year, sidecar t/ll, name clash suffixed", async () => {
-  mockStore()
+// Albums repeat the year folders: one object, in its year, plus a link under /Albums/<album>.
+// Sidecars give taken time and place; two different photos with one name in one year stay two files.
+test("photos: albums link the year entry, album-only by taken year, sidecar t/ll, name clash suffixed", async () => {
+  const store = mockStore()
   const a = crypto.getRandomValues(new Uint8Array(3000)), b = crypto.getRandomValues(new Uint8Array(4000)), c2 = crypto.getRandomValues(new Uint8Array(5000))
   const taken = (y) => JSON.stringify({ photoTakenTime: { timestamp: String(Date.UTC(y, 5, 1) / 1000) }, geoData: { latitude: 48.8566123, longitude: 2.3522 } })
   const zip = makeTakeoutZip({
@@ -214,18 +214,27 @@ test("photos: album repeats skipped, album-only by taken year, sidecar t/ll, nam
     "Takeout/Google Photos/Vacances/c.jpg": c2, // another photo named c.jpg, same year
     "Takeout/Google Photos/Vacances/c.jpg.json": taken(2023),
     "Takeout/Google Photos/Vacances/metadata.json": '{"title":"Vacances"}',
+    "Takeout/Google Photos/Trash/old.jpg": "gone", // Google's bin is not an album
   })
   const res = await imp(zip)
-  expect({ imported: res.imported, skipped: res.skipped, errors: res.errors }).toEqual({ imported: 4, skipped: 1, errors: [] })
+  expect({ imported: res.imported, linked: res.linked, skipped: res.skipped, errors: res.errors }).toEqual({ imported: 4, linked: 3, skipped: 0, errors: [] })
   const { byPath } = await replay()
-  expect(Object.keys(byPath).sort()).toEqual(["/photos/2019/b.jpg", "/photos/2023/a.jpg", "/photos/2023/c (2).jpg", "/photos/2023/c.jpg"])
+  expect(Object.keys(byPath).sort()).toEqual([
+    "/Albums/Vacances/a.jpg", "/Albums/Vacances/b.jpg", "/Albums/Vacances/c.jpg",
+    "/photos/2019/b.jpg", "/photos/2023/a.jpg", "/photos/2023/c (2).jpg", "/photos/2023/c.jpg",
+  ])
   expect(byPath["/photos/2023/a.jpg"]).toMatchObject({ size: 3000, t: Date.UTC(2023, 5, 1), mtime: Date.UTC(2023, 5, 1), ll: [48.85661, 2.3522] })
   expect(byPath["/photos/2019/b.jpg"].t).toBe(Date.UTC(2019, 5, 1))
   expect(byPath["/photos/2023/c (2).jpg"].size).toBe(5000)
   expect(byPath["/photos/2023/c.jpg"].t).toBeUndefined()
+  // A link is the same record under another path: object, key, size, taken time — only id and path differ.
+  const { id: _i, path: _p, ...year } = byPath["/photos/2023/c (2).jpg"]
+  const { id: _j, path: _q, ...album } = byPath["/Albums/Vacances/c.jpg"]
+  expect(album).toEqual(year)
+  expect([...store.keys()].filter((k) => k.startsWith("/o/")).length).toBe(4)
 
   const again = await imp(zip)
-  expect({ imported: again.imported, skipped: again.skipped }).toEqual({ imported: 0, skipped: 5 })
+  expect({ imported: again.imported, linked: again.linked, skipped: again.skipped }).toEqual({ imported: 0, linked: 0, skipped: 6 }) // b.jpg is found by name on the drive: link only, no year item to skip
 })
 
 test("sidecarOf names the media file", () => {

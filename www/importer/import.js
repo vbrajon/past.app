@@ -133,23 +133,25 @@ async function hashStream(drv, stream) {
 }
 
 // ---- plan: central directories only, no bytes read but sidecars — the preview is free ----
-// `items` still to bring in, in zip order: { blob, e, path, key?, meta?, restore?, twins? }. A path+size
-// live on the drive is `present` (skipped); an album copy of a year-folder file is a `repeat`
-// (skipped); a path+size waiting in Trash is `restore`d — its object is still there within
-// retention, so the import is one journal record and zero bytes, like Restore in the app. A size
-// shared with live entries that carry `h` names `twins`: the run hashes the zip entry once and
-// uploads nothing when the bytes match (renamed, moved, other year).
+// `items` still to bring in, uploads first then links: { blob, e, path, key?, meta?, restore?, twins?, link?, src? }.
+//   present  a path+size live on the drive — skipped
+//   restore  a path+size waiting in Trash — one journal record, zero bytes, like Restore in the app
+//   twins    a size shared with live entries carrying `h` — the run hashes the zip entry once and uploads
+//            nothing when the bytes match (renamed, other year); the twin stands in as source
+//   link     an album file: `/Albums/<album>/<name>` naming the year folder's object, zero bytes.
+//            An album-only file first becomes a year entry, then its link
 // The rest of the plan is what importTakeout needs to run a subset of them.
+const NOT_ALBUMS = new Set(["Trash", "Bin", "Failed Videos"])
 export async function planTakeout(drv, blobs) {
   const { entries, trash } = await drv.loadDrive()
-  const byPath = new Map(Object.entries(entries).map(([id, e]) => [e.path, { id, size: e.size }]))
+  const byPath = new Map(Object.entries(entries).map(([id, e]) => [e.path, { id, ...e }]))
   const trashed = new Map(Object.entries(trash).map(([id, e]) => [`${e.path}:${e.size}`, { id, e }]))
   const bySize = new Map() // size → live entries carrying h: the only candidates a hash can confirm
   for (const e of Object.values(entries)) if (e.h) (bySize.get(e.size) ?? bySize.set(e.size, []).get(e.size)).push(e)
   const claimed = new Map(Object.values(entries).map((e) => [e.path, e.size])) // path → size, drive then plan
-  const seen = new Set(Object.values(entries).filter((e) => e.path.startsWith("/photos/")).map((e) => `${e.path.split("/").pop()}:${e.size}`))
-  const plan = [], albums = [], sidecars = new Map(), truncated = []
-  let repeats = 0
+  // name:size → the photo's year entry (drive, then plan): how an album names its files
+  const photos = new Map(Object.values(entries).filter((e) => e.path.startsWith("/photos/")).map((e) => [`${e.path.split("/").pop()}:${e.size}`, e]))
+  const plan = [], albums = [], links = [], sidecars = new Map(), truncated = []
   for (const blob of blobs) {
     for (const e of await zipList(blob)) {
       if (e.name.endsWith("/")) continue
@@ -162,50 +164,60 @@ export async function planTakeout(drv, blobs) {
         continue
       }
       const year = dir.match(/^Google Photos\/Photos from (\d{4})\//)?.[1]
-      const item = { blob, e, name, key: dir + name }
-      if (year) { item.path = `/photos/${year}/${name}`; plan.push(item); seen.add(`${name}:${e.size}`) }
-      else albums.push(item)
+      const item = { blob, e, name, key: dir + name, src: `${name}:${e.size}` }
+      if (year) { item.path = `/photos/${year}/${name}`; plan.push(item); if (!photos.has(item.src)) photos.set(item.src, item) }
+      else if (!NOT_ALBUMS.has(dir.split("/")[1])) albums.push(item)
     }
   }
   const sidecar = ({ key }) => sidecars.get(key) ?? truncated.find(([k]) => key.startsWith(k))?.[1]
   for (const a of albums) {
-    if (seen.has(`${a.name}:${a.e.size}`)) { repeats++; continue }
-    const s = sidecar(a)
-    a.meta = s ? await sidecarMeta(s.blob, s.e) : {}
-    a.path = `/photos/${new Date(a.meta.t || a.e.mtime).getFullYear()}/${a.name}`
-    plan.push(a)
-    seen.add(`${a.name}:${a.e.size}`)
+    if (!photos.has(a.src)) { // album-only: this copy is the year entry
+      const s = sidecar(a)
+      a.meta = s ? await sidecarMeta(s.blob, s.e) : {}
+      a.path = `/photos/${new Date(a.meta.t || a.e.mtime).getFullYear()}/${a.name}`
+      plan.push(a)
+      photos.set(a.src, a)
+    }
+    links.push({ e: a.e, name: a.name, path: `/Albums/${a.key.split("/")[1]}/${a.name}`, src: a.src, link: true })
   }
   for (const it of plan) {
     const base = it.path
     if (base.startsWith("/photos/")) for (let i = 2; claimed.has(it.path) && claimed.get(it.path) !== it.e.size; i++) it.path = base.replace(/(\.[^./]+)?$/, ` (${i})$1`)
     claimed.set(it.path, it.e.size)
   }
-  const items = plan.filter(({ e, path }) => byPath.get(path)?.size !== e.size)
-  for (const it of items) {
+  const fresh = ({ e, path }) => byPath.get(path)?.size !== e.size
+  const uploads = plan.filter(fresh)
+  for (const it of uploads) {
     const t = trashed.get(`${it.path}:${it.e.size}`)
     if (t) it.restore = t
-    else if (bySize.has(it.e.size)) it.twins = bySize.get(it.e.size) // same bytes under another name? one read decides
+    else if (bySize.has(it.e.size)) it.twins = bySize.get(it.e.size)
   }
-  return { items, present: plan.length - items.length, repeats, sidecar, byPath }
+  const items = [...uploads, ...links.filter(fresh)]
+  return { items, present: plan.length + links.length - items.length, sidecar, byPath, photos }
 }
 
-// ---- import: pool uploads over `items` (default: the whole plan), in the given order ----
+// ---- import: pool the uploads over `items` (default: the whole plan), then write the links ----
 export async function importTakeout(drv, plan, { items = plan.items, parallel = 4, onProgress = () => {} } = {}) {
   const { sidecar, byPath } = plan
+  // name:size → record of the year entry, on the drive or written in this run: what a link copies
+  const sources = new Map([...plan.photos].filter(([, v]) => !v.e).map(([ns, e]) => [ns, e]))
   const errors = []
-  let done = 0, bytes = 0, restored = 0, same = 0
+  let done = 0, bytes = 0, restored = 0, same = 0, linked = 0
   const t0 = Date.now()
+  const step = (name) => { done++; onProgress({ done, total: items.length, bytes, errors, name }) }
   const run = async (it) => {
     const { blob, e, path } = it
     try {
       if (it.restore) {
         const { at, ...old } = it.restore.e
-        await drv.journal({ op: "put", id: it.restore.id, ...old })
-        byPath.set(path, { id: it.restore.id, size: old.size })
+        const rec = { op: "put", id: it.restore.id, ...old }
+        await drv.journal(rec)
+        byPath.set(path, rec)
+        if (it.src) sources.set(it.src, rec)
         restored++
-      } else if (it.twins && await hashStream(drv, await zipStream(blob, e)).then((h) => it.twins.some((t) => t.h === h))) {
-        same++ // the bytes are on the drive under another name: nothing to upload
+      } else if (it.twins && await hashStream(drv, await zipStream(blob, e)).then((h) => (it.twin = it.twins.find((t) => t.h === h)))) {
+        if (it.src) sources.set(it.src, it.twin) // the bytes are on the drive under another name: nothing to upload
+        same++
       } else {
         const s = it.meta ? null : it.key && sidecar(it)
         const meta = it.meta ?? (s ? await sidecarMeta(s.blob, s.e) : {})
@@ -215,19 +227,28 @@ export async function importTakeout(drv, plan, { items = plan.items, parallel = 
         if (!r.ok) throw new Error(`PUT: ${r.status}`)
         const old = byPath.get(path)
         if (old) await drv.journal({ op: "rm", id: old.id })
-        await drv.journal({ op: "put", id, path, size, h, mtime: meta.t ?? e.mtime, k, ...meta })
-        byPath.set(path, { id, size })
+        const rec = { op: "put", id, o: id, path, size, h, mtime: meta.t ?? e.mtime, k, ...meta }
+        await drv.journal(rec)
+        byPath.set(path, rec)
+        if (it.src) sources.set(it.src, rec)
         bytes += size
       }
     } catch (err) {
       errors.push(`${e.name}: ${err.message}`)
     }
-    done++
-    onProgress({ done, total: items.length, bytes, errors, name: e.name })
+    step(e.name)
   }
+  const uploads = items.filter((it) => !it.link)
   let next = 0
-  await Promise.all(Array.from({ length: Math.min(parallel, items.length) }, async () => {
-    while (next < items.length) await run(items[next++])
+  await Promise.all(Array.from({ length: Math.min(parallel, uploads.length) }, async () => {
+    while (next < uploads.length) await run(uploads[next++])
   }))
-  return { imported: done - errors.length - restored - same, restored, same, errors, bytes, seconds: (Date.now() - t0) / 1000 }
+  for (const it of items) {
+    if (!it.link) continue
+    const src = sources.get(it.src)
+    if (src) { await drv.journal(drv.linkRec(src, it.path)); linked++ }
+    else errors.push(`${it.path}: its photo was not imported`)
+    step(it.path)
+  }
+  return { imported: done - errors.length - restored - same - linked, restored, same, linked, errors, bytes, seconds: (Date.now() - t0) / 1000 }
 }

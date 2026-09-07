@@ -68,14 +68,14 @@ enum Backup {
                 PHAssetResourceManager.default().writeData(for: res, toFile: raw, options: opts) { e in werr = e; sem.signal() }
                 sem.wait()
                 if let werr { throw werr }
-                let size = try DriveCrypto.encryptFile(mk: mk, src: raw, dst: sealed)
+                let (size, h) = try DriveCrypto.encryptFile(mk: mk, src: raw, dst: sealed)
                 var rand = Data(count: 16)
                 _ = rand.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 16, $0.baseAddress!) }
                 let oid = rand.map { String(format: "%02x", $0) }.joined()
                 try DriveStore.putFile(ses, path: "/o/\(oid)", file: sealed)
-                try DriveStore.journal(ses, mk: mk, rec: ["op": "put", "id": oid, "path": path, "size": size, "mtime": mtime])
+                try DriveStore.journal(ses, mk: mk, rec: ["op": "put", "id": oid, "o": oid, "path": path, "size": size, "h": h, "mtime": mtime])
                 var entries = ses["entries"] as? [String: Any] ?? [:]
-                entries[oid] = ["path": path, "size": size, "mtime": mtime]
+                entries[oid] = ["o": oid, "path": path, "size": size, "h": h, "mtime": mtime]
                 ses["entries"] = entries
                 DiskSession.save(ses) // per item: a killed task resumes where it left off
                 have.insert(path)

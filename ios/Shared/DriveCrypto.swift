@@ -56,9 +56,15 @@ enum DriveCrypto {
         return out
     }
 
+    /// sha-256 of the plaintext, base64url without padding — the `h` of a put record, what drive.js writes.
+    static func b64u(_ digest: SHA256Digest) -> String {
+        Data(digest).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+    static func hash(_ plain: Data) -> String { b64u(SHA256.hash(data: plain)) }
+
     /// File → file seal, 64 KiB at a time: a whole video never sits in memory.
-    /// Returns the plain size. Same format as encrypt().
-    static func encryptFile(mk: Data, src: URL, dst: URL) throws -> Int {
+    /// Returns the plain size and its sha-256 (`h`). Same format as encrypt().
+    static func encryptFile(mk: Data, src: URL, dst: URL) throws -> (size: Int, h: String) {
         let fileKey = SymmetricKey(size: .bits256)
         let fileKeyRaw = fileKey.withUnsafeBytes { Data($0) }
         let wrapNonce = AES.GCM.Nonce()
@@ -74,13 +80,15 @@ enum DriveCrypto {
         try out.write(contentsOf: header)
         let inp = try FileHandle(forReadingFrom: src)
         defer { try? inp.close() }
+        var hasher = SHA256()
         let n = max(1, Int(ceil(Double(total) / Double(chunk))))
         for i in 0..<n {
             let slice = inp.readData(ofLength: chunk)
+            hasher.update(data: slice)
             let sealed = try AES.GCM.seal(slice, using: fileKey, nonce: AES.GCM.Nonce(data: nonce(UInt64(i), final: i == n - 1)))
             try out.write(contentsOf: sealed.ciphertext)
             try out.write(contentsOf: sealed.tag)
         }
-        return total
+        return (total, b64u(hasher.finalize()))
     }
 }
