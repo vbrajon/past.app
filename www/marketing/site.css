@@ -397,7 +397,15 @@ body.logo-c { --m1: #ff5e5b; --m2: #ffb400; --m3: #2ec4b6; }
 .phone .mosaic i:nth-child(5n) { background: #2a2f2a; }
 .phone .q { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; color: var(--fg); margin-bottom: 8px; }
 .phone .q b { color: var(--green); font-weight: 400; }
-@media (max-width: 1000px) { .stats, .compare .row, .two, .steps, .price1, .faqgrid { grid-template-columns: 1fr; } }
+@media (max-width: 1000px) { .stats, .two, .steps, .price1, .faqgrid { grid-template-columns: 1fr; } }
+/* phones: the label on its own line, the three offers side by side under it; the header keeps just the three names */
+@media (max-width: 700px) {
+  .compare .row { grid-template-columns: repeat(3, 1fr); }
+  .compare .row > div { padding: 12px 10px; font-size: 13px; line-height: 1.4; }
+  .compare .row > div:first-child { grid-column: 1 / -1; padding-bottom: 0; border-right: 0; font-size: 12px; color: var(--muted); }
+  .compare .row.hd > div:first-child { display: none; }
+  .compare .row.hd > div { padding: 10px; font-size: 11px; }
+}
 /* hero sub: underlined section links (OpenRouter's "Better prices, better uptime") */
 .hero .sub a { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgba(255,255,255,.35); }
 .hero .sub a:hover { text-decoration-color: currentColor; }
