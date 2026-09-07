@@ -20,7 +20,9 @@
   "vars": { "APEX": "past.app", "DEMO": "demo", "DEMO_CODE": "1234-5678-9abc-def0-1234-5678-9abc-def0", "ACCESS_TEAM": "pastapp", "ACCESS_AUD": "5b1cec5490c86578d25a9b802d81eee29a1f4184c2283b1ab38f1221bac9316c" },
   // Secrets, `wrangler secret put <NAME>`:
   //   HETZNER_TOKEN — Hetzner Cloud token of the project holding the Storage Boxes; fleet.ts and signup.ts create and drop sub-accounts with it
-  //   STRIPE_KEY — Stripe secret key; signup.ts reads Checkout sessions, tags subscriptions, opens the portal, posts meter events
+  //   STRIPE_KEY — Stripe *restricted* key: Checkout Sessions read, Subscriptions write, Prices read, Customer portal write, Billing meter events write.
+  //     Test mode today (the site's buy.stripe.com/test_* links); live = recreate product, prices (lookup keys past-year, past-month, storage-tb-year, storage-tb-month),
+  //     meter storage_tb_months, the two Payment Links (30-day trial, redirect to /welcome?session_id={CHECKOUT_SESSION_ID}), the webhook and the portal configuration
   //   STRIPE_WEBHOOK_SECRET — signing secret of the `https://past.app/stripe` endpoint (`customer.subscription.deleted`)
   // members.js is the app module the worker injects into the page: text, not a bundled import.
   "rules": [{ "type": "Text", "globs": ["**/*.html", "**/members.js"], "fallthrough": false }],
