@@ -2,6 +2,8 @@ import { expect, mock, test } from "bun:test"
 
 mock.module("cloudflare:workers", () => ({ DurableObject: class { constructor(readonly ctx: unknown, readonly env: unknown) {} } }))
 mock.module("./fleet.html", () => ({ default: "<title>Fleet</title>" })) // a wrangler Text rule in prod
+mock.module("./signup.html", () => ({ default: "" }))
+mock.module("./members.js", () => ({ default: "" }))
 // Dynamic on purpose: the mock above must be registered before fleet.ts resolves its imports.
 const { fleet } = await import("./fleet")
 

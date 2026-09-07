@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{title}} · Past</title>
+<link rel="stylesheet" href="/site.css">
+<style>
+  main { max-width: 520px; margin: 0 auto; padding: 96px 24px; display: grid; gap: 24px; }
+  h1 { font-size: 32px; letter-spacing: -0.02em; }
+  form { display: grid; gap: 16px; }
+  label { display: flex; align-items: center; gap: 2px; font-family: var(--mono); font-size: 20px; letter-spacing: -0.02em; border: 1px solid var(--line); border-radius: 4px; padding: 0 16px; height: 56px; }
+  input { flex: 1; min-width: 0; font: inherit; color: inherit; background: none; border: 0; outline: 0; }
+  .fine { color: var(--muted); font-size: 13px; }
+  .err { color: #e8905a; font-size: 13px; }
+  .btn { justify-content: center; height: 52px; font-size: 15px; }
+</style>
+<main>
+  <h1>{{title}}</h1>
+  {{body}}
+</main>
+</html>

@@ -22,6 +22,8 @@ mock.module("cloudflare:workers", () => ({
   DurableObject: class { constructor(readonly ctx: unknown, readonly env: unknown) {} },
 }))
 mock.module("./fleet.html", () => ({ default: "" })) // a wrangler Text rule in prod
+mock.module("./signup.html", () => ({ default: "" }))
+mock.module("./members.js", () => ({ default: "" }))
 // Dynamic on purpose: the mocks above must be registered before account.ts resolves its imports.
 const { Authz } = await import("./account")
 const worker = (await import("./worker")).default
@@ -124,4 +126,36 @@ test("claim: first-passkey routes need the cookie the claim link sets; a success
   await ctx.storage.delete("claim")
   expect(await authz.claim()).toBeNull()
   expect(await authz.reclaim("again")).toBe(false)
+})
+
+test("household: a live session makes an owner; invites fill up to MEMBERS_MAX members, a taken link remembers its handle, drop forgets both", async () => {
+  const ctx = fakeCtx()
+  const env = { ASSETS: {} as Fetcher, AUTHZ: {} as never, APEX: "past.app" }
+  const authz = new Authz(ctx as never, env)
+  expect(await authz.owner("Bearer x")).toBe(false) // unplaced
+  const P = { url: "https://payer", user: "u", pass: "p" }
+  await memStore(P.url).put(".auth/state.json", bytes(`{"recovery":{"pub":"","envelope":"e","proof":"AAAA","label":"paper","counter":0,"at":0}}`))
+  await authz.place(P, { handle: "pam" })
+  const { token } = await (await authz.fetch(new Request("https://past.app/recover", { method: "POST", body: JSON.stringify({ proof: "AAAA" }), headers: { "x-handle": "pam" } }))).json() as { token: string }
+  expect(await authz.owner(`Bearer ${token}`)).toBe(true)
+  expect(await authz.owner(`Bearer ${token.slice(0, -2)}xx`)).toBe(false)
+  expect(await authz.owner("")).toBe(false)
+
+  expect(await authz.household()).toEqual({ plan: null, payer: null, members: [], invites: {} })
+  await authz.setPlan({ sub: "sub_1", customer: "cus_1" })
+  const t0 = Date.now()
+  expect(await authz.invite("tok1")).toBe(true)
+  await authz.joined("tok1", "kid")
+  for (let i = 2; i <= 9; i++) { expect(await authz.invite(`tok${i}`)).toBe(true); await authz.joined(`tok${i}`, `m${i}`) }
+  expect(await authz.invite("one-too-many")).toBe(false) // nine members: full
+  const hh = await authz.household()
+  expect([hh.plan, hh.members.length, hh.invites.tok1!.handle, hh.invites.tok1!.at >= t0]).toEqual([{ sub: "sub_1", customer: "cus_1" }, 9, "kid", true])
+  await authz.drop("kid")
+  expect(await authz.invite("again")).toBe(true)
+  const after = await authz.household()
+  expect([after.members.includes("kid"), "tok1" in after.invites, after.invites.again]).toEqual([false, false, { at: expect.any(Number) }])
+  await authz.adopt("pam")
+  expect((await authz.household()).payer).toBe("pam")
+  await authz.unplace()
+  expect(await authz.household()).toEqual({ plan: null, payer: null, members: [], invites: {} })
 })

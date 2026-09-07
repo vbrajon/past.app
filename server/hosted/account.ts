@@ -21,17 +21,23 @@ export type Env = {
 
 export type Usage = { bytes: number; files: number; at: number }
 type Claim = { token: string; at: number }
+// The Stripe subscription paying for this account and the accounts it invited.
+export type Plan = { sub: string; customer: string }
+// A link the payer handed out: `handle` once someone took it — reopening it then reclaims that account.
+export type Invite = { at: number; handle?: string }
+export type Household = { plan: Plan | null; payer: string | null; members: string[]; invites: Record<string, Invite> }
 const USAGE_MS = 24 * 3600_000
 export const CLAIM_MS = 7 * 86400_000
+export const MEMBERS_MAX = 9 // the payer and nine more: "up to ten people"
 // First path segment that may be a handle: lowercase label, not a route the apex means
-// something else by (worker paths, core routes, app files, alias hosts).
-export const RESERVED = ["marketing", "board", "design", "importer", "vendor", "photos", "files", "drive", "s", "o", "t", "j", "x", "health", "store", "challenge", "register", "enroll", "login", "envelope", "creds", "cred", "recovery", "recover", "sign", "share", "ls", "www", "box", "copy", "img", "variants", "api", "models"]
+// something else by (worker paths, core routes, app files, alias hosts, signup pages).
+export const RESERVED = ["marketing", "board", "design", "importer", "vendor", "photos", "files", "drive", "s", "o", "t", "j", "x", "health", "store", "challenge", "register", "enroll", "login", "envelope", "creds", "cred", "recovery", "recover", "sign", "share", "ls", "www", "box", "copy", "img", "variants", "api", "models", "welcome", "join", "stripe"]
 export function handleOf(pathname: string): string | null {
   const seg = pathname.split("/")[1] ?? ""
   return /^[a-z0-9][a-z0-9-]{0,31}$/.test(seg) && !RESERVED.includes(seg) && !/\.(js|css|svg|html|json)$/.test(seg) ? seg : null
 }
 
-function same(a: string, b: string): boolean {
+export function same(a: string, b: string): boolean {
   const x = Buffer.from(a), y = Buffer.from(b)
   return x.length === y.length && timingSafeEqual(x, y)
 }
@@ -72,21 +78,25 @@ export class Authz extends DurableObject<Env> {
     return { placement: p, capKey: capKeyOf(await capSecretOf(this.kv), webdavStore({ ...p, info: { kind: "fs" } }).label).toString("base64url") }
   }
 
+  // The authorizer core over this account's placement, built once per placement.
+  private core(p: Placement, handle: string): Promise<Core> {
+    // `kind: fs`: clients go through /o/ caps; the worker pumps ciphertext with this placement (`route`). The box never sees a client.
+    return (this.impl ??= createAuthz({
+      store: webdavStore({ ...p, info: { kind: "fs" } }),
+      origins: [`https://${this.env.APEX}`],
+      user: handle,
+      kv: this.kv,
+      serveWww: async () => null, // pages come from the worker
+    }))
+  }
+
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url)
     const handle = await this.handle(req)
     const p = await this.ctx.storage.get<Placement>("placement")
     if (!p) return Response.json({ error: "no such drive" }, { status: 404 })
     const base = `/${handle}/`
-    // `kind: fs`: clients go through /o/ caps; the worker pumps ciphertext with this placement (`route`). The box never sees a client.
-    this.impl ??= createAuthz({
-      store: webdavStore({ ...p, info: { kind: "fs" } }),
-      origins: [`https://${url.hostname}`],
-      user: handle,
-      kv: this.kv,
-      serveWww: async () => null, // pages come from the worker
-    })
-    const core = await this.impl
+    const core = await this.core(p, handle)
     // A fresh account is claimed by whoever holds its claim token: the link sets a cookie,
     // the two first-passkey routes require it. The first successful register burns it;
     // CLAIM_MS later an unused claim is dead and the operator mints another (`reclaim`).
@@ -126,8 +136,46 @@ export class Authz extends DurableObject<Env> {
   }
   // The account is gone: every route answers `no such drive`. Its bytes are the operator's to drop.
   async unplace(): Promise<void> {
-    await this.ctx.storage.delete(["placement", "claim"])
+    await this.ctx.storage.delete(["placement", "claim", "plan", "members", "invites", "payer"])
     this.impl = null
+  }
+  // Is this bearer token a live session of this account? The worker asks before acting for its owner.
+  async owner(authorization: string): Promise<boolean> {
+    const p = await this.ctx.storage.get<Placement>("placement")
+    if (!p) return false
+    try { await (await this.core(p, await this.handle())).session(new Request("https://owner", { headers: { authorization } })); return true } catch { return false }
+  }
+  // Who pays, who came in on this account's invitations, which links are still out (or taken).
+  async household(): Promise<Household> {
+    const [plan, payer, members, invites] = await Promise.all([this.ctx.storage.get<Plan>("plan"), this.ctx.storage.get<string>("payer"), this.ctx.storage.get<string[]>("members"), this.ctx.storage.get<Record<string, Invite>>("invites")])
+    return { plan: plan ?? null, payer: payer ?? null, members: members ?? [], invites: invites ?? {} }
+  }
+  async setPlan(plan: Plan): Promise<void> { await this.ctx.storage.put("plan", plan) }
+  // A new link; refused when the household is full — the payer and MEMBERS_MAX more.
+  async invite(token: string): Promise<boolean> {
+    const members = (await this.ctx.storage.get<string[]>("members")) ?? []
+    if (members.length >= MEMBERS_MAX) return false
+    const invites = (await this.ctx.storage.get<Record<string, Invite>>("invites")) ?? {}
+    invites[token] = { at: Date.now() }
+    await this.ctx.storage.put("invites", invites)
+    return true
+  }
+  // Someone's account remembers who pays for it.
+  async adopt(payer: string): Promise<void> { await this.ctx.storage.put("payer", payer) }
+  // `handle` took the link: a member from now on.
+  async joined(token: string, handle: string): Promise<void> {
+    const invites = (await this.ctx.storage.get<Record<string, Invite>>("invites")) ?? {}
+    const members = (await this.ctx.storage.get<string[]>("members")) ?? []
+    invites[token] = { at: invites[token]?.at ?? Date.now(), handle }
+    if (!members.includes(handle)) members.push(handle)
+    await this.ctx.storage.put({ invites, members })
+  }
+  // A member is gone: off the list, its link with it.
+  async drop(handle: string): Promise<void> {
+    const invites = (await this.ctx.storage.get<Record<string, Invite>>("invites")) ?? {}
+    const members = ((await this.ctx.storage.get<string[]>("members")) ?? []).filter((m) => m !== handle)
+    for (const [t, inv] of Object.entries(invites)) if (inv.handle === handle) delete invites[t]
+    await this.ctx.storage.put({ invites, members })
   }
   // Bytes and files on the sub-account, measured at most once a day unless asked fresh: one walk, no client trust.
   async usage(fresh = false): Promise<Usage | null> {

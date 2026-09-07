@@ -25,6 +25,11 @@ const healthReady = fetch(`${BASE}/health`).then((r) => r.json()).then((h) => {
 // commands() → palette entries, palette(q) → palette html, fillPalette(overlay),
 // sheet(s) → html for its own sheet kinds, find(id) → photo record.
 const apps = {}
+// A module the page loads after this one (a hosting layer's, never named here) registers the same way.
+export function register(name, app) {
+  apps[name] = app
+  render()
+}
 // Optional-module slot: § seek-ui assigns it when www/seek.js loads. Everything
 // else guards with seek?. — deleting the file or the section degrades, never breaks.
 let seek = null
@@ -64,7 +69,7 @@ function wide() {
   return matchMedia("(min-width: 768px)").matches
 }
 
-function esc(s) {
+export function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]))
 }
 
@@ -74,7 +79,7 @@ function cancelled(e) {
   return n === "NotAllowedError" || n === "AbortError" || /not allowed|abort|cancel|denied/i.test(m)
 }
 
-function dispatch(a) {
+export function dispatch(a) {
   switch (a.type) {
     case "go":
       if (a.app) state.app = a.app
