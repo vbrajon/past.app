@@ -1624,8 +1624,8 @@ function paintPhotos(main) {
   setTimeout(() => apps.photos.kick?.(), 8000)
   // Desktop: the full text stack takes ~3.5 s to warm (tokenizer parse, 172 MB
   // session, shader compile) — opening the gallery is intent enough to start.
-  // Shells stay lazy (RAM) and warm at search-bar open instead.
-  if (seek?.enabled() && !drive.nativeKind()) setTimeout(() => seek.warmText?.(), 1500)
+  // Shells and phone browsers stay lazy (RAM) and warm at search-bar open instead.
+  if (seek?.enabled() && !seek.lean()) setTimeout(() => seek.warmText?.(), 1500)
 }
 
 function railLabel(year, ph) {
@@ -1984,7 +1984,7 @@ apps.photos = {
           ? `<button class="ghost" data-act="photo-search" aria-label="Search">${icon("search")}</button>`
           : `<div class="pill">${icon("search")}${field}<button class="ghost clear" data-act="photo-search-clear" aria-label="Clear">✕</button><button class="cancel" data-act="photo-search-off">Cancel</button></div>`}
       </div>`
-    hdr.querySelector(".pq")?.focus()
+    if (!framed) hdr.querySelector(".pq")?.focus() // a framed app (deck, past.app) never grabs focus: on a phone that raises the keyboard and scrolls the page
     return true
   },
   act(act, t) {
@@ -2262,7 +2262,7 @@ apps.import = {
     const count = (g) => (g.key === "Albums" ? `${g.items.length} links · ${new Set(g.items.map((it) => it.path.split("/")[2])).size} albums` : g.key.startsWith("Photos/") ? `${g.photos} photos · ${g.videos} videos` : `${g.items.length} files`)
     const rows = groups.map((g) => `<label class="row"><input type="checkbox" data-group="${esc(g.key)}"${g.on ? " checked" : ""}>
       <div class="body"><div class="name">${esc(g.key)}</div><div class="meta">${count(g)} · ${pretty(g.bytes)}${g.restore ? ` · ${g.restore} back from Trash` : ""}</div></div></label>`)
-    const notes = [`${zips} zip${zips === 1 ? "" : "s"}`, plan.present && `${plan.present} already on the drive`].filter(Boolean)
+    const notes = [`${zips} zip${zips === 1 ? "" : "s"}`, plan.present && `${plan.present} already on the drive`, plan.big && `${plan.big} over 100 MB skipped`].filter(Boolean)
     return `<h2>Import Takeout</h2>
       <div class="meta">${notes.join(" · ")}</div>
       ${rows.join("") || `<div class="meta">Nothing new in these archives.</div>`}
