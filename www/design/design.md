@@ -9,9 +9,8 @@ Deck: `bun tools/demo.ts`, then `http://127.0.0.1:8091/design/`. Every frame is 
 
 ## Designs, seven screens each: Lock · Files · Folder · Preview · Photos · Search · Share
 
-- **A, shipped** - mark + name + Unlock · name + place in the header, mark → root · 56 px rows, meta under the name · wide preview pane · mosaic + year rail on the right · ⌘K card · share sheet.
-- **B, quieter** - `body.design-b` in `app.css`: no name on the lock · one-line title · rail on the left · search card at the thumb · 52 px rows.
-- **C, full-bleed photos** - `body.design-c`: Photos without a header · folder + search float bottom-left, the search icon unfolds into a pill (✕ clears the field, Cancel leaves) · rail over the mosaic, a hover tint only, translucent year badges (always on wide, while touched on a phone), the short month chip always · Back from the Photos folder returns to the gallery. Other screens as A.
+- **A, shipped** - mark + name + Unlock · name + place in the header, mark → root · 56 px rows, meta under the name · wide preview pane · Search floats bottom-right on every screen and opens as a bottom bar (✕ clears, Cancel leaves; the shell shrinks the page so it rides the keyboard) — in Files with the ⌘K hits above it, in Photos over the mosaic · Photos: a header at arrival (Back, Photos, count) that slides away on scroll — the mosaic then runs under the status bar and a floating Back takes over top-left (to the Photos folder, whose Back is the root); rail over the mosaic with translucent year badges (always on wide, while touched on a phone), the month chip only while seeking on the rail · a photo opens its preview: header (Back, name, date), the picture, its look-alikes in a carousel below (four in view, a tap opens one) · sheets rise from the bottom, full width · a toast moves to the top while a search is open.
+- **B, quieter** - `body.design-b` in `app.css`: no name on the lock · one-line title · rail on the left · 52 px rows.
 
 ## Rules
 
