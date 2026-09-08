@@ -151,14 +151,16 @@ export async function planTakeout(drv, blobs) {
   const claimed = new Map(Object.values(entries).map((e) => [e.path, e.size])) // path → size, drive then plan
   // name:size → the photo's year entry (drive, then plan): how an album names its files
   const photos = new Map(Object.values(entries).filter((e) => e.path.startsWith("/photos/")).map((e) => [`${e.path.split("/").pop()}:${e.size}`, e]))
-  const plan = [], albums = [], links = [], sidecars = new Map(), truncated = []
+  const plan = [], albums = [], links = [], sidecars = new Map(), truncated = [], bundles = []
   for (const blob of blobs) {
-    for (const e of await zipList(blob)) {
+    const listed = await zipList(blob), jsons = []
+    for (const e of listed) {
       if (e.name.endsWith("/")) continue
       const p = e.name.replace(/^Takeout\//, "")
       if (!p.startsWith("Google Photos/")) { plan.push({ blob, e, path: destPath(e.name) }); continue }
       const dir = p.slice(0, p.lastIndexOf("/") + 1), name = p.slice(dir.length)
       if (/\.json$/i.test(name)) {
+        jsons.push(e)
         const base = sidecarOf(name)
         if (base) { sidecars.set(dir + base, { blob, e }); if (base.length >= 46) truncated.push([dir + base, { blob, e }]) }
         continue
@@ -168,6 +170,7 @@ export async function planTakeout(drv, blobs) {
       if (year) { item.path = `/photos/${year}/${name}`; plan.push(item); if (!photos.has(item.src)) photos.set(item.src, item) }
       else if (!NOT_ALBUMS.has(dir.split("/")[1])) albums.push(item)
     }
+    bundles.push({ blob, listed, jsons, path: `/takeout/sidecars/${blob.name?.split("/").pop() ?? `takeout-${blob.size}.zip`}.jsonl` })
   }
   const sidecar = ({ key }) => sidecars.get(key) ?? truncated.find(([k]) => key.startsWith(k))?.[1]
   for (const a of albums) {
@@ -193,7 +196,33 @@ export async function planTakeout(drv, blobs) {
     else if (bySize.has(it.e.size)) it.twins = bySize.get(it.e.size)
   }
   const items = [...uploads, ...links.filter(fresh)]
-  return { items, present: plan.length + links.length - items.length, sidecar, byPath, photos }
+  return { items, present: plan.length + links.length - items.length, sidecar, byPath, photos, bundles: bundles.filter((b) => !byPath.has(b.path)) }
+}
+
+// ---- bundles: everything Google said about a zip, kept verbatim so the Takeout is never needed again ----
+// `/takeout/sidecars/<zip>.jsonl`: line 1 = the zip's listing `{ zip, size, files: [[name, size, mtime]…] }` — every
+// file's origin folder (album, WhatsApp Images, Photos from YYYY) and size; then one line per JSON in Google
+// Photos, `{ name, json }` — sidecars with their people, description, device, views, and each album's
+// metadata.json. A later pass (a tool, a meta record) can mine them; the records stay lean.
+export async function putBundles(drv, plan) {
+  let n = 0
+  for (const b of plan.bundles) {
+    const lines = [JSON.stringify({ zip: b.blob.name, size: b.blob.size, files: b.listed.filter((e) => !e.name.endsWith("/")).map((e) => [e.name, e.size, e.mtime]) })]
+    for (const e of b.jsons) {
+      const text = await new Response(await zipStream(b.blob, e)).text()
+      let json
+      try { json = JSON.parse(text) } catch { json = { raw: text } }
+      lines.push(JSON.stringify({ name: e.name, json }))
+    }
+    const plain = new TextEncoder().encode(lines.join("\n"))
+    const { sealed, size, k, h } = await sealStream(drv, new Blob([plain]).stream())
+    const id = drv.randId()
+    const r = await drv.xfer("PUT", `/o/${id}`, sealed)
+    if (!r.ok) throw new Error(`PUT ${b.path}: ${r.status}`)
+    await drv.journal({ op: "put", id, o: id, path: b.path, size, h, mtime: b.blob.lastModified ?? Date.now(), k })
+    n++
+  }
+  return n
 }
 
 // ---- import: pool the uploads over `items` (default: the whole plan), then write the links ----
@@ -250,7 +279,9 @@ export async function importTakeout(drv, plan, { items = plan.items, parallel = 
     else errors.push(`${it.path}: its photo was not imported`)
     step(it.path)
   }
-  return { imported: done - errors.length - restored - same - linked, restored, same, linked, errors, bytes, seconds: (Date.now() - t0) / 1000 }
+  let bundled = 0
+  try { bundled = await putBundles(drv, plan) } catch (err) { errors.push(`sidecars: ${err.message}`) }
+  return { imported: done - errors.length - restored - same - linked, restored, same, linked, bundled, errors, bytes, seconds: (Date.now() - t0) / 1000 }
 }
 
 // ---- shells: the plan crosses to the native executor (ios/Drive/Import.swift, android ImportJob.kt) as flat

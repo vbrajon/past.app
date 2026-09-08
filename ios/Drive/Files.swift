@@ -136,7 +136,7 @@ final class FilesHost: NSObject {
                 case "importCancel":
                     Import.cancel()
                     #if os(macOS)
-                    if p["all"] as? Bool == true { Takeout.shared.clear() } else { Takeout.shared.next() }
+                    if p["all"] as? Bool == true { Takeout.shared.clear() } else { Takeout.shared.next(ok: true) }
                     #endif
                     self.ok(cbId, ["ok": true])
                 #if os(macOS)
@@ -144,7 +144,7 @@ final class FilesHost: NSObject {
                     Takeout.shared.add(p["urls"] as? [String] ?? [])
                     self.ok(cbId, ["queued": Takeout.shared.links.count])
                 case "takeoutNext":
-                    Takeout.shared.next()
+                    Takeout.shared.next(ok: p["ok"] as? Bool ?? true)
                     self.ok(cbId, ["ok": true])
                 #endif
                 default:

@@ -133,7 +133,7 @@ test("renamed twins skipped by h, same-size strangers uploaded", async () => {
   const res = await importTakeout(drive, plan)
   expect({ imported: res.imported, same: res.same, bytes: res.bytes }).toEqual({ imported: 1, same: 1, bytes: 3000 })
   const { byPath } = await replay()
-  expect(Object.keys(byPath).sort()).toEqual(["/photos/2023/a.jpg", "/photos/2024/other.jpg"])
+  expect(Object.keys(byPath).sort()).toEqual(["/photos/2023/a.jpg", "/photos/2024/other.jpg", "/takeout/sidecars/takeout.zip.jsonl"])
   expect([...store.keys()].filter((k) => k.startsWith("/o/")).length).toBe(objects + 1)
 })
 
@@ -143,12 +143,13 @@ async function replay() {
   return { entries, byPath, ...rest }
 }
 
-test("takeout zip → decrypted drive, sidecars skipped, re-import skips", async () => {
+test("takeout zip → decrypted drive, sidecars kept in one bundle, re-import skips", async () => {
   mockStore()
   const photo = crypto.getRandomValues(new Uint8Array(200_000))
   const zip = makeTakeoutZip({
     "Takeout/Google Photos/Photos from 2023/été.jpg": photo,
-    "Takeout/Google Photos/Photos from 2023/été.jpg.json": '{"photoTakenTime":{}}',
+    "Takeout/Google Photos/Photos from 2023/été.jpg.json": '{"photoTakenTime":{},"description":"plage","people":[{"name":"Léa"}],"googlePhotosOrigin":{"mobileUpload":{"deviceType":"IOS_PHONE"}}}',
+    "Takeout/Google Photos/WhatsApp Images/metadata.json": '{"title":"WhatsApp Images"}',
     "Takeout/Drive/doc.txt": "hello ".repeat(1000),
     "Takeout/Drive/data.json": '{"real":"file"}',
     "Takeout/Drive/empty.txt": "",
@@ -156,19 +157,24 @@ test("takeout zip → decrypted drive, sidecars skipped, re-import skips", async
   })
   const res = await imp(zip)
   expect(res.errors).toEqual([])
-  expect(res.imported).toBe(5)
+  expect({ imported: res.imported, bundled: res.bundled }).toEqual({ imported: 5, bundled: 1 })
 
   const { byPath } = await replay()
   expect(Object.keys(byPath).sort()).toEqual([
-    "/gdrive/data.json", "/gdrive/doc.txt", "/gdrive/empty.txt", "/photos/2023/été.jpg", "/takeout/Keep/note.md",
+    "/gdrive/data.json", "/gdrive/doc.txt", "/gdrive/empty.txt", "/photos/2023/été.jpg", "/takeout/Keep/note.md", "/takeout/sidecars/takeout.zip.jsonl",
   ])
   expect(byPath["/photos/2023/été.jpg"].size).toBe(photo.length)
   expect(byPath["/photos/2023/été.jpg"].mtime).toBeGreaterThan(Date.UTC(2020, 0))
   expect([...await drive.get(`/o/${byPath["/photos/2023/été.jpg"].id}`)]).toEqual([...photo])
   expect([...await drive.get(`/o/${byPath["/gdrive/empty.txt"].id}`)]).toEqual([])
+  // The bundle: the zip's listing, then every Google Photos JSON verbatim — origin folder, people, device, album titles.
+  const lines = new TextDecoder().decode(await drive.get(`/o/${byPath["/takeout/sidecars/takeout.zip.jsonl"].id}`)).split("\n").map((l) => JSON.parse(l))
+  expect(lines[0].files.map(([name, size]) => [name, size])).toContainEqual(["Takeout/Google Photos/Photos from 2023/été.jpg", photo.length])
+  expect(lines.slice(1).map((l) => l.name).sort()).toEqual(["Takeout/Google Photos/Photos from 2023/été.jpg.json", "Takeout/Google Photos/WhatsApp Images/metadata.json"])
+  expect(lines.find((l) => l.name?.endsWith("été.jpg.json")).json).toMatchObject({ description: "plage", people: [{ name: "Léa" }], googlePhotosOrigin: { mobileUpload: { deviceType: "IOS_PHONE" } } })
 
   const again = await imp(zip)
-  expect({ imported: again.imported, skipped: again.skipped, errors: again.errors }).toEqual({ imported: 0, skipped: 5, errors: [] })
+  expect({ imported: again.imported, skipped: again.skipped, bundled: again.bundled, errors: again.errors }).toEqual({ imported: 0, skipped: 5, bundled: 0, errors: [] })
 })
 
 test("zip64 archive roundtrips", async () => {
@@ -191,7 +197,7 @@ test("changed file supersedes, old id journaled rm", async () => {
   const v2 = makeTakeoutZip({ "Takeout/Drive/doc.txt": "v2 longer" })
   await imp(v2)
   const { entries, byPath } = await replay()
-  expect(Object.keys(entries)).toHaveLength(1)
+  expect(Object.keys(entries)).toHaveLength(2) // the file and the zip's sidecar bundle
   expect(byPath["/gdrive/doc.txt"].size).toBe(9)
   expect(entries[oldId]).toBeUndefined()
   expect(new TextDecoder().decode(await drive.get(`/o/${byPath["/gdrive/doc.txt"].id}`))).toBe("v2 longer")
@@ -221,7 +227,7 @@ test("photos: albums link the year entry, album-only by taken year, sidecar t/ll
   const { byPath } = await replay()
   expect(Object.keys(byPath).sort()).toEqual([
     "/Albums/Vacances/a.jpg", "/Albums/Vacances/b.jpg", "/Albums/Vacances/c.jpg",
-    "/photos/2019/b.jpg", "/photos/2023/a.jpg", "/photos/2023/c (2).jpg", "/photos/2023/c.jpg",
+    "/photos/2019/b.jpg", "/photos/2023/a.jpg", "/photos/2023/c (2).jpg", "/photos/2023/c.jpg", "/takeout/sidecars/takeout.zip.jsonl",
   ])
   expect(byPath["/photos/2023/a.jpg"]).toMatchObject({ size: 3000, t: Date.UTC(2023, 5, 1), mtime: Date.UTC(2023, 5, 1), ll: [48.85661, 2.3522] })
   expect(byPath["/photos/2019/b.jpg"].t).toBe(Date.UTC(2019, 5, 1))
@@ -231,7 +237,7 @@ test("photos: albums link the year entry, album-only by taken year, sidecar t/ll
   const { id: _i, path: _p, ...year } = byPath["/photos/2023/c (2).jpg"]
   const { id: _j, path: _q, ...album } = byPath["/Albums/Vacances/c.jpg"]
   expect(album).toEqual(year)
-  expect([...store.keys()].filter((k) => k.startsWith("/o/")).length).toBe(4)
+  expect([...store.keys()].filter((k) => k.startsWith("/o/")).length).toBe(5) // four photos and the bundle
 
   const again = await imp(zip)
   expect({ imported: again.imported, linked: again.linked, skipped: again.skipped }).toEqual({ imported: 0, linked: 0, skipped: 6 }) // b.jpg is found by name on the drive: link only, no year item to skip
