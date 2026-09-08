@@ -2131,16 +2131,18 @@ async function pickNative() {
   finally { dispatch({ type: "busy", text: "" }) }
 }
 async function startNative(plan, items, quiet = false) {
-  dispatch({ type: "busy", text: "Starting import…" })
+  dispatch({ type: "busy", text: "Keeping sidecars…" })
   try {
-    const { nativePlan } = await import("./importer/import.js")
+    const { nativePlan, putBundles } = await import("./importer/import.js")
+    await putBundles(drive, plan) // before the shell may delete the zip
+    dispatch({ type: "busy", text: "Starting import…" })
     const { uploads, links } = await nativePlan(drive, plan, items)
     localStorage.driveImportLinks = JSON.stringify([...JSON.parse(localStorage.driveImportLinks || "[]"), ...links])
     await drive.nativeCall(uploads.length ? "importStart" : "importCancel", { items: uploads })
     await refreshDrive()
     await importTick()
     if (uploads.length && !quiet) alert(`Importing ${uploads.length} files. It goes on in the background; you will be notified when it is done.`)
-  } catch (e) { alert(e.message) }
+  } catch (e) { if (quiet) throw e; alert(e.message) }
   finally { dispatch({ type: "busy", text: "" }) }
 }
 // Mac shell: Takeout download links go to the shell, which fetches one zip at a time (Takeout.swift) and
@@ -2153,13 +2155,14 @@ async function queueLinks(text) {
   if (r) { await importTick(); alert(`${r.queued} Takeout link${r.queued === 1 ? "" : "s"} queued. Sign in to Google in the Takeout window if it asks; each zip is imported as it lands.`) }
 }
 addEventListener("drive-import", async (e) => {
+  let ok = false
   try {
     const { planTakeout } = await import("./importer/import.js")
     const plan = await planTakeout(drive, e.detail.map(nativeZip))
-    if (plan.items.length) await startNative(plan, plan.items, true)
-    else await drive.nativeCall("importCancel")
-  } catch (err) { alert(err.message) }
-  finally { drive.nativeCall("takeoutNext").catch(() => {}) }
+    await startNative(plan, plan.items, true) // no new file: still keeps the sidecars, then importCancel frees the zip
+    ok = true
+  } catch (err) { console.warn("takeout:", err) } // locked, offline: the shell offers the zip again
+  finally { drive.nativeCall("takeoutNext", { ok }).catch(() => {}) }
 })
 // Every sync tick on a shell: progress for the palette, links whose photo has landed, the final word.
 async function importTick() {
@@ -2306,7 +2309,7 @@ apps.import = {
       const { importTakeout } = await import("./importer/import.js")
       const r = await importTakeout(drive, plan, { items, onProgress: ({ done, total, bytes }) => progress(`Importing ${done}/${total} · ${pretty(bytes)}`) })
       await refreshDrive()
-      return `Imported ${r.imported} files · ${pretty(r.bytes)} in ${Math.round(r.seconds)} s.${r.restored ? `\n${r.restored} restored from Trash.` : ""}${r.same ? `\n${r.same} already on the drive under another name, same bytes.` : ""}${r.linked ? `\n${r.linked} album links.` : ""}${failed(r.errors)}`
+      return `Imported ${r.imported} files · ${pretty(r.bytes)} in ${Math.round(r.seconds)} s.${r.restored ? `\n${r.restored} restored from Trash.` : ""}${r.same ? `\n${r.same} already on the drive under another name, same bytes.` : ""}${r.linked ? `\n${r.linked} album links.` : ""}${r.bundled ? `\n${r.bundled} sidecar bundle${r.bundled === 1 ? "" : "s"} under /takeout/sidecars.` : ""}${failed(r.errors)}`
     })
     return true
   },

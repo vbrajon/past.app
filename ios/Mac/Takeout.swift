@@ -57,10 +57,25 @@ final class Takeout: NSObject, ObservableObject, WKNavigationDelegate, WKDownloa
         pump()
     }
 
-    /// The page has planned (or dismissed) the last zip: the queue may move.
-    func next() {
+    /// The page answered the last zip: planned (the link is done) or not — locked drive, an error — in which case the
+    /// zip stays where it is and is offered again in 30 s; the queue never moves past it.
+    func next(ok: Bool) {
+        guard ok else {
+            if let link = links.first { set(link, .failed("waiting for the page (unlocked?)")) }
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 30) { self.offer() }
+        }
         awaitingPage = false
+        if let link = links.first, case .importing = rows.first(where: { $0.id == link })?.state { links = Array(links.dropFirst()) }
         pump()
+    }
+    /// The landed zip, to the page.
+    private func offer() {
+        guard awaitingPage, let link = links.first, let dst = dest else { return next(ok: true) }
+        set(link, .importing(0, 0))
+        let size = ((try? FileManager.default.attributesOfItem(atPath: dst.path))?[.size] as? Int) ?? 0
+        let zip: [String: Any] = ["id": dst.lastPathComponent, "name": String(dst.lastPathComponent.dropFirst(2)), "size": size]
+        let json = String(data: try! JSONSerialization.data(withJSONObject: [zip]), encoding: .utf8)!
+        page("window.dispatchEvent(new CustomEvent('drive-import', { detail: \(json) }))")
     }
 
     /// Stop import: the queue goes with the plan.
@@ -245,13 +260,7 @@ final class Takeout: NSObject, ObservableObject, WKNavigationDelegate, WKDownloa
         self.download = nil
         downloading = false
         awaitingPage = true
-        guard let link = links.first, let dst = dest else { return next() }
-        set(link, .importing(0, 0))
-        links = Array(links.dropFirst())
-        let size = ((try? FileManager.default.attributesOfItem(atPath: dst.path))?[.size] as? Int) ?? 0
-        let zip: [String: Any] = ["id": dst.lastPathComponent, "name": String(dst.lastPathComponent.dropFirst(2)), "size": size]
-        let json = String(data: try! JSONSerialization.data(withJSONObject: [zip]), encoding: .utf8)!
-        page("window.dispatchEvent(new CustomEvent('drive-import', { detail: \(json) }))")
+        offer()
     }
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         if (error as NSError).code == NSURLErrorCancelled { return } // a refused destination, Stop: handled where decided
