@@ -54,7 +54,7 @@ struct DriveApp: App {
     var body: some Scene {
         WindowGroup {
             WebShell(url: Drive.url)
-                .ignoresSafeArea(edges: .bottom)
+                .ignoresSafeArea(.container) // the page bleeds under the status bar and home indicator (it pads with env(safe-area-inset-*)); the keyboard still shrinks it, so a bottom bar rides above it
                 .background(Color(uiColor: driveBg).ignoresSafeArea())
                 .onOpenURL { link in
                     if let url = Drive.adopt(link) { WebShell.current?.webView?.load(URLRequest(url: url)) }

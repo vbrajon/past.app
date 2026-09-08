@@ -40,33 +40,41 @@ final class Takeout: NSObject, ObservableObject, WKNavigationDelegate, WKDownloa
     private var worked = false // something was imported since the queue was last empty: say so at the end
     private var ticker: Timer?
 
+    // The queue lives here; the file mirrors it. Reading the file on every access let one failed read (a write in
+    // flight from another thread) come back empty and be written back as the new truth — the queue vanished once.
+    private var queue: [String] = (try? Data(contentsOf: Takeout.file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String] } ?? []
     private(set) var links: [String] {
-        get { (try? Data(contentsOf: Self.file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String] } ?? [] }
+        get { queue }
         set {
+            queue = newValue
             try? FileManager.default.createDirectory(at: DiskSession.dir, withIntermediateDirectories: true)
             if newValue.isEmpty { try? FileManager.default.removeItem(at: Self.file) }
             else if let d = try? JSONSerialization.data(withJSONObject: newValue) { try? d.write(to: Self.file, options: .atomic) }
-            DispatchQueue.main.async { self.syncRows() }
+            syncRows()
         }
     }
 
     func add(_ urls: [String]) {
-        var l = links
-        for u in urls where URL(string: u)?.scheme?.hasPrefix("http") == true && !l.contains(u) { l.append(u) }
-        links = l
-        pump()
+        DispatchQueue.main.async {
+            var l = self.links
+            for u in urls where URL(string: u)?.scheme?.hasPrefix("http") == true && !l.contains(u) { l.append(u) }
+            self.links = l
+            self.pump()
+        }
     }
 
     /// The page answered the last zip: planned (the link is done) or not — locked drive, an error — in which case the
     /// zip stays where it is and is offered again in 30 s; the queue never moves past it.
     func next(ok: Bool) {
-        guard ok else {
-            if let link = links.first { set(link, .failed("waiting for the page (unlocked?)")) }
-            return DispatchQueue.main.asyncAfter(deadline: .now() + 30) { self.offer() }
+        DispatchQueue.main.async {
+            guard ok else {
+                if let link = self.links.first { self.set(link, .failed("waiting for the page (unlocked?)")) }
+                return DispatchQueue.main.asyncAfter(deadline: .now() + 30) { self.offer() }
+            }
+            self.awaitingPage = false
+            if let link = self.links.first, case .importing = self.rows.first(where: { $0.id == link })?.state { self.links = Array(self.links.dropFirst()) }
+            self.pump()
         }
-        awaitingPage = false
-        if let link = links.first, case .importing = rows.first(where: { $0.id == link })?.state { links = Array(links.dropFirst()) }
-        pump()
     }
     /// The landed zip, to the page.
     private func offer() {
@@ -80,14 +88,16 @@ final class Takeout: NSObject, ObservableObject, WKNavigationDelegate, WKDownloa
 
     /// Stop import: the queue goes with the plan.
     func clear() {
-        download?.cancel()
-        links = []
-        rows = []
-        awaitingPage = false
-        expanding = false
-        downloading = false
-        worked = false
-        window?.orderOut(nil)
+        DispatchQueue.main.async {
+            self.download?.cancel()
+            self.links = []
+            self.rows = []
+            self.awaitingPage = false
+            self.expanding = false
+            self.downloading = false
+            self.worked = false
+            self.window?.orderOut(nil)
+        }
     }
 
     func pump() {
