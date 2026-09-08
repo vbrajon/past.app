@@ -20,7 +20,7 @@ const healthReady = fetch(`${BASE}/health`).then((r) => r.json()).then((h) => {
 // --- § glue: state, dispatch, render, app registry ---
 // Core owns state + chrome and only ITERATES `apps`; it never names an optional
 // section. An app registration may provide: title, paint(main), place() → header
-// text/html, chrome(hdr) → bool (took the header over), searchAct, act(act, el) →
+// text/html, chrome(hdr) → bool (took the header over), act(act, el) →
 // bool (consumed), input(e), escape(), extra() → after every shell paint,
 // commands() → palette entries, palette(q) → palette html, fillPalette(overlay),
 // sheet(s) → html for its own sheet kinds, find(id) → photo record, tick() → after each sync tick.
@@ -69,10 +69,6 @@ function wide() {
   return matchMedia("(min-width: 768px)").matches
 }
 
-function designC() { // Design C (www/design): the gallery runs full-bleed, folder + search float over it
-  return document.body.classList.contains("design-c")
-}
-
 export function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]))
 }
@@ -103,9 +99,6 @@ export function dispatch(a) {
       if (state.app === "files" && state.path !== "/") {
         const p = state.path.split("/").filter(Boolean)
         p.pop()
-        // Design C: the gallery's folder button led into its root folder; Back returns to the gallery, not the root.
-        const app = !p.length && designC() ? state.path.slice(1).toLowerCase() : ""
-        if (apps[app] && app !== "files") state.app = app
         state.path = p.length ? "/" + p.join("/") : "/"
       } else if (state.app !== "files") {
         state.app = "files"
@@ -196,13 +189,14 @@ function icon(name) { return ICONS[name] || ICONS.file }
 function paletteHits(query, entries) {
   const q = query.trim().toLowerCase()
   const go = Object.entries(apps)
+    .filter(([, a]) => a.title) // command-only modules (import, shares) have no screen to go to
     .map(([name, a]) => ({ name: a.title, app: name }))
     .filter((x) => !q || x.name.toLowerCase().includes(q))
-  const files = []
-  for (const [id, e] of Object.entries(entries)) {
+  const files = [] // only under a query: an empty field lists nothing, the folders are a tap away
+  if (q) for (const [id, e] of Object.entries(entries)) {
     const path = e.path || ""
     const name = path.split("/").pop() || ""
-    if (q && !path.toLowerCase().includes(q) && !name.toLowerCase().includes(q)) continue
+    if (!path.toLowerCase().includes(q) && !name.toLowerCase().includes(q)) continue
     files.push({ id, path, name, size: e.size })
     if (files.length >= 8) break
   }
@@ -289,22 +283,24 @@ function paintShell() {
   for (const a of Object.values(apps)) a.extra?.()
 }
 
+// The header: Back, app + place, Share. Search floats bottom-right on every screen (the gallery paints its own chrome).
+const findFab = () => `<button class="ghost fab find" data-act="search" aria-label="Search">${icon("search")}</button>`
+// The search bar: the field between its glyph and ✕ (clears, shown with text) + Cancel (leaves). `cls` names the field, `off`/`clear` the acts.
+const searchBar = (cls, value, placeholder, off, clear) => `<div class="bar">${icon("search")}<input class="${cls}" type="search" placeholder="${placeholder}" autocomplete="off" value="${esc(value)}" /><button class="ghost clear" data-act="${clear}" aria-label="Clear">✕</button><button class="cancel" data-act="${off}">Cancel</button></div>`
 function paintChrome(hdr) {
   if (apps[state.app]?.chrome?.(hdr)) return
   const back = state.app !== "files" || state.path !== "/" || !!(state.sel && wide())
   const place = apps[state.app]?.place?.() ?? ""
   const share = drive.mk && state.app === "files" && state.path !== "/" && !readOnlyAt(state.path)
-  hdr.className = share ? "hdr acts2" : "hdr"
+  hdr.className = "hdr"
   hdr.innerHTML = `
     <button class="ghost" data-act="up">${back ? icon("back") : slot(20)}</button>
     <div class="ttl">
       <span class="app">${esc(apps[state.app]?.title ?? "Past")}</span>
       <span class="place">${place}</span>
     </div>
-    <div class="acts">
-      ${share ? `<button class="ghost" data-act="share-folder" aria-label="Share folder">${icon("share")}</button>` : ""}
-      <button class="ghost" data-act="${apps[state.app]?.searchAct || "search"}" aria-label="Search">${icon("search")}</button>
-    </div>`
+    <div class="acts">${share ? `<button class="ghost" data-act="share-folder" aria-label="Share folder">${icon("share")}</button>` : ""}</div>
+    ${state.palette ? "" : findFab()}`
 }
 
 function paintPalette(overlay) {
@@ -317,19 +313,12 @@ function paintPalette(overlay) {
     ${h.go.map((x, i) => `<button class="${i === 0 && !state.query ? "hit on" : "hit"}" data-act="go" data-app="${x.app}"><span>${esc(x.name)}</span></button>`).join("")}
     ${Object.values(apps).map((a) => a.palette?.(state.query.trim()) ?? "").join("")}
     ${h.files.length ? `<div class="grp">Files</div>` : ""}
-    ${h.files.map((f) => `<button class="hit" data-act="open-file" data-id="${esc(f.id)}" data-name="${esc(f.name)}"><span>${esc(f.path)}</span><span class="k">${pretty(f.size)}</span></button>`).join("")}
+    ${h.files.map((f) => `<button class="hit" data-act="open-file" data-id="${esc(f.id)}" data-name="${esc(f.name)}"><span>${esc(f.name)}<span class="in">${f.path.split("/").slice(1, -1).map(esc).join(`<span class="sep">›</span>`)}</span></span><span class="k">${pretty(f.size)}</span></button>`).join("")}
     ${h.cmds.length ? `<div class="grp">Commands</div>` : ""}
     ${h.cmds.map((c) => `<button class="hit" data-act="${esc(c.act)}"><span>${esc(c.name)}</span></button>`).join("")}
     `
   if (painted.pal && overlay.querySelector(".palette")) {
-    const box = overlay.querySelector(".palette")
-    const q = box.querySelector(".q")
-    const keep = q === document.activeElement
-    const pos = q?.selectionStart
-    const rest = box.querySelectorAll(".grp, .hit, .ph-grid")
-    rest.forEach((n) => n.remove())
-    box.insertAdjacentHTML("beforeend", hits)
-    if (keep && q) { q.focus(); if (pos != null) q.setSelectionRange(pos, pos) }
+    overlay.querySelector(".hits").innerHTML = hits.trim() // the bar stays: the field keeps its text and focus
     for (const a of Object.values(apps)) a.fillPalette?.(overlay)
     painted.query = state.query
     return
@@ -337,10 +326,7 @@ function paintPalette(overlay) {
   painted.pal = true
   painted.query = state.query
   overlay.innerHTML = `<div class="scrim" data-act="palette-off"></div>
-    <div class="palette">
-      <input class="q" type="search" placeholder="Search" value="${esc(state.query)}" />
-      ${hits}
-    </div>`
+    <div class="palette"><div class="hits">${hits.trim()}</div>${searchBar("q", state.query, "Search", "palette-off", "palette-clear")}</div>`
   // A deck frame never grabs focus (the keys belong to the deck) — except a search scene, whose point is the field.
   if (!framed || deckQ.get("scene") === "search") overlay.querySelector(".q")?.focus({ preventScroll: true })
   for (const a of Object.values(apps)) a.fillPalette?.(overlay)
@@ -1396,28 +1382,38 @@ function paintFiles(main) {
   if (sel) fillPreview(el, sel)
 }
 
-// Lightbox for any image/video entry (kind derived from the path; the photos
-// section only contributes the warm thumb URL when it is present).
+// Lightbox for any image/video entry (kind derived from the path; the photos section only contributes the
+// warm thumb URL when it is present). A header (Back, name, date) and, below, the look-alikes from the seek
+// index in a carousel, four in view — tapping one opens it in place.
 async function openPhoto(id) {
   const e = state.entries[id]
   const name = (e?.path || "").split("/").pop() || ""
   const video = VIDEO.test(name)
   if (!e || (!IMAGE.test(name) && !video)) return
-  const overlay = document.createElement("div")
-  overlay.className = "lightbox"
-  const media = document.createElement(video ? "video" : "img")
-  if (video) { media.controls = true; media.autoplay = true }
-  overlay.appendChild(media)
-  overlay.onclick = (ev) => ev.target === overlay && overlay.remove()
-  const back = document.createElement("button")
-  back.className = "ghost lb-back"
-  back.setAttribute("aria-label", "Back")
-  back.innerHTML = icon("back")
-  back.onclick = () => overlay.remove()
-  overlay.appendChild(back)
-  document.body.appendChild(overlay)
   const warm = apps.photos?.find?.(id)
+  const when = warm?.t || e.mtime
+  const overlay = document.createElement("div")
+  overlay.className = "lightbox photo"
+  overlay.innerHTML = `<div class="hdr">
+      <button class="ghost" data-act="close" aria-label="Back">${icon("back")}</button>
+      <div class="ttl"><span class="app">${esc(name)}</span><span class="place">${when ? esc(new Date(when).toLocaleDateString()) : ""}</span></div>
+      <div class="acts"></div>
+    </div>
+    <div class="media">${video ? `<video controls autoplay></video>` : `<img alt="">`}</div>`
+  overlay.addEventListener("click", (ev) => {
+    const t = ev.target.closest("[data-act]")
+    if (t?.dataset.act === "close" || ev.target.classList.contains("media")) overlay.remove()
+    else if (t?.dataset.act === "photo") { overlay.remove(); openPhoto(t.dataset.id) }
+  })
+  document.body.appendChild(overlay)
+  const media = overlay.querySelector("video, img")
   if (warm?.url) media.src = warm.url
+  if (seek?.enabled() && !video) seek.load().then(() => {
+    const ids = seek.similar(id, 24).filter((x) => x !== id && findPhoto(x)?.image)
+    if (!ids.length || !overlay.isConnected) return
+    overlay.insertAdjacentHTML("beforeend", `<div class="similar">${ids.map((x) => tileHTML(findPhoto(x))).join("")}</div>`)
+    sweepSoon()
+  }).catch(() => {})
   try {
     const bytes = await drive.get(`/o/${objOf(id)}`)
     if (!video) media.onerror = async () => {
@@ -1588,13 +1584,17 @@ function fillPhotoWindow() {
 function paintPhotos(main) {
   const ph = photos()
   const y0 = ph.years[0] || ""
-  main.innerHTML = `<div class="photos">
+  // A header at arrival (Back, Photos, count) over the mosaic; it slides away on scroll and the floating Back takes over (css: .hdr.top.away).
+  main.innerHTML = `<div class="photos"><div class="hdr top">
+    <button class="ghost" data-act="photos-folder" aria-label="Back">${icon("back")}</button>
+    <div class="ttl"><span class="app">Photos</span><span class="place">${ph.total ? `${ph.total.toLocaleString()} photo${ph.total === 1 ? "" : "s"}` : ""}</span></div>
+    <div class="acts"></div>
+  </div>
     <div class="view" id="scroller">${ph.months.map((mo) => `<div data-label="${esc(mo.label)}" data-n="${mo.items.length}">
       <div class="mosaic p"></div>
     </div>`).join("")}</div>
     <div class="rail" id="rail">${ph.years.map((yr) => `<div class="rail-y${yr === y0 ? " on" : ""}" style="flex:${ph.yearCounts[yr] || 1}"><span>${railLabel(yr, ph)}</span></div>`).join("")}</div>
     <div class="chip-date" style="top:${CHIP}px">${ph.months[0] ? esc(ph.months[0].label) : ""}</div>
-    <div class="chip-mark" style="top:${CHIP - 2}px"></div>
   </div>`
   const scroller = main.querySelector("#scroller")
   scroller.addEventListener("scroll", () => onPhotoScroll(scroller), { passive: true })
@@ -1611,7 +1611,7 @@ function paintPhotos(main) {
   rail.addEventListener("mousedown", onRail)
   rail.addEventListener("click", onRail)
   rail.addEventListener("pointermove", (e) => { hoverRail(e); if (e.buttons) railSeek(e) })
-  rail.addEventListener("pointerenter", (e) => { rail.classList.add("live"); hoverRail(e) }) // .live: design C shows the year badges on a phone only while touched
+  rail.addEventListener("pointerenter", (e) => { rail.classList.add("live"); hoverRail(e) }) // .live: a phone shows the year badges only while the rail is touched
   rail.addEventListener("pointerleave", (e) => {
     const chip = main.querySelector(".chip-date")
     const rest = () => { rail.classList.remove("live"); if (chip) delete chip.dataset.hover; onPhotoScroll(scroller) }
@@ -1700,17 +1700,16 @@ function hoverRail(event) {
   const top = rail?.getBoundingClientRect().top || 0
   const y = Math.max(CHIP, Math.min(event.clientY - top, rail?.clientHeight || innerHeight))
   const chip = document.querySelector(".chip-date")
-  const mark = document.querySelector(".chip-mark")
   if (chip) {
     chip.dataset.hover = "1"
     chip.textContent = `${MONTHS_SHORT[m - 1]} ${year}`
     chip.style.top = y + "px"
   }
-  if (mark) mark.style.top = (y - 2) + "px"
 }
 
 function onPhotoScroll(el) {
   fillPhotoWindow()
+  document.querySelector(".hdr.top")?.classList.toggle("away", el.scrollTop > 24)
   const marker = el.scrollTop + 80
   let label = ""
   let progress = 0
@@ -1721,13 +1720,10 @@ function onPhotoScroll(el) {
     }
   }
   const chip = document.querySelector(".chip-date")
-  const mark = document.querySelector(".chip-mark")
-  const hdrPlace = document.querySelector(".hdr .place")
   if (label) {
     const [short, year] = label.split(" ")
     const m = MONTHS_SHORT.indexOf(short) + 1
     if (m) {
-      if (hdrPlace && !chip?.dataset.hover) hdrPlace.textContent = `${MONTHS[m - 1]} ${year}`
       const y = railY(year, m, progress)
       const rail = document.getElementById("rail")
       const top = rail?.getBoundingClientRect().top || 0
@@ -1736,7 +1732,6 @@ function onPhotoScroll(el) {
         chip.textContent = label
         chip.style.top = pill + "px"
       }
-      if (mark && !chip?.dataset.hover) mark.style.top = (pill - 2) + "px"
       for (const n of document.querySelectorAll("#rail .rail-y")) {
         n.classList.toggle("on", n.textContent.trim() === year || n.querySelector("span")?.textContent === year)
       }
@@ -1752,7 +1747,7 @@ const thumbQ = []
 let thumbActive = 0
 function sweepSoon() { clearTimeout(sweepTimer); sweepTimer = setTimeout(sweep, 50) }
 function sweep() {
-  const roots = [document.getElementById("scroller"), document.getElementById("seekpane")].filter(Boolean)
+  const roots = [document.getElementById("scroller"), document.getElementById("seekpane"), document.querySelector(".lightbox .similar")].filter(Boolean)
   if (!roots.length) return
   for (const root of roots) for (const img of root.querySelectorAll("img[data-pid]")) {
     if (img.getAttribute("src")) continue
@@ -1890,19 +1885,6 @@ function schedulePhotoSeek() {
     }
   }, 100)
 }
-// Photo click = similarity: pure hamming on the index, no model, instant — the
-// clicked photo always leads the hits; clicking it again opens it full screen.
-async function seekSimilar(id) {
-  const p = findPhoto(id)
-  const label = (p?.name || "similar").trim()
-  await seek.load().catch(() => {})
-  const ids = [id, ...seek.similar(id, 60).filter((x) => x !== id && findPhoto(x)?.image)]
-  photoSeek = { q: label, ids, sim: id, ...(seek.has(id) ? {} : { note: "This photo isn't indexed yet — it joins as indexing advances." }) }
-  dispatch({ type: "pq", value: label })
-  const inp = document.querySelector(".psearch .pq")
-  if (inp) { inp.value = label; inp.focus() }
-  paintSeekPane()
-}
 function paintSeekPane() {
   paintSeekBadge() // `extra` runs on every render: the badge follows palette / photo search open and close
   const root = document.querySelector(".photos")
@@ -1923,7 +1905,7 @@ function paintSeekPane() {
       : `<div class="seek-note">No matches</div>` // seek layer absent: dates/cameras only
     return
   }
-  const key = `${q}:${fresh ? photoSeek.ids.length : "…"}:${photoSeek.sim || ""}:${photoSeek.err || ""}:${photoSeek.note || ""}:${seek?.state ?? ""}`
+  const key = `${q}:${fresh ? photoSeek.ids.length : "…"}:${photoSeek.err || ""}:${seek?.state ?? ""}`
   if (pane.dataset.key === key) return
   pane.dataset.key = key
   if (!fresh) {
@@ -1939,10 +1921,6 @@ function paintSeekPane() {
     pane.innerHTML = `<div class="seek-note">Search failed: ${esc(photoSeek.err)}<div>Retry with a keystroke.</div></div>`
     return
   }
-  if (photoSeek.note && !photoSeek.ids.length) {
-    pane.innerHTML = `<div class="seek-note">${esc(photoSeek.note)}<div>${esc(seek?.state || "")}</div></div>`
-    return
-  }
   const empty = !seek ? "No matches"
     : !seek.count() ? "Nothing indexed yet — open the app on a desktop to build the index"
     : `No matches · ${seek.count()} indexed${/pending|waiting|indexing/.test(seek.state) ? ", still filling" : ""}`
@@ -1954,42 +1932,22 @@ function paintSeekPane() {
 
 apps.photos = {
   title: "Photos",
-  searchAct: "photo-search",
   paint: paintPhotos,
   extra: paintSeekPane,
   find: findPhoto,
-  place() {
-    const ph = photos()
-    let place = ph.months[0] ? `${MONTHS[ph.months[0].m - 1]} ${ph.months[0].year}` : ""
-    const chip = document.querySelector(".chip-date")
-    if (chip?.textContent && !chip.dataset.hover) {
-      const [short, year] = chip.textContent.split(" ")
-      const m = MONTHS_SHORT.indexOf(short) + 1
-      if (m) place = `${MONTHS[m - 1]} ${year}`
-    }
-    return place
-  },
-  chrome(hdr) {
-    const over = designC() // no header: the search bar and the floating folder + search sit over the mosaic
-    if (state.pq == null && !over) return false
-    hdr.className = over ? "hdr over" : "hdr"
-    if (hdr.querySelector(state.pq == null ? ".float:not(.open)" : ".pq")) return true // same chrome: the field keeps its text and focus
-    const field = `<input class="pq" type="search" placeholder="Search photos" autocomplete="off" value="${esc(state.pq)}" />`
-    hdr.innerHTML = !over
-      ? `<div class="psearch">${field}<button class="ghost" data-act="photo-search-off" aria-label="Close">✕</button></div>`
-      // C: the search icon unfolds into a pill — ✕ in the field clears it, Cancel leaves the search
-      : `<div class="float${state.pq == null ? "" : " open"}">
-        <button class="ghost" data-act="go" data-app="files" data-path="${esc(photosFolder())}" aria-label="Photos folder">${icon("folder")}</button>
-        ${state.pq == null
-          ? `<button class="ghost" data-act="photo-search" aria-label="Search">${icon("search")}</button>`
-          : `<div class="pill">${icon("search")}${field}<button class="ghost clear" data-act="photo-search-clear" aria-label="Clear">✕</button><button class="cancel" data-act="photo-search-off">Cancel</button></div>`}
-      </div>`
+  chrome(hdr) { // no header: Back (to the Photos folder) floats top-left, Search bottom-right; open, the search is the bottom bar
+    hdr.className = "hdr over"
+    if (hdr.querySelector(state.pq == null ? ".fab.back + .fab.find" : ".pq")) return true // same chrome (the Files header has a .find too): the field keeps its text and focus
+    hdr.innerHTML = `<button class="ghost fab back" data-act="photos-folder" aria-label="Back">${icon("back")}</button>
+      ${state.pq == null ? `<button class="ghost fab find" data-act="photo-search" aria-label="Search">${icon("search")}</button>`
+        : `<div class="photos-bar">${searchBar("pq", state.pq, "Search photos", "photo-search-off", "photo-search-clear")}</div>`}`
     if (!framed) hdr.querySelector(".pq")?.focus() // a framed app (deck, past.app) never grabs focus: on a phone that raises the keyboard and scrolls the page
     return true
   },
   act(act, t) {
     if (act === "photo-search") { if (seek?.enabled()) seek.warmText?.(); dispatch({ type: "pq", value: "" }); return true }
     if (act === "photo-search-off") { photoSeek = { q: "", ids: [] }; dispatch({ type: "pq", value: null }); return true }
+    if (act === "photos-folder") { dispatch({ type: "go", app: "files", path: photosFolder() }); return true } // Back: the folder behind the gallery; its own Back is the root
     if (act === "photo-search-clear") {
       const q = document.querySelector(".pq")
       if (q) { q.value = ""; q.focus() }
@@ -1999,11 +1957,6 @@ apps.photos = {
       return true
     }
     if (act === "seek-on") { seekOn(); render(); return true }
-    if (act === "photo" && state.app === "photos" && !state.palette && seek?.enabled()) {
-      if (state.pq != null && photoSeek.sim && t.dataset.id === photoSeek.sim) { openPhoto(t.dataset.id); return true }
-      seekSimilar(t.dataset.id)
-      return true
-    }
     return false
   },
   input(e) {
@@ -2413,7 +2366,8 @@ function onAct(t) {
   if (act === "up") { dispatch({ type: "up" }); return }
   if (act === "search") { if (seek?.enabled()) seek.warmText?.(); dispatch({ type: "palette", open: true }); return }
   if (act === "palette-off") { dispatch({ type: "palette", open: false }); return }
-  if (act === "go") { dispatch({ type: "go", app: t.dataset.app, path: t.dataset.path ?? (t.dataset.app === "files" ? "/" : undefined) }); return }
+  if (act === "palette-clear") { const q = document.querySelector(".palette .q"); if (q) { q.value = ""; q.focus() } dispatch({ type: "query", value: "" }); return }
+  if (act === "go") { dispatch({ type: "go", app: t.dataset.app, path: t.dataset.app === "files" ? "/" : undefined }); return }
   if (act === "upload") { dispatch({ type: "palette", open: false }); document.getElementById("pick").click(); return }
   if (act === "backup") { doBackup(); return }
   if (act === "freeup") { doFreeup(); return }
