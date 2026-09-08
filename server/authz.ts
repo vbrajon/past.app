@@ -222,6 +222,62 @@ export function capKeyOf(capSecret: Uint8Array, label: string): Buffer {
   return createHmac("sha256", capSecret).update(`cap\n${label}`).digest()
 }
 export type Objects = { mint(method: Method, key: string): string; fetch(req: Request, url: URL): Promise<Response> }
+// Parts: a body the pump cannot carry in one request (Cloudflare caps a request body at 100 MB) arrives as
+// `PUT ?part=n&of=N&size=S&psize=P`, each under the same cap, stored at `<dir>/.p/<name>/<n>` — a dot segment,
+// so `/ls` never shows them and `maintain` never reaps them. The last part writes the manifest at the key
+// itself, `{"parts":N,"psize":P,"size":S}`; GET and DELETE read it back and act on the parts. A manifest is
+// told from an object by size: nothing sealed is under MANIFEST_MAX bytes but an empty file (80 B), read
+// once and re-served.
+type Manifest = { parts: number; psize: number; size: number }
+const MANIFEST_MAX = 120
+const partKey = (key: string, n: number) => { const i = key.lastIndexOf("/"); return `${key.slice(0, i + 1)}.p/${key.slice(i + 1)}/${n}` }
+// What sits at `key`: a manifest, or the object's bytes as a stream — the first chunk read, then handed back
+// ahead of the rest. Drivers do not all announce a length, and a manifest is told by its first bytes.
+async function peek(res: Response): Promise<{ manifest: Manifest } | { body: ReadableStream<Uint8Array> } | null> {
+  if (!res.ok || !res.body) return null
+  const reader = res.body.getReader()
+  const { value, done } = await reader.read()
+  if (done || !value) { reader.cancel().catch(() => {}); return { body: new Blob([]).stream() } }
+  if (value.length <= MANIFEST_MAX && value[0] === 0x7b) {
+    try {
+      const m = JSON.parse(new TextDecoder().decode(value))
+      if (m.parts > 0 && m.psize > 0 && m.size >= 0) { reader.cancel().catch(() => {}); return { manifest: m } }
+    } catch {}
+  }
+  let first: Uint8Array | null = value
+  return { body: new ReadableStream({
+    async pull(c) {
+      if (first) { c.enqueue(first); first = null; return }
+      const r = await reader.read()
+      if (r.done) c.close(); else c.enqueue(r.value)
+    },
+    cancel() { reader.cancel().catch(() => {}) },
+  }) }
+}
+// Bytes [start, end] of a parted object, part by part, each part read only as far as needed.
+function assemble(store: BlobStore, key: string, m: Manifest, start: number, end: number): ReadableStream<Uint8Array> {
+  const first = Math.floor(start / m.psize), last = Math.floor(end / m.psize)
+  let i = first
+  return new ReadableStream({
+    async pull(c) {
+      if (i > last) return c.close()
+      const r = await store.get(partKey(key, i + 1))
+      if (!r.ok || !r.body) { c.error(new Error(`part ${i + 1} of ${key}: ${r.status}`)); return }
+      const from = i === first ? start - i * m.psize : 0, to = i === last ? end - i * m.psize : m.psize - 1
+      let at = 0
+      const reader = r.body.getReader()
+      while (at <= to) {
+        const { value, done } = await reader.read()
+        if (done) break
+        const a = Math.max(0, from - at), b = Math.min(value.length, to + 1 - at)
+        if (b > a) c.enqueue(value.subarray(a, b))
+        at += value.length
+      }
+      reader.cancel().catch(() => {})
+      i++
+    },
+  })
+}
 export function createObjects(store: BlobStore, capKey: Uint8Array): Objects {
   const mac = (method: string, key: string, e: string) => createHmac("sha256", capKey).update(`${method}\n${key}\n${e}`).digest("base64url")
   return {
@@ -242,9 +298,31 @@ export function createObjects(store: BlobStore, capKey: Uint8Array): Objects {
         if (method === "GET") {
           const res = await store.get(key)
           const range = req.headers.get("range")?.match(/^bytes=(\d+)-(\d+)$/)
-          return range && res.ok && res.body ? slice(res.body, Number(range[1]), Number(range[2])) : res
+          const at = await peek(res)
+          if (!at) return res
+          if ("body" in at) return range ? slice(at.body, Number(range[1]), Number(range[2])) : new Response(at.body, res)
+          const m = at.manifest
+          const start = range ? Number(range[1]) : 0, end = Math.min(range ? Number(range[2]) : m.size - 1, m.size - 1)
+          const body = assemble(store, key, m, start, end)
+          return range
+            ? new Response(body, { status: 206, headers: { "content-range": `bytes ${start}-${end}/${m.size}`, "content-length": String(end - start + 1) } })
+            : new Response(body, { headers: { "content-length": String(m.size) } })
         }
-        if (method === "DELETE") { await store.delete(key); return new Response(null, { status: 204 }) }
+        if (method === "DELETE") {
+          const at = await peek(await store.get(key))
+          if (at && "manifest" in at) for (let n = 1; n <= at.manifest.parts; n++) await store.delete(partKey(key, n))
+          else if (at) await at.body.cancel()
+          await store.delete(key)
+          return new Response(null, { status: 204 })
+        }
+        const part = Number(url.searchParams.get("part")), of = Number(url.searchParams.get("of"))
+        if (part > 0 && of >= part) {
+          const psize = Number(url.searchParams.get("psize")), size = Number(url.searchParams.get("size"))
+          if (!(psize > 0 && size >= 0)) throw err(400, "part needs psize and size")
+          await store.put(partKey(key, part), req.body ?? new Uint8Array())
+          if (part === of) await store.put(key, te.encode(JSON.stringify({ parts: of, psize, size })))
+          return new Response(null, { status: 204 })
+        }
         await store.put(key, req.body ?? new Uint8Array())
         return new Response(null, { status: 204 })
       } catch (e) {

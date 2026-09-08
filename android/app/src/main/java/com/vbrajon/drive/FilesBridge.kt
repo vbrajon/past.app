@@ -184,20 +184,8 @@ class FilesBridge(private val act: ExplorerActivity, private val done: (String, 
     }
 
     private fun tempPut(p: JSONObject) {
-        val f = File(act.cacheDir, p.getString("id"))
-        val conn = URL(p.getString("url")).openConnection() as HttpURLConnection
-        conn.requestMethod = "PUT"
-        conn.doOutput = true
-        conn.setRequestProperty("Content-Type", "application/octet-stream")
-        conn.setFixedLengthStreamingMode(f.length())
-        if (p.has("user")) {
-            val tok = android.util.Base64.encodeToString("${p.getString("user")}:${p.getString("pass")}".toByteArray(), android.util.Base64.NO_WRAP)
-            conn.setRequestProperty("Authorization", "Basic $tok")
-        }
-        FileInputStream(f).use { inn -> conn.outputStream.use { inn.copyTo(it) } }
-        val status = conn.responseCode
-        conn.disconnect()
-        if (status !in 200..299) throw Exception("tempPut $status")
+        val auth = if (p.has("user")) "Basic " + android.util.Base64.encodeToString("${p.getString("user")}:${p.getString("pass")}".toByteArray(), android.util.Base64.NO_WRAP) else null
+        DriveDocumentsProvider.upload(p.getString("url"), File(act.cacheDir, p.getString("id")), auth)
     }
 
     private fun deviceId(): String {

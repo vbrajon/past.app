@@ -248,23 +248,8 @@ final class FilesHost: NSObject {
     private func tempPut(_ p: [String: Any]) throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(p["id"] as? String ?? "")
         guard let s = p["url"] as? String, let dest = URL(string: s) else { throw err("url") }
-        var req = URLRequest(url: dest)
-        req.httpMethod = "PUT"
-        req.timeoutInterval = 3600 // large sealed uploads; default 60 s aborts them
-        if let user = p["user"] as? String, let pass = p["pass"] as? String {
-            req.setValue("Basic \(Data("\(user):\(pass)".utf8).base64EncodedString())", forHTTPHeaderField: "Authorization")
-        }
-        let sem = DispatchSemaphore(value: 0)
-        var fail: Error?
-        URLSession.shared.uploadTask(with: req, fromFile: file) { _, resp, e in
-            if let e { fail = e }
-            else if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                fail = NSError(domain: "drive", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "tempPut \(http.statusCode)"])
-            }
-            sem.signal()
-        }.resume()
-        sem.wait()
-        if let fail { throw fail }
+        let auth = (p["user"] as? String).flatMap { u in (p["pass"] as? String).map { "Basic \(Data("\(u):\($0)".utf8).base64EncodedString())" } }
+        try DriveStore.upload(dest, file: file, auth: auth)
     }
 
     private func trees() -> [[String: Any]] {

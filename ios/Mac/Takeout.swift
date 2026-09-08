@@ -305,7 +305,7 @@ struct TakeoutView: View {
             }
             .frame(minHeight: 140)
             HStack {
-                Text(String(format: "%.1f GB free · one zip on disk at a time, files over 100 MB skipped", Double(model.free) / 1e9)).font(.caption).foregroundStyle(.secondary)
+                Text(String(format: "%.1f GB free · one zip on disk at a time", Double(model.free) / 1e9)).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Stop") { Takeout.shared.clear(); Import.cancel() }
             }
