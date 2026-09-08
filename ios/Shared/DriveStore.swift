@@ -92,21 +92,49 @@ enum DriveStore {
 
     // Streamed PUT for sealed files: nothing large in memory, slow-network timeout.
     static func putFile(_ ses: [String: Any], path: String, file: URL) throws {
-        var req = URLRequest(url: try sign(ses, method: "PUT", path: path))
+        try upload(try sign(ses, method: "PUT", path: path), file: file, auth: basic(ses))
+    }
+
+    /// A signed `/o/` cap carries a body up to Cloudflare's 100 MB (the pump); a bigger file goes up as parts under the
+    /// same cap, `?part=n&of=N&size=S&psize=P`, and reads back as one (server/authz.ts). Direct WebDAV takes it whole.
+    static let part = 64 << 20
+    static func upload(_ url: URL, file: URL, auth: String?) throws {
+        let size = ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int) ?? 0
+        guard size > part, url.query?.contains("m=PUT") == true else { return try send(url, auth: auth, file: file, data: nil) }
+        let of = (size + part - 1) / part
+        let h = try FileHandle(forReadingFrom: file)
+        defer { try? h.close() }
+        for n in 1...of {
+            try h.seek(toOffset: UInt64((n - 1) * part))
+            let partUrl = URL(string: url.absoluteString + "&part=\(n)&of=\(of)&size=\(size)&psize=\(part)")!
+            try send(partUrl, auth: auth, file: nil, data: h.readData(ofLength: part))
+        }
+    }
+    private static func send(_ url: URL, auth: String?, file: URL?, data: Data?) throws {
+        var req = URLRequest(url: url)
         req.httpMethod = "PUT"
         req.timeoutInterval = 3600 // upload timer only resets on received data
-        auth(ses, &req)
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        if let auth { req.setValue(auth, forHTTPHeaderField: "Authorization") }
         let sem = DispatchSemaphore(value: 0)
         var fail: Error?
-        URLSession.shared.uploadTask(with: req, fromFile: file) { _, resp, e in
+        let done = { (_: Data?, resp: URLResponse?, e: Error?) in
             if let e { fail = e }
             else if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                fail = NSError(domain: "drive", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "PUT \(path): \(http.statusCode)"])
+                fail = NSError(domain: "drive", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "PUT \(url.path): \(http.statusCode)"])
             }
             sem.signal()
-        }.resume()
+        }
+        if let file { URLSession.shared.uploadTask(with: req, fromFile: file, completionHandler: done).resume() }
+        else { URLSession.shared.uploadTask(with: req, from: data ?? Data(), completionHandler: done).resume() }
         sem.wait()
         if let fail { throw fail }
+    }
+
+    static func basic(_ ses: [String: Any]) -> String? {
+        guard let store = ses["store"] as? [String: Any], store["kind"] as? String == "webdav",
+              let user = store["user"] as? String, let pass = store["pass"] as? String else { return nil }
+        return "Basic \(Data("\(user):\(pass)".utf8).base64EncodedString())"
     }
 
     static func http(_ ses: [String: Any], method: String, path: String) throws {
@@ -127,10 +155,7 @@ enum DriveStore {
     }
 
     static func auth(_ ses: [String: Any], _ req: inout URLRequest) {
-        guard let store = ses["store"] as? [String: Any], store["kind"] as? String == "webdav",
-              let user = store["user"] as? String, let pass = store["pass"] as? String else { return }
-        let tok = Data("\(user):\(pass)".utf8).base64EncodedString()
-        req.setValue("Basic \(tok)", forHTTPHeaderField: "Authorization")
+        if let b = basic(ses) { req.setValue(b, forHTTPHeaderField: "Authorization") }
     }
 
     static func b64uEnc(_ d: Data) -> String {

@@ -82,18 +82,46 @@ class DriveDocumentsProvider : DocumentsProvider() {
             return true
         }
 
-        fun putFile(ctx: Context, ses: JSONObject, path: String, f: File) {
-            val conn = URL(sign(ctx, ses, "PUT", path)).openConnection() as HttpURLConnection
+        fun putFile(ctx: Context, ses: JSONObject, path: String, f: File) = upload(sign(ctx, ses, "PUT", path), f, basic(ses))
+
+        fun basic(ses: JSONObject): String? {
+            val store = ses.optJSONObject("store") ?: return null
+            if (store.optString("kind") != "webdav") return null
+            return "Basic " + android.util.Base64.encodeToString("${store.getString("user")}:${store.getString("pass")}".toByteArray(), android.util.Base64.NO_WRAP)
+        }
+
+        /** A signed `/o/` cap carries a body up to Cloudflare's 100 MB (the pump); a bigger file goes up as parts under
+         *  the same cap, `?part=n&of=N&size=S&psize=P`, and reads back as one (server/authz.ts). Direct WebDAV takes it whole. */
+        const val PART = 64L * 1024 * 1024
+        fun upload(url: String, f: File, auth: String?) {
+            val size = f.length()
+            if (size <= PART || !url.contains("m=PUT")) return send(url, auth, size) { out -> FileInputStream(f).use { it.copyTo(out) } }
+            val of = ((size + PART - 1) / PART).toInt()
+            java.io.RandomAccessFile(f, "r").use { raf ->
+                for (n in 1..of) {
+                    val len = minOf(PART, size - (n - 1) * PART)
+                    send("$url&part=$n&of=$of&size=$size&psize=$PART", auth, len) { out ->
+                        raf.seek((n - 1) * PART)
+                        val buf = ByteArray(1 shl 20)
+                        var left = len
+                        while (left > 0) { val got = raf.read(buf, 0, minOf(buf.size.toLong(), left).toInt()); if (got < 0) break; out.write(buf, 0, got); left -= got }
+                    }
+                }
+            }
+        }
+        private fun send(url: String, auth: String?, len: Long, body: (java.io.OutputStream) -> Unit) {
+            val conn = URL(url).openConnection() as HttpURLConnection
             conn.requestMethod = "PUT"
             conn.doOutput = true
             conn.connectTimeout = 3_600_000
             conn.readTimeout = 3_600_000
-            conn.setFixedLengthStreamingMode(f.length())
-            auth(ses, conn)
-            FileInputStream(f).use { inn -> conn.outputStream.use { inn.copyTo(it) } }
+            conn.setRequestProperty("Content-Type", "application/octet-stream")
+            conn.setFixedLengthStreamingMode(len)
+            if (auth != null) conn.setRequestProperty("Authorization", auth)
+            conn.outputStream.use(body)
             val status = conn.responseCode
             conn.disconnect()
-            if (status !in 200..299) throw java.io.IOException("PUT $path -> $status")
+            if (status !in 200..299) throw java.io.IOException("PUT ${URL(url).path} -> $status")
         }
 
         fun journal(ctx: Context, ses: JSONObject, rec: JSONObject) {

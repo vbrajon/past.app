@@ -570,6 +570,10 @@ export const drive = {
       else window.webkit.messageHandlers.store.postMessage({ json, id })
     })
   },
+  // The pump (Bun `/o/`, the hosted worker) carries a request body up to Cloudflare's 100 MB: a bigger object
+  // goes up as parts under the same cap, `?part=n&of=N&size=S&psize=P`, and reads back as one (authz.ts).
+  // S3 presigns and direct WebDAV take the whole body.
+  PART: 64 * 1024 * 1024,
   async xfer(method, path, body) {
     if (this.nativeStore()) {
       const dav = this.storeInfo
@@ -580,7 +584,16 @@ export const drive = {
       const bin = r.body ? this.b64dec(r.body) : new Uint8Array()
       return { ok: r.status >= 200 && r.status < 300, status: r.status, arrayBuffer: async () => bin.buffer, entries: r.entries }
     }
-    return fetch(await this.url(method, path), { method, body })
+    const url = await this.url(method, path)
+    const size = body instanceof Blob ? body.size : body?.byteLength ?? 0
+    if (method !== "PUT" || size <= this.PART || !url.includes("?m=PUT&")) return fetch(url, { method, body })
+    const of = Math.ceil(size / this.PART)
+    let r
+    for (let n = 1; n <= of; n++) {
+      r = await fetch(`${url}&part=${n}&of=${of}&size=${size}&psize=${this.PART}`, { method, body: body.slice((n - 1) * this.PART, n * this.PART) })
+      if (!r.ok) return r
+    }
+    return r
   },
   async ls(prefix = "/", after = "") {
     if (this.nativeStore()) {
