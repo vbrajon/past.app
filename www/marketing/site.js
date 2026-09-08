@@ -9,6 +9,10 @@ document.body.insertAdjacentHTML('afterbegin', `<svg width="0" height="0" style=
   </symbol>
 </svg>`)
 
+// hero: the rival is whoever holds the visitor's photos today. Apple devices (iPadOS says Macintosh) → Apple; everything else → Google.
+const apple = /Mac|iPhone|iPad/.test(navigator.userAgent)
+for (const el of document.querySelectorAll('[data-rival]')) el.textContent = apple ? 'Apple' : 'Google'
+
 // device demo: the real app in a phone frame, on the public read-only demo drive (past.app/demo). Chips are URLs into it
 // and the page hash (#photos, #share…): the nav's Drive / Photos and a shared link land on the right screen.
 // `?scene=` is the app's deck mode (paintScene in app.js); `lock` boots without the code so the visitor meets the lock screen.
