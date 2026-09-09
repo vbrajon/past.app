@@ -7,12 +7,15 @@ import WebKit
 // Import.swift), no background-task dance — a Mac app keeps running. What only this shell adds: Takeout download
 // links dropped on the page are fetched here (Takeout.swift), one zip at a time, and imported natively.
 // The drive to open: `DRIVE_URL` env, else the remembered `past.app/<handle>`, else drive.past.app — the cookie's drive.
+// The drive to open: `DRIVE_URL` env, else the remembered `past.app/<handle>`, else drive.past.app — the cookie's drive.
 enum Drive {
     static var url: URL { URL(string: ProcessInfo.processInfo.environment["DRIVE_URL"] ?? UserDefaults.standard.string(forKey: "driveURL") ?? "https://drive.past.app/")! }
 }
 
 @main
 struct PastApp: App {
+    var body: some Scene {
+    init() { Index.register() } // a minute after launch, then every half hour while idle: the photo index, natively
     var body: some Scene {
         WindowGroup {
             WebShell(url: Drive.url).frame(minWidth: 720, minHeight: 480)
@@ -51,7 +54,9 @@ struct WebShell: NSViewRepresentable {
         view.uiDelegate = context.coordinator
         view.navigationDelegate = context.coordinator
         Takeout.shared.page = { js in DispatchQueue.main.async { view.evaluateJavaScript(js) } }
+        Takeout.shared.page = { js in DispatchQueue.main.async { view.evaluateJavaScript(js) } }
         Takeout.shared.pump() // a queue left from the last run
+        context.coordinator.webView = view
         context.coordinator.webView = view
         view.load(URLRequest(url: url))
         return view

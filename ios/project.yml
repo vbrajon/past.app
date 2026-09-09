@@ -28,7 +28,7 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         UIBackgroundModes: [processing, fetch]
-        BGTaskSchedulerPermittedIdentifiers: [com.vbrajon.drive.backup, com.vbrajon.drive.import]
+        BGTaskSchedulerPermittedIdentifiers: [com.vbrajon.drive.backup, com.vbrajon.drive.import, com.vbrajon.drive.index]
     dependencies:
       - sdk: FileProvider.framework
       - target: DriveFileProvider
@@ -71,6 +71,8 @@ targets:
       - path: Drive/Bridges.swift
       - path: Drive/Files.swift
       - path: Drive/Import.swift
+      - path: Drive/Index.swift
+      - path: Drive/SeekVision.mlpackage
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.vbrajon.drive
