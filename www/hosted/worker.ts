@@ -118,7 +118,7 @@ export default {
     const rest = url.pathname.slice(handle.length + 1) || "/"
     if (rest === "/members.js") return new Response(members, { headers: { "content-type": "text/javascript; charset=utf-8" } })
     if (HOUSEHOLD.test(rest)) return signup(req, env, url, (h) => planes.delete(h), handle, rest)
-    // App files (app.js, drive.js, app.css, seek.js, icon.svg, vendor/…) are the same for every account: straight from assets.
+    // App files (app.js, drive.js, app.css, apps/*.js, icon.svg, vendor/…) are the same for every account: straight from assets.
     if (!PAGE[rest] && !rest.startsWith("/o/") && /\.\w+$/.test(rest)) return env.ASSETS.fetch(new Request(new URL(rest, url.origin)))
     if (env.DEMO && handle === env.DEMO) {
       // Public demo: its recovery code rides the page URL, and nothing on it can be written.

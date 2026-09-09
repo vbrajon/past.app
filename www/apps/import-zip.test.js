@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { drive } from "../drive.js"
-import { destPath, importTakeout, nativePlan, planTakeout, resolveLinks, sidecarOf, zipList } from "./import.js"
+import { destPath, importTakeout, nativePlan, planTakeout, resolveLinks, sidecarOf, zipList } from "./import-zip.js"
 
 // In-memory store behind drive.xfer/ls: engine + DRV1 + journal run for real.
 function mockStore() {
