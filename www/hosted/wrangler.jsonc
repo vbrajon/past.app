@@ -17,7 +17,9 @@
   ],
   // ACCESS_TEAM + ACCESS_AUD: the Cloudflare Access application in front of fleet.past.app (team `<ACCESS_TEAM>.cloudflareaccess.com`,
   // application audience tag). Empty = fleet.past.app refuses everyone.
-  "vars": { "APEX": "past.app", "DEMO": "demo", "DEMO_CODE": "1234-5678-9abc-def0-1234-5678-9abc-def0", "ACCESS_TEAM": "pastapp", "ACCESS_AUD": "5b1cec5490c86578d25a9b802d81eee29a1f4184c2283b1ab38f1221bac9316c" },
+  // GITHUB_REPO + TURNSTILE_SITE (public): the repo whose issues are the ideas board (wish.ts), and the Turnstile widget in front of its forms.
+  "vars": { "APEX": "past.app", "DEMO": "demo", "DEMO_CODE": "1234-5678-9abc-def0-1234-5678-9abc-def0", "ACCESS_TEAM": "pastapp", "ACCESS_AUD": "5b1cec5490c86578d25a9b802d81eee29a1f4184c2283b1ab38f1221bac9316c", "GITHUB_REPO": "vbrajon/drive", "TURNSTILE_SITE": "",
+    "GOOGLE_CLIENT_ID": "781916535460-6hrg1o2lrlhdmr0053j3n70bfqbkvt46.apps.googleusercontent.com", "GOOGLE_API_KEY": "AIzaSyB3Wmm9kwd5M2TGX8UwyLqm5E4Ok2HGMmo" },
   // GOOGLE_CLIENT_ID + GOOGLE_API_KEY (vars, both public): the Web OAuth client and the Picker key of the Google Cloud project - Drive API and Picker API on, this apex as authorized origin. Set = the page offers "Import from Google Drive".
   // Secrets, `wrangler secret put <NAME>`:
   //   HETZNER_TOKEN — Hetzner Cloud token of the project holding the Storage Boxes; fleet.ts and signup.ts create and drop sub-accounts with it
@@ -25,6 +27,9 @@
   //     Test mode today (the site's buy.stripe.com/test_* links); live = recreate product, prices (lookup keys past-year, past-month, storage-tb-year, storage-tb-month),
   //     meter storage_tb_months, the two Payment Links (30-day trial, redirect to /welcome?session_id={CHECKOUT_SESSION_ID}), the webhook and the portal configuration
   //   STRIPE_WEBHOOK_SECRET — signing secret of the `https://past.app/stripe` endpoint (`customer.subscription.deleted`)
+  //   GITHUB_APP_ID, GITHUB_APP_KEY, GITHUB_INSTALLATION — a GitHub App installed on GITHUB_REPO only, permission Issues: read & write, nothing else.
+  //     The key GitHub downloads is PKCS#1; the worker wants PKCS#8: `openssl pkcs8 -topk8 -nocrypt -in app.pem | wrangler secret put GITHUB_APP_KEY`
+  //   TURNSTILE_SECRET — the Turnstile widget's secret (widget mode: managed or invisible, hostname past.app)
   // members.js is the app module the worker injects into the page: text, not a bundled import.
   "rules": [{ "type": "Text", "globs": ["**/*.html", "**/members.js"], "fallthrough": false }],
   // First of the month, 06:00 UTC: terabytes beyond the first per household → Stripe meter `storage_tb_months` (worker.ts METER_CRON).
@@ -36,11 +41,12 @@
     "html_handling": "none"
   },
   "durable_objects": {
-    "bindings": [{ "name": "AUTHZ", "class_name": "Authz" }]
+    "bindings": [{ "name": "AUTHZ", "class_name": "Authz" }, { "name": "WISH", "class_name": "Wish" }]
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Authz"] },
     { "tag": "v2", "new_sqlite_classes": ["Fleet"] },
-    { "tag": "v3", "deleted_classes": ["Fleet"] }
+    { "tag": "v3", "deleted_classes": ["Fleet"] },
+    { "tag": "v4", "new_sqlite_classes": ["Wish"] }
   ]
 }
