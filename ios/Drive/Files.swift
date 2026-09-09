@@ -11,7 +11,9 @@ import AppKit
 
 final class FilesHost: NSObject {
     var emit: (String, String?, String?) -> Void = { _, _, _ in }
+    var emit: (String, String?, String?) -> Void = { _, _, _ in }
     fileprivate var pendingPick: String?
+    fileprivate var pendingImport: String?
     fileprivate var pendingImport: String?
     #if os(iOS)
     private var bgTask = UIBackgroundTaskIdentifier.invalid
@@ -21,6 +23,7 @@ final class FilesHost: NSObject {
 
     func handle(op: String, json: String, cbId: String) {
         DispatchQueue.global().async {
+            do {
             do {
                 let p = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
                 switch op {
@@ -123,28 +126,40 @@ final class FilesHost: NSObject {
                 case "importRead":
                     let data = try Import.read(id: p["id"] as? String ?? "", offset: p["offset"] as? Int ?? 0, length: p["length"] as? Int ?? 0)
                     self.ok(cbId, ["body": data.base64EncodedString()])
+                    self.ok(cbId, ["body": data.base64EncodedString()])
                 case "importStart":
                     Import.start(p["items"] as? [[String: Any]] ?? [])
                     self.ok(cbId, ["ok": true])
                 case "importState":
                     var st = Import.state()
+                    var st = Import.state()
                     #if os(macOS)
                     let links = Takeout.shared.links.count
                     if links > 0 { st = (st ?? [:]).merging(["links": links]) { a, _ in a } }
+                    #endif
                     #endif
                     if let st { self.ok(cbId, st) } else { self.emit(cbId, "null", nil) } // JSONSerialization refuses a bare null
                 case "importCancel":
                     Import.cancel()
                     #if os(macOS)
+                    #if os(macOS)
                     if p["all"] as? Bool == true { Takeout.shared.clear() } else { Takeout.shared.next(ok: true) }
                     #endif
+                    #endif
                     self.ok(cbId, ["ok": true])
+                #if os(macOS)
+                case "indexNow": // the page's "Index photos now": the shell's indexer, in the foreground, once
+                    self.ok(cbId, ["started": Index.kick()])
+                case "indexState":
+                    self.ok(cbId, Index.state)
                 #if os(macOS)
                 case "importLinks":
                     Takeout.shared.add(p["urls"] as? [String] ?? [])
                     self.ok(cbId, ["queued": Takeout.shared.links.count])
                 case "takeoutNext":
+                case "takeoutNext":
                     Takeout.shared.next(ok: p["ok"] as? Bool ?? true)
+                    self.ok(cbId, ["ok": true])
                     self.ok(cbId, ["ok": true])
                 #endif
                 default:
@@ -338,6 +353,7 @@ final class FilesHost: NSObject {
     }
     private func ok(_ cbId: String, _ obj: Any) {
         let data = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("null".utf8)
+        emit(cbId, String(data: data, encoding: .utf8), nil)
         emit(cbId, String(data: data, encoding: .utf8), nil)
     }
     private func ok_(_ cbId: String?, _ obj: Any) { if let cbId { ok(cbId, obj) } }
