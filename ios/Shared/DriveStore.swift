@@ -34,8 +34,30 @@ enum DriveStore {
         throw NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.notAuthenticated.rawValue)
     }
 
-    // Tokens live 1h: trade the published device code for a fresh one (POST /recover), persist it.
+    /// `POST /sign`: one round trip for up to 512 caps, in the order asked. A WebDAV store signs nothing.
     static func signAll(_ ses: [String: Any], method: String, paths: [String]) throws -> [URL] {
+        if let store = ses["store"] as? [String: Any], store["kind"] as? String == "webdav", let base = store["url"] as? String {
+            let root = base.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            return paths.map { URL(string: root + $0)! }
+        }
+        let origin = ses["origin"] as? String ?? ""
+        var token = ses["token"] as? String ?? ""
+        for attempt in 0..<2 {
+            var req = URLRequest(url: URL(string: "\(origin)/sign")!)
+            req.httpMethod = "POST"
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: ["items": paths.map { ["method": method, "path": $0] }])
+            let (data, status) = request(req)
+            if status == 401, attempt == 0, let fresh = refreshToken(ses) { token = fresh; continue }
+            guard (200...299).contains(status),
+                  let urls = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["urls"] as? [String], urls.count == paths.count
+            else { break }
+            return urls.map { URL(string: $0.hasPrefix("http") ? $0 : origin + $0)! }
+        }
+        throw NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.notAuthenticated.rawValue)
+    }
+
     // Tokens live 1h: trade the published device code for a fresh one (POST /recover), persist it.
     static func refreshToken(_ ses: [String: Any]) -> String? {
         guard let origin = ses["origin"] as? String, let code = ses["code"] as? String, !origin.isEmpty else { return nil }
@@ -156,14 +178,66 @@ enum DriveStore {
         try put(ses, path: "/j/\(key)", body: DriveCrypto.encrypt(mk: mk, plain: JSONSerialization.data(withJSONObject: rec)))
     }
 
-    static func auth(_ ses: [String: Any], _ req: inout URLRequest) {
+    /// Object paths under `prefix` ("/s", "/ocr"): the authorizer's /ls, or a Depth-1 PROPFIND on a direct WebDAV store.
     static func list(_ ses: [String: Any], prefix: String) throws -> [String] {
+        if let store = ses["store"] as? [String: Any], store["kind"] as? String == "webdav", let base = store["url"] as? String {
+            var req = URLRequest(url: URL(string: base.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + prefix + "/")!)
+            req.httpMethod = "PROPFIND"
+            req.setValue("1", forHTTPHeaderField: "Depth")
+            auth(ses, &req)
+            let (data, status) = request(req)
+            guard status == 207 || (200...299).contains(status) else { return [] } // no such folder yet: nothing indexed
+            let root = (URL(string: base)?.path ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let xml = String(decoding: data, as: UTF8.self)
+            let re = try NSRegularExpression(pattern: "<[^>]*href[^>]*>([^<]+)<", options: .caseInsensitive)
+            var out: [String] = []
+            for m in re.matches(in: xml, range: NSRange(xml.startIndex..., in: xml)) {
+                guard let r = Range(m.range(at: 1), in: xml) else { continue }
+                var p = String(xml[r]).removingPercentEncoding ?? ""
+                if let u = URL(string: p) { p = u.path }
+                if !root.isEmpty, p.hasPrefix("/" + root) { p = String(p.dropFirst(root.count + 1)) }
+                if p.hasPrefix(prefix + "/"), !p.hasSuffix("/") { out.append(p) }
+            }
+            return out
+        }
+        let origin = ses["origin"] as? String ?? ""
+        var token = ses["token"] as? String ?? ""
+        for attempt in 0..<2 {
+            var req = URLRequest(url: URL(string: "\(origin)/ls?prefix=\(prefix.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? prefix)")!)
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            let (data, status) = request(req)
+            if status == 401, attempt == 0, let fresh = refreshToken(ses) { token = fresh; continue }
+            guard (200...299).contains(status), let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { break }
+            return rows.compactMap { $0["path"] as? String }
+        }
+        throw NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.notAuthenticated.rawValue)
+    }
+
     /// gzip, the page's CompressionStream("gzip") twin: 10-byte header, raw deflate, CRC-32 + size trailer.
     static func gzip(_ plain: Data) -> Data {
+        var out = Data([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff])
+        out.append((try? (plain as NSData).compressed(using: .zlib) as Data) ?? Data())
+        var crc = ~UInt32(0)
         for b in plain { crc = crc32Table[Int((crc ^ UInt32(b)) & 0xff)] ^ (crc >> 8) }
+        crc = ~crc
+        for v in [crc, UInt32(truncatingIfNeeded: plain.count)] { out.append(contentsOf: [UInt8(v & 0xff), UInt8((v >> 8) & 0xff), UInt8((v >> 16) & 0xff), UInt8((v >> 24) & 0xff)]) }
+        return out
+    }
     static func gunzip(_ gz: Data) throws -> Data {
         guard gz.count > 18, gz[gz.startIndex] == 0x1f, gz[gz.startIndex + 1] == 0x8b else { throw NSError(domain: "drive", code: 2, userInfo: [NSLocalizedDescriptionKey: "not gzip"]) }
+        let flags = gz[gz.startIndex + 3]
+        var o = 10
+        if flags & 4 != 0 { o += 2 + Int(gz[gz.startIndex + o]) | (Int(gz[gz.startIndex + o + 1]) << 8) }
+        for bit: UInt8 in [8, 16] where flags & bit != 0 { while gz[gz.startIndex + o] != 0 { o += 1 }; o += 1 }
+        if flags & 2 != 0 { o += 2 }
+        return try (gz.subdata(in: (gz.startIndex + o)..<(gz.endIndex - 8)) as NSData).decompressed(using: .zlib) as Data
+    }
     private static let crc32Table: [UInt32] = (0..<256).map { i -> UInt32 in
+        var c = UInt32(i)
+        for _ in 0..<8 { c = c & 1 != 0 ? 0xedb88320 ^ (c >> 1) : c >> 1 }
+        return c
+    }
+
     static func auth(_ ses: [String: Any], _ req: inout URLRequest) {
         if let b = basic(ses) { req.setValue(b, forHTTPHeaderField: "Authorization") }
     }

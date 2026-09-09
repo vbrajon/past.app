@@ -50,7 +50,6 @@ struct DriveApp: App {
         }
         Backup.register()
         Import.register()
-    }
         Index.register()
     }
     var body: some Scene {
@@ -63,8 +62,6 @@ struct DriveApp: App {
                 }
         }
         .onChange(of: phase) { _, now in
-            if now == .background { Backup.schedule(); Import.schedule() } // refresh the requests each time we leave
-        }
             if now == .background { Backup.schedule(); Import.schedule(); Index.schedule() } // refresh the requests each time we leave
         }
     }
