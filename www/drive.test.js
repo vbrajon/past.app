@@ -15,6 +15,28 @@ test("sha256 streams like WebCrypto digests", async () => {
   }
 })
 
+// A range read fetches only the chunks it covers; chunk borders, the final chunk's flag and a request past
+// the end are where an off-by-one would show. The seal is streamed in odd-sized pieces.
+test("decryptRange returns the same bytes as a whole decrypt, chunk borders included", async () => {
+  drive.mk = crypto.getRandomValues(new Uint8Array(32))
+  for (const n of [0, 1, 65536, 65537, 200_000]) {
+    const plain = crypto.getRandomValues(new Uint8Array(n))
+    const parts = []
+    const pieces = []
+    for (let o = 0; o < n; o += 30_000) pieces.push(plain.subarray(o, Math.min(n, o + 30_000)))
+    const { size, h } = await drive.sealStream(new Blob(pieces).stream(), (c) => { parts.push(c) })
+    const sealed = new Uint8Array(await new Blob(parts).arrayBuffer())
+    expect([size, h, drive.plainLen(sealed.length), sealed.length]).toEqual([n, drive.hash(plain), n, drive.sealedLen(n)])
+    expect(await drive.decrypt(sealed)).toEqual(plain)
+    const key = await drive.unwrapKey(sealed)
+    const read = async (a, b) => sealed.slice(a, b)
+    for (const [a, b] of [[0, 10], [65530, 65545], [65536, 65537], [n - 7, n + 100], [0, n]]) {
+      expect(await drive.decryptRange(key, sealed.length, Math.max(0, a), b, read)).toEqual(plain.slice(Math.max(0, a), Math.min(b, n)))
+    }
+  }
+  drive.mk = null
+})
+
 test("exists true on 200 and cancels body", async () => {
   let cancelled = false
   const origFetch = globalThis.fetch

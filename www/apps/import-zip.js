@@ -98,33 +98,12 @@ async function sidecarMeta(blob, e) {
   } catch { return {} }
 }
 
-// ---- DRV1 seal from a stream: sealed 64 KiB chunks become Blob parts, so a
-// multi-GB video never lives in memory (browsers spill big Blobs to disk). The same pass
-// yields `h`, the plaintext sha-256 ----
+// ---- DRV1 seal from a stream: sealed 64 KiB chunks become Blob parts, so a multi-GB video never lives in
+// memory (browsers spill big Blobs to disk). The same pass yields `h`, the plaintext sha-256 ----
 async function sealStream(drv, stream) {
-  const ctx = await drv.beginSeal(), hash = drv.sha256()
-  const parts = [ctx.header]
-  const reader = stream.getReader()
-  let buf = new Uint8Array(drv.CHUNK), fill = 0, size = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.length
-    hash.update(value)
-    for (let o = 0; o < value.length;) {
-      if (fill === drv.CHUNK) { // full and more data exists → non-final
-        parts.push(await drv.sealChunk(ctx, buf, false))
-        buf = new Uint8Array(drv.CHUNK)
-        fill = 0
-      }
-      const n = Math.min(drv.CHUNK - fill, value.length - o)
-      buf.set(value.subarray(o, o + n), fill)
-      fill += n
-      o += n
-    }
-  }
-  parts.push(await drv.sealChunk(ctx, buf.subarray(0, fill), true))
-  return { sealed: new Blob(parts), size, k: ctx.key, h: hash.digest() }
+  const parts = []
+  const { size, key, h } = await drv.sealStream(stream, (bytes) => { parts.push(bytes) })
+  return { sealed: new Blob(parts), size, k: key, h }
 }
 async function hashStream(drv, stream) {
   const hash = drv.sha256()
