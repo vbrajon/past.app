@@ -62,33 +62,58 @@ enum DriveCrypto {
     }
     static func hash(_ plain: Data) -> String { b64u(SHA256.hash(data: plain)) }
 
-    /// File → file seal, 64 KiB at a time: a whole video never sits in memory.
-    /// Returns the plain size and its sha-256 (`h`). Same format as encrypt().
-    static func encryptFile(mk: Data, src: URL, dst: URL) throws -> (size: Int, h: String) {
-        let fileKey = SymmetricKey(size: .bits256)
-        let fileKeyRaw = fileKey.withUnsafeBytes { Data($0) }
-        let wrapNonce = AES.GCM.Nonce()
-        let wrapped = try AES.GCM.seal(fileKeyRaw, using: SymmetricKey(data: mk), nonce: wrapNonce)
-        var header = Data("DRV1".utf8)
-        header.append(Data(wrapNonce))
-        header.append(wrapped.ciphertext)
-        header.append(wrapped.tag)
-        let total = ((try? FileManager.default.attributesOfItem(atPath: src.path))?[.size] as? Int) ?? 0
-        FileManager.default.createFile(atPath: dst.path, contents: nil)
-        let out = try FileHandle(forWritingTo: dst)
-        defer { try? out.close() }
-        try out.write(contentsOf: header)
-        let inp = try FileHandle(forReadingFrom: src)
-        defer { try? inp.close() }
-        var hasher = SHA256()
-        let n = max(1, Int(ceil(Double(total) / Double(chunk))))
-        for i in 0..<n {
-            let slice = inp.readData(ofLength: chunk)
-            hasher.update(data: slice)
-            let sealed = try AES.GCM.seal(slice, using: fileKey, nonce: AES.GCM.Nonce(data: nonce(UInt64(i), final: i == n - 1)))
+    /// Stream → file seal, 64 KiB chunks as the bytes arrive: a whole video never sits in memory nor on disk twice.
+    /// The chunk that closes the file is the one the last `write` completes, so `finish` seals whatever is left —
+    /// or the empty chunk of an empty file. Same format as encrypt(). `h` is the plain sha-256 (a put record's `h`).
+    final class Sealer {
+        private let key: SymmetricKey
+        private let out: FileHandle
+        private var pending = Data()
+        private var hasher = SHA256()
+        private var i: UInt64 = 0
+        private(set) var size = 0
+        init(mk: Data, dst: URL) throws {
+            key = SymmetricKey(size: .bits256)
+            let wrapNonce = AES.GCM.Nonce()
+            let wrapped = try AES.GCM.seal(key.withUnsafeBytes { Data($0) }, using: SymmetricKey(data: mk), nonce: wrapNonce)
+            var header = Data("DRV1".utf8)
+            header.append(Data(wrapNonce))
+            header.append(wrapped.ciphertext)
+            header.append(wrapped.tag)
+            FileManager.default.createFile(atPath: dst.path, contents: nil)
+            out = try FileHandle(forWritingTo: dst)
+            try out.write(contentsOf: header)
+        }
+        func write(_ data: Data) throws {
+            hasher.update(data: data)
+            size += data.count
+            pending.append(data)
+            var off = 0
+            while pending.count - off > chunk { // strictly more: a full chunk may be the final one
+                try seal(pending.subdata(in: off..<off + chunk), final: false)
+                off += chunk
+            }
+            if off > 0 { pending = pending.subdata(in: off..<pending.count) }
+        }
+        func finish() throws -> String {
+            try seal(pending, final: true)
+            try out.close()
+            return b64u(hasher.finalize())
+        }
+        private func seal(_ plain: Data, final: Bool) throws {
+            let sealed = try AES.GCM.seal(plain, using: key, nonce: AES.GCM.Nonce(data: nonce(i, final: final)))
             try out.write(contentsOf: sealed.ciphertext)
             try out.write(contentsOf: sealed.tag)
+            i += 1
         }
-        return (total, b64u(hasher.finalize()))
+    }
+
+    /// File → file seal. Returns the plain size and its sha-256 (`h`).
+    static func encryptFile(mk: Data, src: URL, dst: URL) throws -> (size: Int, h: String) {
+        let sealer = try Sealer(mk: mk, dst: dst)
+        let inp = try FileHandle(forReadingFrom: src)
+        defer { try? inp.close() }
+        while case let slice = inp.readData(ofLength: 1 << 20), !slice.isEmpty { try sealer.write(slice) }
+        return (sealer.size, try sealer.finish())
     }
 }
