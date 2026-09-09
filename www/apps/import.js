@@ -12,7 +12,7 @@ import { VIDEO, attended, dispatch, esc, failed, mediaBusy, owned, pretty, refre
 // background task once the app is put away, an OS notification at the end. Restores are journaled
 // here at once; album links wait in localStorage until their photo has landed (`importTick`).
 
-let takeout = null // { plan, zips, groups: [{ key, items, photos, videos, bytes, on }] } behind the sheet
+let takeout = null // { plan, zips, groups: [{ key, items, bytes, restore, on }] } behind the sheet
 let importState = null // shell: { total, done, failed, zips: [{ name, state, text }], left } while a native import or a Takeout queue runs
 let importSig = "", importPoll = null, importShown = false, importWants = false
 
@@ -121,8 +121,10 @@ addEventListener("drop", (e) => {
   else previewTakeout([...e.dataTransfer.files])
 })
 
-const groupOf = (path) => { const y = path.match(/^\/photos\/(\d{4})\//)?.[1]; return y ? `Photos/${y}` : path.startsWith("/Albums/") ? "Albums" : path.startsWith("/gdrive/") ? "Drive" : "Other" }
-const groupRank = (k) => (k.startsWith("Photos/") ? 0 : k === "Albums" ? 1 : k === "Drive" ? 2 : 3)
+// Groups are what the sheet ticks: photos and videos of a year apart (a first pass without the videos, a second for
+// them - only the ticked bytes are read, a zip already imported costs its directory), then Albums, Drive, the rest.
+const groupOf = (path) => { const y = path.match(/^\/photos\/(\d{4})\//)?.[1]; return y ? `${VIDEO.test(path) ? "Videos" : "Photos"}/${y}` : path.startsWith("/Albums/") ? "Albums" : path.startsWith("/gdrive/") ? "Drive" : "Other" }
+const groupRank = (k) => (k.startsWith("Photos/") ? 0 : k.startsWith("Videos/") ? 1 : k === "Albums" ? 2 : k === "Drive" ? 3 : 4)
 async function previewTakeout(files) {
   files = files.filter((f) => /\.zip$/i.test(f.name))
   if (!files.length) { alert("Drop Google Takeout .zip archives."); return }
@@ -134,13 +136,11 @@ async function previewTakeout(files) {
     const by = new Map()
     for (const it of plan.items) {
       const key = groupOf(it.path)
-      if (!by.has(key)) by.set(key, { key, items: [], photos: 0, videos: 0, bytes: 0, restore: 0, on: true })
+      if (!by.has(key)) by.set(key, { key, items: [], bytes: 0, restore: 0, on: true })
       const g = by.get(key)
       g.items.push(it)
       if (it.restore) g.restore++
       else if (!it.link) g.bytes += it.e.size // a restore or a link uploads nothing
-      if (VIDEO.test(it.path)) g.videos++
-      else g.photos++
     }
     // Photos newest year first, then Albums (links to them), Drive, the rest: the import runs in this order.
     const groups = [...by.values()].sort((a, b) => groupRank(a.key) - groupRank(b.key) || b.key.localeCompare(a.key))
@@ -240,7 +240,7 @@ const app = {
     const { plan, zips, groups } = takeout
     const on = groups.filter((g) => g.on)
     const n = on.reduce((s, g) => s + g.items.length, 0), bytes = on.reduce((s, g) => s + g.bytes, 0)
-    const count = (g) => (g.key === "Albums" ? `${g.items.length} links · ${new Set(g.items.map((it) => it.path.split("/")[2])).size} albums` : g.key.startsWith("Photos/") ? `${g.photos} photos · ${g.videos} videos` : `${g.items.length} files`)
+    const count = (g) => (g.key === "Albums" ? `${g.items.length} links · ${new Set(g.items.map((it) => it.path.split("/")[2])).size} albums` : g.key.startsWith("Photos/") ? `${g.items.length} photos` : g.key.startsWith("Videos/") ? `${g.items.length} videos` : `${g.items.length} files`)
     const rows = groups.map((g) => `<label class="row"><input type="checkbox" data-group="${esc(g.key)}"${g.on ? " checked" : ""}>
       <div class="body"><div class="name">${esc(g.key)}</div><div class="meta">${count(g)} · ${pretty(g.bytes)}${g.restore ? ` · ${g.restore} back from Trash` : ""}</div></div></label>`)
     const notes = [`${zips} zip${zips === 1 ? "" : "s"}`, plan.present && `${plan.present} already on the drive`].filter(Boolean)
