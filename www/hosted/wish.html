@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ideas · Past</title>
+<meta name="description" content="Ask for a feature, report a bug, vote. One line and an email, no account.">
+<link rel="stylesheet" href="/site.css">
+<style>
+  main { max-width: 680px; margin: 0 auto; padding: 72px 24px 96px; display: grid; gap: 40px; }
+  h1 { font-size: 32px; letter-spacing: -0.02em; line-height: 1.2; }
+  h1 span { display: block; color: var(--muted); }
+  h2 { font: 400 12px var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 8px; }
+  #new { display: grid; gap: 8px; }
+  #new .row { display: flex; gap: 8px; }
+  textarea, input, select { font: 15px var(--sans); color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 0 14px; height: 44px; outline: 0; -webkit-appearance: none; appearance: none; }
+  textarea { padding: 12px 14px; height: 88px; resize: vertical; width: 100%; }
+  input { flex: 1; min-width: 0; }
+  select { color: var(--body); }
+  textarea:focus, input:focus, select:focus { border-color: var(--fg); }
+  .fine { color: var(--muted); font: 12px/1.7 var(--mono); }
+  .err { color: #e8905a; font: 13px var(--mono); }
+  ol { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+  li { display: flex; gap: 16px; align-items: center; padding: 14px 0; border-bottom: 1px solid var(--line); }
+  li.none { color: var(--muted); }
+  li div { min-width: 0; }
+  li a { display: block; font-size: 16px; }
+  li small { display: block; color: var(--muted); font: 12px var(--mono); margin-top: 2px; }
+  .up { display: grid; justify-items: center; gap: 2px; width: 52px; height: 52px; border: 1px solid var(--line); border-radius: 4px; background: none; color: var(--fg); font: 11px var(--mono); cursor: pointer; flex: none; }
+  .up b { font-weight: 500; font-size: 14px; }
+  .up:hover:not(:disabled) { border-color: var(--fg); }
+  .up:disabled { color: var(--muted); cursor: default; }
+  button.btn { border: 0; cursor: pointer; }
+  @media (max-width: 600px) { #new .row { flex-wrap: wrap; } #new .row input { flex-basis: 100%; } }
+</style>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=ready" async defer></script>
+<main>
+  <div>
+    <h1>Roadmap you can influence.<span>One line and an email. No account.</span></h1>
+  </div>
+  <form method="post" action="/ideas" id="new">
+    <textarea name="text" placeholder="Share an album with my parents" required maxlength="2000">{{text}}</textarea>
+    <div class="row">
+      <input name="email" type="email" value="{{email}}" placeholder="you@example.com" required maxlength="254" autocomplete="email">
+      <select name="kind"><option value="idea">Idea</option><option value="bug">Bug</option></select>
+      <input type="hidden" name="cf-turnstile-response">
+      <button class="btn blue">Ask</button>
+    </div>
+    {{error}}
+    <p class="fine">Your line becomes a public issue on GitHub; your email stays here, so a vote counts once. Nothing is mailed to you.</p>
+  </form>
+  <section>
+    <h2>Open · most wanted first</h2>
+    <ol>{{open}}</ol>
+  </section>
+  <section>
+    <h2>Shipped</h2>
+    <ol>{{shipped}}</ol>
+  </section>
+  <div id="ts" data-site="{{site}}"></div>
+</main>
+<script>
+  // One invisible Turnstile widget for every form: a submit runs the challenge, the token lands in the
+  // submitting form, and the vote forms borrow the email typed above. Tokens are single-use: reset, then execute.
+  let widget, pending
+  const email = document.querySelector('#new [name=email]')
+  window.ready = () => { widget = turnstile.render('#ts', { sitekey: document.getElementById('ts').dataset.site, execution: 'execute', appearance: 'interaction-only', callback: t => { pending.elements['cf-turnstile-response'].value = t; pending.submit() } }) }
+  document.addEventListener('submit', e => {
+    e.preventDefault()
+    if (!email.reportValidity()) return
+    pending = e.target
+    pending.elements.email.value = email.value
+    turnstile.reset(widget)
+    turnstile.execute(widget)
+  })
+</script>
+</html>
