@@ -10,8 +10,9 @@ import { Authz, handleOf, type Env } from "./account"
 import { fleet } from "./fleet"
 import members from "./members.js"
 import { meter, reap, signup } from "./signup"
+import { wish, Wish } from "./wish"
 
-export { Authz }
+export { Authz, Wish }
 
 const COOKIE = /(?:^|;\s*)handle=([a-z0-9-]+)/
 const SHARE_PAGE = /^\/s\/[0-9a-f]{32}$/
@@ -114,6 +115,8 @@ export default {
     }
     // Signup: a paid Checkout session or a payer's invitation becomes an account here.
     if (/^\/(welcome|join|stripe)(\/|$)/.test(url.pathname)) return signup(req, env, url, (handle) => planes.delete(handle))
+    // Ideas and bugs, no account: the board over the repo's issues (wish.ts).
+    if (/^\/ideas(\/|$)/.test(url.pathname)) return wish(req, env, url)
     const handle = handleOf(url.pathname)
     if (!handle) return Response.json({ error: "no such drive" }, { status: 404 })
     const rest = url.pathname.slice(handle.length + 1) || "/"

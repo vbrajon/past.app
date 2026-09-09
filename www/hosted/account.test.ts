@@ -24,6 +24,7 @@ mock.module("cloudflare:workers", () => ({
 mock.module("./fleet.html", () => ({ default: "" })) // a wrangler Text rule in prod
 mock.module("./signup.html", () => ({ default: "" }))
 mock.module("./members.js", () => ({ default: "" }))
+mock.module("./wish.html", () => ({ default: "" }))
 // Dynamic on purpose: the mocks above must be registered before account.ts resolves its imports.
 const { Authz } = await import("./account")
 const worker = (await import("./worker")).default

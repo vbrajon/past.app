@@ -4,6 +4,7 @@ mock.module("cloudflare:workers", () => ({ DurableObject: class { constructor(re
 mock.module("./fleet.html", () => ({ default: "" }))
 mock.module("./signup.html", () => ({ default: "<title>{{title}}</title><h1>{{title}}</h1>{{body}}" })) // a wrangler Text rule in prod
 mock.module("./members.js", () => ({ default: "// members" }))
+mock.module("./wish.html", () => ({ default: "" }))
 // Dynamic on purpose: the mocks above must be registered before the modules resolve their imports.
 const { meter, reap, signup } = await import("./signup")
 const worker = (await import("./worker")).default
