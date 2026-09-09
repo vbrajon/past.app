@@ -4,7 +4,7 @@ Creator's view:
 - Better privacy / True privacy / Exit Apple & Google
 - Better prices
 - Every platforms
-- Better search / features
+- Roadmap you can influence / wish box
 - Easy import / export
 - Self-hostable & Open-source
 
@@ -24,10 +24,13 @@ Hero (hero-q)
 Sections, in order
 1. `#platforms` — Every platform. The live phone (App · Unlock · Files · Photos · Search · Share, iOS · Android · Web). App = three stills per platform (home screen with the icon, a folder in Files, long-press actions), `img/app-<os>-{home,folder,actions}.webp`, shot on the simulator/emulator against `tools/demo.ts`. Captions: 3 plain lines each, `site.js`. No crypto words on the page: no passkey, ciphertext, key, host.
 2. `#privacy` — Better privacy. Nobody can read your photos. Not even us. Four lines.
-3. `#search` — Better search. `<dl>`: Search · Similar · Text · Backup · Free up · Share · Undo.
+3. `#wish` — Roadmap you can influence. One input, one button: a GET form into GitHub's new-issue page (`title`, `labels=wish`), no backend. Variants: `roadmap-a..d`.
 4. `#leave` — Switch in an afternoon. Three steps.
 5. `#open` — Open source. Self-hostable. Four lines, GitHub button.
 6. `#price` — Better prices. `$4 per terabyte. <Apple|Google> makes you buy two.` (rival by platform, as the hero). Table Past · iCloud+ · Google One (1 TB, 2 TB, People, Drives, Encrypted, Leaving), then `$4/mo` yearly · `$5/mo` monthly.
+7. `#start` — How it starts. Four steps: Start 30 days free · Pick your name · Get the app · Open your link. The claim link is the whole procedure (README, Onboarding). Variants: `start-a`, `start-b`.
+
+Removed: `#search` (Better search, the `<dl>` of features). Search stays in the phone demo (`#platforms`).
 
 ## Claims ahead of the code
 
