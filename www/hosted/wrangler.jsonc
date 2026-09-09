@@ -30,7 +30,7 @@
   // Daily 07:00 UTC: households whose subscription ended 14 days ago are dropped.
   "triggers": { "crons": ["0 6 1 * *", "0 7 * * *"] },
   "assets": {
-    "directory": "../../www",
+    "directory": "..",
     "binding": "ASSETS",
     "html_handling": "none"
   },

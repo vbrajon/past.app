@@ -3,8 +3,8 @@
 // gets `o = id` — the object's historical random name. Rewrites .index, the x/<day> snapshots
 // and the journal records under their own keys, so no reader ever meets an entry without `o`.
 // Idempotent: a second run changes nothing.
-//   DRIVE_CODE=<recovery code> ORIGIN=https://past.app/<handle> bun tools/migrate-o.ts
-import { drive } from "../www/drive.js"
+//   DRIVE_CODE=<recovery code> ORIGIN=https://past.app/<handle> bun design/tools/migrate-o.ts
+import { drive } from "../../drive.js"
 
 const ORIGIN = process.env.ORIGIN
 const CODE = process.env.DRIVE_CODE

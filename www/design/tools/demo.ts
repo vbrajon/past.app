@@ -1,11 +1,11 @@
 // Demo drive for the design deck: a local authorizer on a seeded fs store, unlocked by a fixed recovery code.
-//   bun tools/demo.ts            → http://127.0.0.1:8091/?code=1234-5678-9abc-def0-1234-5678-9abc-def0
-// The drive lives in tools/data/demo/ (gitignored) and is rebuilt when missing. www/design/design.js frames this origin.
+//   bun design/tools/demo.ts            → http://127.0.0.1:8091/?code=1234-5678-9abc-def0-1234-5678-9abc-def0
+// The drive lives in design/tools/data/demo/ (gitignored) and is rebuilt when missing. design/deck/design.js frames this origin.
 import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { drive } from "../www/drive.js"
+import { drive } from "../../drive.js"
 
-const ROOT = join(import.meta.dir, "..")
+const ROOT = join(import.meta.dir, "../..")
 const DRIVE = join(import.meta.dir, "data", "demo")
 const PORT = Number(process.env.PORT ?? 8091)
 const ORIGIN = `http://127.0.0.1:${PORT}`
@@ -41,7 +41,7 @@ if (import.meta.main) {
     writeFileSync(join(DRIVE, ".auth", "state.json"), JSON.stringify({ recovery: { pub: "", envelope, proof, label: "recovery", counter: 0, at: Date.now() } }))
   }
 
-  const proc = Bun.spawn([process.execPath, join(ROOT, "server/index.ts")], {
+  const proc = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), "serve"], {
     cwd: ROOT,
     env: { ...process.env, STORE: "fs", DRIVE_ROOT: DRIVE, PORT: String(PORT), TLS_CERT: "", TLS_KEY: "" },
     stdout: "inherit",

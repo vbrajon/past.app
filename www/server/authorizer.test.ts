@@ -23,7 +23,7 @@ async function waitHealth(port: number, proc: Child) {
 }
 
 function spawnServer(opts: { port: number; driveRoot: string }) {
-  const proc = Bun.spawn([process.execPath, join(import.meta.dir, "index.ts")], {
+  const proc = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), "serve"], {
     cwd: ROOT,
     env: {
       ...process.env,
@@ -251,10 +251,10 @@ test("GET / and /photos serve the same app", async () => {
   expect(js.headers.get("content-type")).toContain("javascript")
 })
 
-// The hosting layer is a directory: nothing under server/hosted reaches the Bun
+// The hosting layer is a directory: nothing under hosted/ reaches the Bun
 // entry.
 test("self-host carries no hosting: the bundle is hosted-free", async () => {
-  const build = await Bun.build({ entrypoints: [join(ROOT, "server/index.ts")], target: "bun" })
+  const build = await Bun.build({ entrypoints: [join(ROOT, "cli/past.ts")], target: "bun" })
   expect(build.success).toBe(true)
   const modules = build.outputs.map((o) => o.path).concat(await Promise.all(build.outputs.map((o) => o.text())))
   expect(modules.join("\n")).not.toContain("hosted/")

@@ -1,5 +1,5 @@
 import { expect, mock, test } from "bun:test"
-import type { BlobStore, Entry } from "../store"
+import type { BlobStore, Entry } from "../server/store"
 
 // In-memory "sub-accounts" stand in for WebDAV; the DO base class is a bag for ctx/env.
 const boxes: Record<string, Map<string, Uint8Array>> = {}
@@ -17,7 +17,7 @@ function memStore(url: string): BlobStore {
     },
   }
 }
-mock.module("../webdav", () => ({ webdavStore: (o: { url: string }) => memStore(o.url) }))
+mock.module("../server/webdav", () => ({ webdavStore: (o: { url: string }) => memStore(o.url) }))
 mock.module("cloudflare:workers", () => ({
   DurableObject: class { constructor(readonly ctx: unknown, readonly env: unknown) {} },
 }))

@@ -149,7 +149,7 @@ test("revertRecords: one rm for the new, a put for the missing or moved, nothing
 // Sharing end to end against a real authorizer (fs store): the owner shares a folder,
 // a reader with only the link reads bytes, follows the owner's edits, loses access on revoke.
 test("share: reader follows a prefix share until revoke", async () => {
-  const ROOT = join(import.meta.dir, "..")
+  const ROOT = import.meta.dir
   const root = mkdtempSync(join(tmpdir(), "drive-share-"))
   const port = 20200 + Math.floor(Math.random() * 400)
   const origin = `http://127.0.0.1:${port}`
@@ -163,7 +163,7 @@ test("share: reader follows a prefix share until revoke", async () => {
   drive.mk = null
   mkdirSync(join(root, ".auth"), { recursive: true })
   writeFileSync(join(root, ".auth", "state.json"), JSON.stringify({ recovery: { pub: "", envelope, proof, label: "recovery", counter: 0, at: 0 } }))
-  const proc = Bun.spawn([process.execPath, join(ROOT, "server/index.ts")], {
+  const proc = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), "serve"], {
     cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore",
   })
   afterAll(() => proc.kill())
