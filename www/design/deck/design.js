@@ -1,11 +1,11 @@
 // Design runtime: frames fit their slide, arrows walk the deck, T cycles the palette, D the device.
 // Every frame is the app on the demo drive; palette and design reach it by postMessage (app.js: dress()).
-// The frames unlock only on the demo drive (tools/demo.ts, /health answers). Elsewhere, every ?code= frame stays on the lock screen: go there if it runs, else say so. Off the render path.
+// The frames unlock only on the demo drive (design/tools/demo.ts, /health answers). Elsewhere, every ?code= frame stays on the lock screen: go there if it runs, else say so. Off the render path.
 fetch('/health').then(r => r.ok, () => false).then(async ok => {
   if (ok) return
   const demo = 'http://127.0.0.1:8091'
   if (await fetch(demo + '/health', { mode: 'no-cors' }).then(() => true, () => false)) location.replace(demo + location.pathname + location.search)
-  else document.body.insertAdjacentHTML('afterbegin', `<p class="nodemo">Every frame stays locked on this server. Run <code>bun tools/demo.ts</code>, then open <a href="${demo}/design/">${demo}/design/</a></p>`)
+  else document.body.insertAdjacentHTML('afterbegin', `<p class="nodemo">Every frame stays locked on this server. Run <code>bun design/tools/demo.ts</code>, then open <a href="${demo}/design/">${demo}/design/</a></p>`)
 })
 // device art (design.css) decoded before the board paints: a frame never shows bare, then gets its bar
 await Promise.all(['iphone_15_pro/status-light.png', 'iphone_15_pro/status-dark.png', 'ipad_pro_13/status-light.png', 'ipad_pro_13/status-dark.png', 'pixel_8/status-light.png', 'pixel_8/status-dark.png', 'pixel_8/back.webp', 'pixel_8/mask.png']

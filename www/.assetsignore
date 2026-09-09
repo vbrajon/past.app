@@ -1,0 +1,11 @@
+# Cloudflare assets = www/. Code and design tooling are not pages: only the app files, importer/ and design/{marketing,deck,board} go up.
+server/
+hosted/
+cli/
+design/tools/
+design/deck/mockups/
+node_modules/
+*.test.js
+*.test.ts
+package.json
+bun.lock

@@ -1,11 +1,11 @@
 #!/usr/bin/env bun
 // Erase a prefix from a drive for good — entries, tombs, objects, thumbs, old snapshots, spent
 // journal — so a re-import starts clean. Bytes die now, not after RETENTION. Lists by default.
-//   DRIVE_CODE=<recovery code> ORIGIN=https://past.app/<handle> PREFIX=/photos/ [TRASH=1] [SEEK=1] [PURGE=1] bun tools/purge.ts
+//   DRIVE_CODE=<recovery code> ORIGIN=https://past.app/<handle> PREFIX=/photos/ [TRASH=1] [SEEK=1] [PURGE=1] bun design/tools/purge.ts
 //   TRASH=1  empties the trash too (objects included)
 //   SEEK=1   drops the seek vectors and OCR text (/.seek, s/, /.seek-ocr, ocr/) — they are keyed by id, re-embedded on demand
 //   PURGE=1  deletes; without it, prints what would go
-import { drive } from "../www/drive.js"
+import { drive } from "../../drive.js"
 
 const ORIGIN = process.env.ORIGIN
 const PREFIX = process.env.PREFIX

@@ -1,11 +1,11 @@
 // Fill the demo drive with photos from the public Immich demo (demo.immich.app, ~33k photos, 20 GB).
-//   bun tools/demo.ts &                      the local demo authorizer on tools/data/demo
-//   bun tools/demo-immich.ts [count=300]     originals + 250px thumbs → /Photos/<year>/…, journaled like an upload
-//   bun tools/demo-push.ts                   then mirror tools/data/demo onto the hosted demo (its sub-account on the box)
+//   bun design/tools/demo.ts &                      the local demo authorizer on design/tools/data/demo
+//   bun design/tools/demo-immich.ts [count=300]     originals + 250px thumbs → /Photos/<year>/…, journaled like an upload
+//   bun design/tools/demo-push.ts                   then mirror design/tools/data/demo onto the hosted demo (its sub-account on the box)
 // Resume-safe: assets already in the drive (by path) are skipped. Pages of the Immich search are date-ordered,
 // so `count` takes the newest first.
 import { CODE } from "./demo"
-import { drive } from "../www/drive.js"
+import { drive } from "../../drive.js"
 
 const ORIGIN = process.env.ORIGIN ?? "http://127.0.0.1:8091"
 const IMMICH = "https://demo.immich.app"
@@ -63,4 +63,4 @@ const one = async (a: Asset) => {
 }
 let i = 0
 await Promise.all(Array.from({ length: PARALLEL }, async () => { while (i < picked.length) await one(picked[i++]!) }))
-console.log(`imported ${done}; now: bun tools/demo-push.ts`)
+console.log(`imported ${done}; now: bun design/tools/demo-push.ts`)

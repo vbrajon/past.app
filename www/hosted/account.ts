@@ -4,8 +4,8 @@
 // strips `/<handle>` and passes it as `x-handle`. `place` is the one operator mechanism.
 import { DurableObject } from "cloudflare:workers"
 import { timingSafeEqual } from "node:crypto"
-import { capKeyOf, capSecretOf, createAuthz, type Authz as Core, type AuthzKv } from "../authz"
-import { webdavStore } from "../webdav"
+import { capKeyOf, capSecretOf, createAuthz, type Authz as Core, type AuthzKv } from "../server/authz"
+import { webdavStore } from "../server/webdav"
 
 export type Placement = { url: string; user: string; pass: string }
 // What the worker needs to pump `/o/` without the DO: where the bytes are, and the key

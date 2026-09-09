@@ -4,8 +4,8 @@
 // this device's drive. Every other host under the apex is an alias:
 // `drive.<APEX>/<h>` → `/<h>`, `photos.<APEX>/<h>` → `/<h>/photos`.
 // `fleet.<APEX>` is the operator surface (fleet.ts).
-import { cors, createObjects, PAGE, wellKnown, type Objects } from "../authz"
-import { webdavStore } from "../webdav"
+import { cors, createObjects, PAGE, wellKnown, type Objects } from "../server/authz"
+import { webdavStore } from "../server/webdav"
 import { Authz, handleOf, type Env } from "./account"
 import { fleet } from "./fleet"
 import members from "./members.js"
@@ -102,12 +102,13 @@ export default {
     }
     const known = wellKnown(req.method, url.pathname)
     if (known) return known
-    // The marketing site lives at the root with its assets (`/site.css`, `/img/…`) mapped onto www/marketing.
-    if (url.pathname === "/") return env.ASSETS.fetch(new Request(new URL("/marketing/index.html", url.origin)))
+    // The marketing site lives at the root with its assets (`/site.css`, `/img/…`) mapped onto design/marketing.
+    if (url.pathname === "/") return env.ASSETS.fetch(new Request(new URL("/design/marketing/index.html", url.origin)))
     if (/^\/(img|variants)\//.test(url.pathname) || /^\/[^/]+\.\w+$/.test(url.pathname)) {
-      return env.ASSETS.fetch(new Request(new URL(`/marketing${url.pathname}`, url.origin)))
+      return env.ASSETS.fetch(new Request(new URL(`/design/marketing${url.pathname}`, url.origin)))
     }
-    if (/^\/(marketing|board|design)\//.test(url.pathname)) {
+    // design/: the deck, the boards and the marketing variants, as they are on disk.
+    if (url.pathname.startsWith("/design/")) {
       return env.ASSETS.fetch(new Request(new URL(url.pathname.endsWith("/") ? `${url.pathname}index.html` : url.pathname, url.origin)))
     }
     // Signup: a paid Checkout session or a payer's invitation becomes an account here.

@@ -5,15 +5,15 @@
 // Local disk is the fast path (no download); entries without a local twin fall back
 // to a Range GET of the first 256 KiB (EXIF lives at the front of the JPEG).
 //   DRIVE_CODE=<recovery code> [ORIGIN=https://drive.past.app] [PHOTOS=~/DriveData/photos]
-//   [GDRIVE=tools/data/staging/gdrive] [DRY=1] bun tools/meta-push.ts
+//   [GDRIVE=design/tools/data/staging/gdrive] [DRY=1] bun design/tools/meta-push.ts
 import { readdir } from "node:fs/promises"
 import { join } from "node:path"
 // Static import is safe: drive.js reads fetch at call time, and the fetch patch
 // below runs before any drive method is invoked.
-import { drive } from "../www/drive.js"
+import { drive } from "../../drive.js"
 const ORIGIN = process.env.ORIGIN ?? "https://drive.past.app"
 const PHOTOS = process.env.PHOTOS ?? "/Users/you/DriveData/photos"
-const GDRIVE = process.env.GDRIVE ?? "tools/data/staging/gdrive"
+const GDRIVE = process.env.GDRIVE ?? "design/tools/data/staging/gdrive"
 const DRY = !!process.env.DRY
 const CODE = process.env.DRIVE_CODE
 if (!CODE) throw new Error("DRIVE_CODE required")

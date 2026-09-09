@@ -14,6 +14,11 @@ const TF = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.2.0"
 export const DIM = 768
 export const VECS = 5 // global + 4 quadrant crops per photo: secondary objects get their own vector
 const QUANT = "i8" // per-vector-scaled int8: measured ±1 rank vs float; sign bits lost top-5 hits to rank ~60-90
+// Fidelity of the image vectors to the stock tower. transformers.js on WebGPU at q4f16/fp16 answers vectors at
+// cos ≈ 0.6 to the model (int8 wasm 0.84): a space the faithful text tower does not share. f32 (WebGPU or wasm,
+// cos 0.999) and the shells' Core ML tower (ios/Drive/Index.swift, cos 0.9999) agree; chunks without this tag
+// are dropped and re-embedded.
+export const VIS = "f32"
 const FLUSH_N = 32 // vectors per s/ chunk: small enough that a crash loses little
 const COMPACT_N = 8 // fold chunks into /.seek beyond this
 
@@ -100,17 +105,17 @@ export function packIndex({ version = "", ids, rows, scales }) {
   const sc = new Float32Array(scales.length)
   scales.forEach((s, i) => { sc[i] = s })
   return new TextEncoder().encode(JSON.stringify({
-    model: MODEL, dim: DIM, quant: QUANT, vpp, version, ids,
+    model: MODEL, dim: DIM, quant: QUANT, vis: VIS, vpp, version, ids,
     bits: drive.b64enc(flat), scales: drive.b64enc(new Uint8Array(sc.buffer)),
   }))
 }
 
-// null on any mismatch: a foreign model's, quantization's, or view-count's
+// null on any mismatch: a foreign model's, quantization's, fidelity's or view-count's
 // vectors are not merged, just re-embedded (regenerable cache doctrine).
 export function unpackIndex(bytes) {
   let j
   try { j = JSON.parse(new TextDecoder().decode(bytes)) } catch { return null }
-  if (j?.model !== MODEL || j?.dim !== DIM || j?.quant !== QUANT || j?.vpp !== VECS || !Array.isArray(j.ids)) return null
+  if (j?.model !== MODEL || j?.dim !== DIM || j?.quant !== QUANT || j?.vis !== VIS || j?.vpp !== VECS || !Array.isArray(j.ids)) return null
   const flat = drive.b64dec(j.bits || "")
   const sc = drive.b64dec(j.scales || "")
   const nRows = j.ids.length * VECS
@@ -201,7 +206,7 @@ async function gunzip(bytes) {
 const IN_WORKER = typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope
 if (IN_WORKER) {
   const gpu = !!self.navigator?.gpu
-  let opt = { device: gpu ? "webgpu" : "wasm", dtype: gpu ? "q4f16" : "int8" }
+  let opt = { device: gpu ? "webgpu" : "wasm", dtype: "fp32" } // the vision tower only (text has its own split export): see VIS
   let shell = false // set by the main thread's init message: shells never take the GPU text path
   let lib = null
   let vision = null
@@ -442,7 +447,7 @@ if (IN_WORKER) {
         let vec
         try { vec = await embed(e.data) } catch (err) {
           if (opt.device !== "webgpu" || e.data.op === "text") throw err
-          opt = { device: "wasm", dtype: "int8" } // webgpu init/infer failed once: cpu from here on
+          opt = { device: "wasm", dtype: "fp32" } // webgpu init/infer failed once: cpu from here on
           vision = null
           vec = await embed(e.data)
         }
@@ -722,11 +727,13 @@ export const seek = {
         this.enable()
       }
       const todo = list.filter((p) => !idx.pos.has(p.id))
-      // Lean sessions (shells, phone browsers) consume the index, they never build it: one phone
-      // process cannot hold the vision tower + thumb decode loop and survive jetsam.
-      // A desktop session embeds; the delta above brings its chunks here.
+      // Lean sessions (shells, phone browsers) consume the index, they never build it in the page: one phone
+      // process cannot hold the vision tower + thumb decode loop and survive jetsam. The iOS shell builds it
+      // natively instead (ios/Drive/Index.swift, on the charger); elsewhere a desktop session embeds. Either
+      // way the delta above brings the chunks here.
       if (this.lean()) {
-        this.state = todo.length ? `${idx.ids.length} indexed · ${todo.length} pending on desktop` : (idx.ids.length ? `${idx.ids.length} indexed` : "")
+        const by = drive.nativeKind() === "ios" ? "in the background" : "on desktop" // the iOS and Mac shells index natively
+        this.state = todo.length ? `${idx.ids.length} indexed · ${todo.length} pending ${by}` : (idx.ids.length ? `${idx.ids.length} indexed` : "")
         this.onchange?.()
         return
       }

@@ -133,13 +133,19 @@ export const drive = {
   origin: BASE, // authorizer origin; the page's own base, a mounted share's reader points at its host
 
   // ---- session ----
-  async api(path, opts = {}) {
+  async api(path, opts = {}, fresh = false) {
+    if (this._remint && !fresh) await this._remint.catch(() => {}) // a re-mint in flight: go out with the new token, not none
     const auth = this.token ? `Bearer ${this.token}` : this.link ? `Share ${this.link.sid}` : null
     const headers = { ...(auth ? { authorization: auth } : {}), ...(typeof opts.body === "string" ? { "content-type": "application/json" } : {}) }
     const r = await fetch(this.origin + path, { ...opts, headers })
     const j = await r.json().catch(() => null)
     if (!r.ok) {
-      if (r.status === 401 && this.token) {
+      if (r.status === 401 && (this.token || this._remint)) {
+        // Shell: the hour token expired. The device code re-mints one silently, as the File Provider does; the
+        // user met Face ID once at launch, not once an hour. A revoked code falls through to the lock.
+        if (this._deviceCode && !fresh) {
+          try { await this.remint(); return this.api(path, opts, true) } catch {}
+        }
         this.lock()
         if (j?.error === "revoked") await this.forget()
         try { window.dispatchEvent(new Event("drive-lock")) } catch {}
@@ -147,6 +153,13 @@ export const drive = {
       throw Object.assign(new Error(`${path}: ${j?.error ?? r.status}`), { status: r.status })
     }
     return j
+  },
+  remint() {
+    return (this._remint ??= (async () => {
+      const code = this._deviceCode
+      this.token = null // recover adopts the token only when none is held
+      try { await this.recover(code) } catch (e) { this._deviceCode = null; throw e } finally { this._remint = null }
+    })())
   },
   adoptStore(info) { if (info) this.storeInfo = info },
   save() {
@@ -427,7 +440,7 @@ export const drive = {
   },
   async recover(codeInput) {
     const material = new TextEncoder().encode(this.normalizeCode(codeInput))
-    const res = await this.api("/recover", { method: "POST", body: JSON.stringify({ proof: b64u.enc(await hkdfBits(material, "drive-recovery-proof")) }) })
+    const res = await this.api("/recover", { method: "POST", body: JSON.stringify({ proof: b64u.enc(await hkdfBits(material, "drive-recovery-proof")) }) }, true) // `fresh`: never waits on the re-mint it serves
     const env = b64u.dec(res.envelope)
     const wk = await wrapKeyFromPrf(material)
     this.mk = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: env.slice(0, 12) }, wk, env.slice(12)))
@@ -685,11 +698,12 @@ export const drive = {
     const r = await this.xfer("DELETE", path)
     if (!r.ok && r.status !== 404) throw new Error(`DELETE ${path}: ${r.status}`)
   },
-  async publishDisk(entries, tomb = {}) {
+  // `flags`: page-side state the shell's background tasks honour (seek: the photo-search opt-in).
+  async publishDisk(entries, tomb = {}, flags = {}) {
     if (!this.hasFiles() || !this.mk) return
     await this.nativeCall("publishDisk", {
       mk: b64u.enc(this.mk), token: this.token, store: this.storeInfo,
-      origin: location.origin + BASE, entries, tomb,
+      origin: location.origin + BASE, entries, tomb, ...flags,
       ...(this._deviceCode ? { code: this._deviceCode } : {}), // File Provider re-mints 1h tokens on 401
     })
   },

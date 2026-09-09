@@ -15,4 +15,5 @@ android/app/build/
 ios/build*/
 ios/Drive.xcodeproj/
 ios/Drive/Info.plist
+ios/Drive/SeekVision.mlpackage/ # 177 MB, generated: uv run … www/design/tools/seek-vision-coreml.py, then xcodegen
 node_modules/

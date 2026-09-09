@@ -6,9 +6,11 @@ Pitch: Your files, safe, syncronized on every device. Camera roll uploads, folde
 
 Features: Storage, Encryption, Sync, Mount, Apps
 
-Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immich
+Pieces: authorizer (`www/server/`, run by `past serve`), hosting layer (`www/hosted/`), CLI (`www/cli/past.ts`), client (`www/drive.js`), appstore (`www/app.js`), design (`www/design/`: deck, boards, marketing, tools), iOS/Android shells.
 
-Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client (`www/drive.js`), appstore (`www/app.js`), iOS/Android shells.
+Products: Past Drive, Past Photos, Past Copy / Past Voice, Past Launcher
+
+Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immich
 
 ## Roadmap
 
@@ -21,11 +23,12 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
 - [x] photo galery
 - [x] metadata search
 - [x] vector search
-- [x] sharing
+- [x] sharing, password, device
 - [x] trash, time travel 30d
 - [x] drive.past.app/ - storage box, worker, do
 - [x] past.app/<handle> - accounts, one sub-account each, claim, CLI
-- [ ] signup + stripe
+- [x] signup + stripe - welcome, household invites, portal, meter, webhook
+- [ ] importer
 - [ ] sync realtime, reactive
 - [ ] sync engine, rules, dispatch
 - [ ] collaboration
@@ -41,6 +44,12 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
   - core = authorizer, store, mobile backup, explorer (`§ glue/services/explorer` in `www/app.js`)
   - photos = `§ photos` in `www/app.js`; removing it leaves a files-only drive
   - seek = `§ seek-ui` in `www/seek.js`; removing it leaves date/camera search
+  - import = `§ import` in `www/app.js` + `www/importer/import.js`: Takeout zips read by `Blob.slice`, sealed in 64 KiB parts, resumed by path+size; the journal carries the records, the next boot compacts
+    - photos land in `/photos/<year>/<name>`; album folders repeat the year folders → `/Albums/<album>/<name>` links to the year entry's object (same name+size, in the batch or on the drive), album-only files take their sidecar's taken year; a name clash in one year → `name (2).jpg`, never a supersede; a size shared with an entry carrying `h` is hashed once and linked, not uploaded
+    - sidecars (`x.jpg.json`, `.supplemental-metadata.json`, truncations, `x.jpg(1).json`) give `t`/`ll` and `mtime` to the record; the record stays lean. Everything else Google said is kept verbatim, one file per zip, `/takeout/sidecars/<zip>.jsonl` (`putBundles`, before a shell may delete the zip): line 1 the zip's listing — every file's origin folder and size — then every Google Photos JSON (people, description, device, views, album `metadata.json`). ~1 MB per 2 GB zip, one entry, one object; a later tool mines them into `meta` records, no second Takeout
+    - shells: the page plans, the shell executes — `nativePlan` flattens the ticked items (zip, entry offsets, destination, sidecar, twin hashes, superseded id) to `Import.swift` / `Import.kt`, the Backup loop with a zip entry as byte source: inflate → seal → PUT → journal, one checkpoint per item in `plan.json`, three tries then an error. Foreground first, then `BGProcessingTask` / JobScheduler when the app is put away, an OS notification at the end; zips are copied into the app by the native picker (`importPick`, Google Drive included) and read by ranges for the plan (`importRead`). Restores are journaled by the page at once; album links wait in `localStorage` until their photo — or a twin by `h` — is on the drive (`tick` on the registry). Rules never cross: Swift and Kotlin parse a sidecar and nothing else
+    - rejected: a server importer (sees the MK and the photos; Takeout links need the Google cookie; no machine runs code), a per-platform planner (three copies of the year/album/clash rules), Background Fetch (opaque cross-origin responses), the web importer streaming inside the shell (WKWebView is suspended the moment the app is put away)
+  - transfer = `§ transfer` in `www/app.js`: `Keep a copy` of a followed share
   - core only iterates the registry, never names a layer
   - cost for 9k entries, 8k photos:
     - `j/` journal · 300 B per record · listed every 15 s, records dropped up to the oldest kept snapshot
@@ -63,14 +72,22 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
   - lose every passkey and the paper: data dead, on purpose
   - no MK rotation: who has the MK has the file keys, revoking does not un-read. Compromised MK = new drive
   - MK cache: today `localStorage`; target Keychain/Keystore under biometrics, none on the web
-  - the provider sees names/sizes/dates until opaque keys + journal
+  - the provider sees object sizes, counts and write times; names, paths, dates, hashes live in the sealed index and journal
 
 - **One web app, WebView shells** · features live in the E2EE gallery
   - iOS/Android: one-screen WebViews, native `prompt`/`alert`, gesture exclusion
+  - macOS (`ios/Mac`, target `Past`, same bundle id so the AASA already names it): the iOS shell's bridges recompiled — `Bridges.swift` (passkeys, WebDAV, PhotoKit), `Files.swift` (`NSOpenPanel` behind `#if os`), `Import.swift` (no BG task: the app keeps running, `beginActivity` against App Nap). Session in `~/Library/Application Support/Past`, no sandbox yet, no File Provider yet. Registering the Mac in the developer account is the one manual step before passkeys sign
+  - Mac only, `Takeout.swift`: the archive page's address pasted on the Takeout page (`apps.import`: palette → Import Takeout, or opened by a drop of zips or links; `importLinks`, `drive.hasLinks`) or handed by `past://takeout?url=` is fetched by a WKWebView holding the user's Google session, one navigation at a time, as many zips landed ahead of the import (`Takeout.dir`) as the disk holds with 8 GB to spare — the page (`manage/archive/<id>`, behind AccountChooser if pasted so) first expands into its `takeout/download?…&i=N` anchors, rendered by JS and relative, polled for a minute; the zip is a `WKDownload`; a landed zip moves into `Import.dir` as soon as the plan has fewer items left than workers, `drive-import` has the page plan it with every group ticked and `importStart` appends it to the running plan, so the next zip's files fill the tail of the last; a zip whose items are all over is deleted at once. The page shows the run (`importState`): a percentage (zips over + each importing one's share), files · photos · videos · GB as planned so far (`takeoutNext { stats }`), elapsed and an ETA, Google's session (the SID cookie and its expiry, or "wants you"), `Download all now` (every queued zip, enabled when the disk holds `links × largest zip + 2 GB`), Stop, and the zips behind a summary (`Zip N` · file · waiting, %, downloaded, `importing n/N` from `byZip`, imported, or the page's own error via `takeoutNext { ok, why }`), polled every 2 s while a run is on, from any screen: the page opens itself on the Takeout screen once per load while a run is on and whenever Google wants the user; the shell's only window is Google's, shown while Google wants the user and closed by itself once the bytes flow. `takeout-links.json`, `takeout-run.json` (source, clock, zips over) and the landed zips survive a relaunch; links a run already fetched are not fetched twice on a re-paste; an offer the page never answered is made again after two minutes; the queue starts at the page's first `importState`, after its unlock, so Google's passkey prompt never fights the drive's Touch ID
+    - a zip starts only if free space ≥ its size + 2 GB, else the link waits and retries every 5 min; by default the lead stops 8 GB short of a full disk (`reserve`), "Download all now" keeps only the 2 GB. One download at a time; the lead is what matters: Google asks for the password again about hourly whatever its cookie's expiry says, so the more zips a sign-in buys, the fewer sign-ins. While the lead waits on the disk, the archive page is visited every ten minutes: Google closes an idle session ("no activity")
+    - `Import.run` takes the plan six items at a time (`workers`), each inflated straight into a streaming sealer (`DriveCrypto.Sealer`, one temp on disk), temps under the free disk minus 2 GB (`Budget`, a bigger item runs alone), `/o/` caps signed 32 at a time (`POST /sign`, `Caps`, a batch dropped after 4 of its 5 minutes); a worker out of items waits while others are on theirs, since `start` appends. Measured: the uplink does 64 MB/s, the worker path and the Storage Box direct both ~30 MB/s, the app 22-29 MB/s sustained; one item at a time did 2-3 MB/s
+    - the page never locks on the hour: `drive.api` re-mints the 1 h token from the device code it holds since the launch's Face ID (`remint`, the File Provider's move), so a running import only stops for a revoked code
+    - no ranged fetch: the download endpoint `vary`s on `Sec-Fetch-*` and is `cross-origin-resource-policy: same-site`, so a `fetch` (with or without `Range`) fails and only a navigation gets the bytes. Streaming the zip in by ranges, the way the web importer reads a local file with `Blob.slice`, is therefore impossible — the part is downloaded whole
+    - Google caps how many times one archive may be downloaded: past that the link redirects to the page with `quotaExceeded=true`. That link is dropped, never retried — retrying spends the rest of the quota. A fresh export resets it
   - native file pickers return when they speak DRV1
+  - CLI (`www/cli/past.ts`, npm `pastapp`, `bunx pastapp`): `drive.js` under Bun, nothing new on the server. `login <origin> <code>` with a code from the palette's **Add a computer** (`makeRecovery("cli-<name>", credId)`: its own envelope, tied to the passkey that minted it, revoked from Devices), kept in `~/.config/past/session.json` 0600 — full access, like an ssh key; tokens re-minted from it on 401. `ls`, `get`, `export <dir>` (every file decrypted into a folder, 4 wide, resumable by size: Leaving without a browser), `logout`, `serve` (the self-host authorizer + the page, ex `server/index.ts`: `STORE=fs|s3|webdav`, `DRIVE_ROOT`, `PORT`). Every open loads `.index` + the journal delta and compacts on the page's rule. Next: `mount` (a local WebDAV server, read first), then the Bun binary for the Download button
 
 - **Journal is truth, index is a cache**
-  - objects at opaque keys `o/<id>`, thumbs `t/<id>`
+  - an entry names its bytes: object `o/<e.o>`, thumb `t/<e.o>`; several entries may name one object (album link, copy, twin found by `h` = sha-256 of the plaintext) — `linkRec` makes one, `maintain` reaps objects nothing names. `o` is a random name; `design/tools/migrate-o.ts` gave every pre-`o` entry `o = id`
   - metadata: append-only encrypted journal `j/<ts>-<rand>`, records `put` | `rm` | `meta`
   - `meta` is a batched per-id merge; likes/tags ride it later
   - `.index` is a compaction; lose it, replay. A transient boot error throws, never compacts a partial view
@@ -116,17 +133,18 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
 
 - **DRV1** · `"DRV1" | nonce | fileKey under wrap | AES-GCM 64 KiB chunks`
   - chunk = unit of encryption and of partial read (Range GET), not of storage
-  - one file = one object = one PUT, no multipart
+  - one file = one object; one PUT where the transport allows it (S3 presign, direct WebDAV), else **parts through the pump**: Cloudflare caps a request body at 100 MB, so a client PUTs `?part=n&of=N&size=S&psize=P` (64 MiB) under the same cap, `createObjects` stores them at `<dir>/.p/<name>/<n>` — a dot segment, invisible to `/ls` and `maintain` — and writes `{"parts","psize","size"}` at the key; GET reassembles, Range spans parts, DELETE takes the parts along. A manifest is told from an object by its first byte (`{`) and size, so the data plane peeks one chunk on every GET. Clients: `drive.xfer`, `DriveStore.upload`, `DriveDocumentsProvider.upload`
   - bodies are never rewritten
 
 - **Sharing** · a link is a sealed manifest plus an id list, `https://…/s/<sid>#<key>`
   - every `put` carries `k`/`tk`; compaction folds them into `.keys`, so a share is a journal read
   - owner writes `share/<sid>` = `{ name, files: { id → path, size, mtime, ph, k, tk } }` sealed under the link key (`wrap` parameter)
-  - authorizer stores `.auth/share/<sid>.json = { ids, exp?, at }`, signs GET on those ids for `Authorization: Share <sid>`; it learns opaque ids and reader IPs, nothing else
+  - authorizer stores `.auth/share/<sid>.json = { ids, exp?, uses?, seen?, at }`, signs GET on those ids for `Authorization: Share <sid>`; it learns opaque ids and reader IPs, nothing else
   - `share` / `unshare` journal records are the owner's truth; `shares` rides in `.index`
   - `src = { prefix } | { ids }` resolved by `shareIds`, where albums plug in
   - owner's tab republishes shares whose id set moved: a folder link follows the folder
   - password: sealing key = PBKDF2(password, salt = fragment key, 200k); a follow stores the derived key
+  - `uses` = devices (hashed ip+ua) allowed to open the manifest, `410` past that; `seen` sits in the ACL file, not kv, and a re-POST keeps it — the cap is the host's, a password cannot count; wifi → cellular is a new device
   - access trace: `sh:<sid>` in kv, visits/reads/last/hashed ip+ua (cap 64), served on `GET /share?id=`; lost with the DO
   - revocation closes the ACL, does not rotate copied keys; same doctrine as passkeys
   - rejected: re-wrapping headers under a share key (no partial write on WebDAV/S3), public bucket prefix, decrypting proxy
@@ -137,9 +155,11 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
   - painted read-only under `/Shared/<name>`, clash → `<name> (2)`
   - only owned entries reach the journal, the index cache and the shells
   - host authorizer answers CORS `*` for share-scoped requests and `/o/` only
+  - **Keep a copy** (palette, inside `/Shared/<name>`): ciphertext copied as is, the 64-byte head re-wrapped under my MK (`rewrap`), `k`/`tk`/`ph`/EXIF carried over, new ids, landed at `/<name>/…`; a path already there with the same size is skipped
+  - a move between two accounts = keep a copy, then the owner deletes: pull only, the owner never sees my MK, bytes cross twice (host → me → my store), plaintext never
 
 - **Seek** · vectors are a cache, the model runs where the plaintext is, `www/seek.js`
-  - SigLIP2-384, ONNX, WebGPU/wasm, in a client Worker, fed by decrypted 384px thumbs; zero original downloads
+  - SigLIP2-384, ONNX, WebGPU/wasm at **f32**, in a client Worker, fed by decrypted 384px thumbs; zero original downloads. transformers.js's q4f16/fp16 WebGPU vision answers vectors at cos ≈ 0.6 to the model, int8 wasm 0.84 — a space the faithful text tower never shared; measured 2026-09, `vis: "f32"` tags the fixed vectors
   - 5 int8 vectors per photo (global + 4 quadrant crops), ~3.9 KB, ~31 MB for 8k photos
   - queries ensembled: raw + "a photo of {q}" + "une photo avec {q}", one batched forward, max-fused
   - bench, 6 queries, 8k photos: mean best-rank 157 → 11.8
@@ -147,10 +167,11 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
   - queued keystrokes skipped before embedding; an in-flight forward finishes, its scan is skipped
   - photo→photo similarity: int8 dot on global views, no model load
   - vectors in the drive: append-only chunks `s/<ts>-<rand>` compacted to `/.seek`, journal doctrine
-  - `model+quant+vpp` guards make a format change a clean re-embed, never a merge
-  - opt-in propagates account-wide; shells never embed, never take the GPU text path
+  - `model+quant+vis+vpp` guards make a format change a clean re-embed, never a merge; an older client skips, never deletes, chunks it cannot read
+  - opt-in propagates account-wide (the page publishes it to the shell); phone pages never embed, never take the GPU text path
+  - **two writers, one index**: a desktop page (seek.js) or a shell (`ios/Drive/Index.swift`, iOS and Mac) — the SigLIP2 vision tower on Core ML (`ios/Drive/SeekVision.mlpackage`, `design/tools/seek-vision-coreml.py`, cos 0.9999 to stock; 0.98 on the simulator's CPU, 0.998 on a Mac, to the page's f32 vectors on the same thumbs), five views, same int8 rows and chunk bytes. iOS: a BGProcessingTask on the charger; Mac: NSBackgroundActivityScheduler, a minute after launch then half-hourly while idle; both from the palette too ("Index N photos now", `indexNow`/`indexState` bridge). OCR there is Apple Vision (fr+en, accurate) into the same `ocr/` chunks; chunk keys never collide
 
-- **Split text tower** · `tools/seek-export.py`, `seek-models` R2 bucket
+- **Split text tower** · `design/tools/seek-export.py`, `seek-models` R2 bucket
   - 256k-vocab Gemma embedding matrix is a lookup table: 196 MB int8 in OPFS, ~64 row reads per query
   - only the 12 encoder layers enter ORT: fp16 on WebGPU (SDPA re-export, 172 MB) or int8 on wasm (86 MB)
   - stock 283 MB tower peaked ~850 MB RAM and jetsam-killed WKWebView
@@ -158,7 +179,7 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
 
 - **OCR sidecar + RRF fusion** · text in model-independent chunks `ocr/<ts>-<rand>` compacted to `/.seek-ocr`
   - a model swap re-embeds vectors, never re-reads text
-  - initial import: Apple Vision on the local full-res copy, `tools/seek_ocr_vision.py`, 7.9k photos in 111 s on M4
+  - initial import: Apple Vision on the local full-res copy, `design/tools/seek_ocr_vision.py`, 7.9k photos in 111 s on M4
   - tools never see the MK; a web session packs the JSONL into chunks
   - incremental: Tesseract fra+eng in its own worker, on 2x thumbs, desktop idle, visible tab only
   - fusion: exact token/phrase hits + vector rank by RRF (K=60)
@@ -169,11 +190,12 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
   - one headline, one number: **1 TB for $4/mo, billed $48 a year**; monthly $5/mo for the hesitant, Stripe's Checkout upsell shows the annual one more time; `+$4/mo per TB` beyond, measured, never in the headline. Same numbers in €: the site shows dollars, euros to a clock set in the euro zone (`[data-price]`, `site.js`); Stripe gets one price per currency
   - annual is the operator's plan: one Stripe fee a year (~1 € vs ~3.7 €), the box paid twelve months ahead, one card failure a year instead of twelve. Rejected: `annual = 10 months` (a calculation nobody does), Stripe's embedded pricing table (its JS on the landing page)
   - a customer filling the terabyte costs 3.84 €/mois against ~3.05 net after Stripe and charges: a loss carried by the many at 2 %, like every storage plan
-  - 30-day trial, card required, no free tier; the pricing table is ours (two buttons, `$4/mo` and `$5/mo`, a badge under each naming the period, no toggle state), each a Checkout session; wording `1 TB, $4/mo` everywhere; `success_url` + `{CHECKOUT_SESSION_ID}` → the worker runs `create` and shows the claim link on the success page, no email to send
+  - 30-day trial, card required, no free tier; the pricing table is ours (two buttons, `$4/mo` and `$5/mo`, a badge under each naming the period, no toggle state), each a Payment Link; wording `1 TB, $4/mo` everywhere; the link's redirect is `past.app/welcome?session_id={CHECKOUT_SESSION_ID}`, where the handle is chosen and the account made — no email to send
+  - overage is one metered line, `$4 / TB-month`, added to the subscription at `welcome` (`storage-tb-<interval>` by lookup key: a subscription's items share one interval, so one metered price per interval); a monthly cron sums the household's bytes and posts `ceil(TB) − 1` to meter `storage_tb_months`, idempotent by `<customer>-<month>`. Rejected: `custom_fields` for the handle (Stripe checks length only; the form would still be needed after paying)
   - micro-entreprise first, SASU when revenue asks
   - new legal entity = new Stripe account: cards and Link migrate, Google Pay does not, Apple Pay by hand, SEPA needs a new mandate; so those stay off until the SASU
 
-- **Hosted is a layer** · `server/hosted/`, deletable as a directory; `server/` and `www/` never name it
+- **Hosted is a layer** · `www/hosted/`, deletable as a directory; `server/`, `cli/` and the page never name it
   - `account.ts` DO per account, `worker.ts` router + data plane, `fleet.ts` + `fleet.html` the operator surface at `fleet.<apex>`
   - core seams: `createAuthz` returns `{ fetch, session }` (a layer gates its own routes), takes `user` (WebAuthn handle per account on a shared rpId), exports `wellKnown` (the apex serves AASA/assetlinks); the app honours `<base href>` (`BASE` in `drive.js`)
   - `self-host carries no hosting` in `authorizer.test.ts`: the Bun bundle never reaches `hosted/`
@@ -197,6 +219,7 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
   - `route(handle)` → `{ placement, capKey }`, cached per isolate: one DO call per handle per isolate, then `/o/`, pages and app files never touch the DO. What remains per DO request: `/challenge`, `/login`, `/sign` (one batch per screenful), `/ls`, `/share`
   - `capKey = HMAC(capSecret, store.label)`: the worker never holds the secret that signs sessions, and a cap minted after a re-place fails a stale key — the worker re-resolves, at most once per 10 s per handle, so forged caps cannot pump the DO
   - rejected: `frozen` asked of the DO on every write (an 8k-photo import = 24k DO requests), placement sealed inside every cap URL (150 KB per sign batch, creds in logs)
+  - Workers Free also caps the worker at 100 k requests a day — ~150 active accounts at the 15 s journal poll — and the cap is an outage (`1027`), not a bill: Workers Paid ($5, then $0.30/M) before ~50 payers. Bytes could later move to a Bun pump on a VPS next to the boxes, same caps and `capKey`, the worker kept as fallback — past ~5k accounts or when the 100 MB body cap hurts, not before
 
 - **Hetzner is the registry, `fleet.past.app` the console** · no fleet DO, no tables, no jobs, no CLI
   - one door: **Cloudflare Access** (team `pastapp`, OTP on the owner's email). The worker verifies the edge's JWT itself — issuer certs, `ACCESS_AUD`, `exp` — so a misconfigured or removed Access policy fails closed, not open. Writes also require `Sec-Fetch-Site: same-origin`: the Access cookie would ride a cross-site form
@@ -206,9 +229,16 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
   - **remove**: the drive answers 404 first, then the sub-account goes; the home stays on the box for the main account to drop — bytes never go on one click
   - claim: `/?claim=<token>` sets an HttpOnly cookie; `/challenge?type=create` and `POST /register` require it until the first passkey lands. Layer-only: the client is unchanged, the core's `already set up` takes over after. Unused 7 days it answers `410 claim expired`; the console shows `unclaimed · N d left` / `claim expired` and mints a new link (`POST /api/accounts/<h>/claim`), refused once a passkey owns the account
   - blast radius of a compromised worker or Access login: the Hetzner token is project-wide — every sub-account, and in two calls (drop protection, delete) the box with its snapshots; never the bytes' keys. The off-site HDD is the backup that survives it. Rejected: a bearer + CLI (two doors, the operator's laptop as a second secret store); a read-only token now and a read-write one at signup (the same change twice)
-  - move = a human, when a box fills: create on the new box, copy with the main accounts, re-place. Removed: the `copy → verify → cut` machine, its alarms and jobs — one box at 2 %, years away
-  - billing hooks (Stripe) not wired yet; signup will call `create`
+  - **grow, don't move**: Hetzner upgrades a box in place (BX21 → BX31 → BX41, `change_type`, data kept, no downtime, no way back), so a box fills to ~90 % and takes the next size; a new box opens only when the last one is a BX41. Cost per TB is the fill rate more than the size (BX21 at 80 % = 2.7 €/TB-mo, BX41 full = 2.0, BX11 = 3.2): the target is 80 % over a box's life, 10-30 payers per box at 0.5-0.7 TB each — the 100 sub-accounts are never the ceiling, the terabytes are. `create` still picks the box with the most free bytes; it only matters once a second box exists, and the right rule (fullest box with headroom vs. emptiest) waits for the first upgrades and the measured bytes per account
+  - **towards zero hands**, in this order, none built yet: a daily `grow` cron — `change_type` at 90 %, a new box (snapshots, delete protection) when the last one is a BX41 at 90 % — and a placement that skips BX41s past ~60 % so residents can grow; then, with the VPS pump, moves become one `rclone` between two boxes. Until then move = a human, when a BX41 overflows: create on the new box, copy with the main accounts, re-place. The old `copy → verify → cut` machine, its alarms and jobs, stays removed: the design already tolerates a re-place (stale caps fail, the worker re-resolves), so it can come back as a streaming copy + write freeze if ever needed
   - box snapshots + delete protection on; off-site copy = home HDD, rsync monthly, unplugged in between
+  - **signup** `signup.ts`: `/welcome` reads the Checkout session (`complete`, subscription `trialing|active`), shows the handle form, runs `create`, tags `subscription.metadata.handle`, adds the metered line, and answers `303` into the claim link — the user is on the device, nothing to copy. Stripe is the registry: a reload finds the handle again and reclaims while unclaimed, or points at the door once a passkey owns it. Webhook `/stripe` (`customer.subscription.deleted`, HMAC-verified, 5 min skew) marks the household `ended`: every drive answers reads, sign-in and GET caps, refuses writes with `402` (`GRACE_MS` = 14 days, shown in Members); the daily cron `reap` lists Stripe's canceled subscriptions and dissolves those ended 14 days ago — members first, then the payer. Refunds: none after the trial, except if we end or change the service (`terms.html`). Secrets `STRIPE_KEY`, `STRIPE_WEBHOOK_SECRET`; live-mode prices, links, meter and portal configuration have to be recreated when the key goes live
+
+- **Household = the payer and up to nine more** · each their own account, one subscription pays
+  - the payer's DO holds `plan { sub, customer }`, `members`, `invites`; a member's DO holds `payer`. No fleet DO, no table
+  - an invitation is a 7-day, single-use link `past.app/join/<payer>?invite=<token>`: the invitee picks the handle (it is theirs, and the payer would guess a taken one), the same form and `create` as `welcome`; the account remembers its payer, the payer's account the handle behind the link — reopening a taken link reclaims that account. Inviting for a child = open your own link, pick, forward the claim link
+  - owner routes the worker answers (`/<h>/members`, `/<h>/invite`, `/<h>/members/<m>`, `/<h>/billing`), gated by the account's DO (`owner(authorization)` = a live session); a member is told who pays and nothing else. Remove = `removeAccount` + off the list; Billing = a Stripe portal session (card, cancel, invoices)
+  - the UI is `members.js`, a module of the hosted layer: the worker injects `<script src="members.js">` after `app.js` (HTMLRewriter) and serves it from its bundle (a wrangler Text rule); it registers through `register(name, app)` exported by `app.js` — the core's one seam, which names no layer. `www/` still never says hosted
 
 - **Onboarding = one link** · the claim link is the whole procedure, on the phone first
   - browser: `Unlock` → Face ID → passkey → drive; the recovery code is shown right then, once (`makeRecovery("paper")`), later rotated from the palette
@@ -226,4 +256,4 @@ Pieces: authorizer (`server/index.ts`), hosting layer (`server/hosted/`), client
 - A recovery code exists only if `/recover` returns 200. The unlabeled `recovery` slot is a singleton; named `code:<label>` slots coexist.
 - WebViews have no background: the shells' refresh tasks trigger `syncTick`.
 
-File Provider / DocumentsProvider list and open DRV1 after unlock (`publishDisk`); writes journal a new object. Crypto in the extension is the DRV1 subset of `drive.js`.
+File Provider / DocumentsProvider list and open DRV1 after unlock (`publishDisk`); writes journal a new object. Crypto in the extension is the DRV1 subset of `drive.js`. A publish from another origin (the demo, a second account) drops and re-adds the domain: a fresh paged enumeration, never a diff of one drive against another.

@@ -7,7 +7,7 @@ const BUCKET = `/${process.env.S3_BUCKET ?? "minidrive"}/`
 Bun.serve({
   port: Number(process.env.PORT ?? 443),
   hostname: "0.0.0.0",
-  tls: { cert: Bun.file(process.env.TLS_CERT ?? "server/tls/cert.pem"), key: Bun.file(process.env.TLS_KEY ?? "server/tls/key.pem") },
+  tls: { cert: Bun.file(process.env.TLS_CERT ?? `${import.meta.dir}/tls/cert.pem`), key: Bun.file(process.env.TLS_KEY ?? `${import.meta.dir}/tls/key.pem`) },
   async fetch(req) {
     const url = new URL(req.url)
     const toS3 = url.pathname.startsWith(BUCKET)

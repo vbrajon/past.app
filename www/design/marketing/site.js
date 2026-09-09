@@ -13,6 +13,11 @@ document.body.insertAdjacentHTML('afterbegin', `<svg width="0" height="0" style=
 const apple = /Mac|iPhone|iPad/.test(navigator.userAgent)
 for (const el of document.querySelectorAll('[data-rival]')) el.textContent = apple ? 'Apple' : 'Google'
 
+// nav: the worker remembers this device's drive in a `handle` cookie (Domain=past.app, not HttpOnly); drive.past.app/ would
+// redirect there, so say so and go straight.
+const mine = document.cookie.match(/(?:^|;\s*)handle=([a-z0-9-]+)/)?.[1]
+if (mine) for (const a of document.querySelectorAll('nav a[href="https://drive.past.app/"]')) { a.href = `https://past.app/${mine}`; a.textContent = `Sign in /${mine}` }
+
 // device demo: the real app in a phone frame, on the public read-only demo drive (past.app/demo). Chips are URLs into it
 // and the page hash (#photos, #share…): the nav's Drive / Photos and a shared link land on the right screen.
 // `?scene=` is the app's deck mode (paintScene in app.js); `lock` boots without the code so the visitor meets the lock screen.
@@ -70,6 +75,23 @@ for (const demo of document.querySelectorAll('[data-journey]')) {
 }
 
 for (const b of document.querySelectorAll('[data-scroll]')) b.onclick = () => b.closest('section').querySelector('.carousel').scrollBy({ left: 417 * +b.dataset.scroll, behavior: 'smooth' })
+
+// Install: one line per OS (past.app/cli.sh, past.app/cli.ps1). The click copies it and says where to paste;
+// a refused clipboard shows the line instead, selectable.
+const windows = /Windows/.test(navigator.userAgent)
+const CLI = windows ? 'irm past.app/cli.ps1 | iex' : 'curl -fsSL past.app/cli.sh | sh'
+const SHELL = windows ? 'PowerShell' : 'Terminal'
+for (const b of document.querySelectorAll('[data-install]')) {
+  const badge = b.closest('.col').querySelector('.copied')
+  let timer
+  b.onclick = async () => {
+    let ok = true
+    try { await navigator.clipboard.writeText(CLI) } catch { ok = false }
+    badge.innerHTML = ok ? `Copied, paste in ${SHELL}` : `Paste in ${SHELL}: <code>${CLI}</code>`
+    badge.hidden = false
+    clearTimeout(timer); timer = setTimeout(() => { badge.hidden = true }, ok ? 3000 : 15000)
+  }
+}
 
 // Prices are written in dollars; a clock set to a euro-zone city reads euros, same numbers (4 = 4; Apple and Google list
 // 9.99 both sides). London, Zurich, Warsaw… keep dollars. Every `$N` in text is a price: the terminals write `$ ` + a word.
