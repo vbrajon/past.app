@@ -45,6 +45,11 @@ async function serve() {
     const file = Bun.file(`${WWW}${rel}`)
     if (!(await file.exists())) return null
     const ext = rel.split(".").pop() ?? ""
+    // GOOGLE_CLIENT_ID + GOOGLE_API_KEY: this origin's own Google Cloud client → "Import from Google Drive" on the page.
+    if (rel === "index.html" && process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_API_KEY) {
+      const html = (await file.text()).replace("</head>", `  <meta name="google" content="${process.env.GOOGLE_CLIENT_ID} ${process.env.GOOGLE_API_KEY}">\n</head>`)
+      return new Response(html, { headers: { "content-type": MIME.html, "cache-control": "no-cache" } })
+    }
     return new Response(file, { headers: { "content-type": MIME[ext] ?? "application/octet-stream", "cache-control": "no-cache" } })
   }
   const { fetch } = await createAuthz({ store, origins: ORIGINS, serveWww })

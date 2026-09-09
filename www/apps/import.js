@@ -1,5 +1,6 @@
 // Import: Google Takeout zips, read locally, sealed, uploaded (import-zip.js does the reading and planning).
 import { drive } from "../drive.js"
+import * as gdrive from "./import-gdrive.js"
 import { VIDEO, attended, dispatch, esc, failed, mediaBusy, owned, pretty, refreshDrive, register, render, state } from "../app.js"
 
 // Pick or drop zips → plan from the central directories (no bytes read) → a sheet lists
@@ -164,11 +165,23 @@ const importLine = (st) => [st.total != null && `${st.done}/${st.total} files${s
 function paintTakeout(main) {
   main.innerHTML = `<div class="takeout">
     <div class="row"><button class="alt" data-act="takeout-pick">Upload a zip</button><span class="meta">or drop it anywhere on this window</span></div>
+    ${gdrive.configured && !drive.hasFiles() ? `<div class="row"><button class="alt" data-act="takeout-gdrive">Import from Google Drive</button><span class="meta">Takeout can save the export to your Drive: pick the zips there, they are read and sealed here, about an hour per 100 GB.</span></div>
+    <div id="tk-google"></div>` : ""}
     ${drive.hasLinks() ? `<form class="row" id="tk-form"><input id="tk-link" type="url" placeholder="https://accounts.google.com/AccountChooser?continue=https://takeout.google.com/..." spellcheck="false" autocomplete="off"><button class="go" type="submit">Import</button></form>
     <div class="meta">The archive page from Takeout's email. Google may ask you to sign in, in its own window.</div>` : ""}
     <div id="tk-run"></div>
   </div>`
   paintRun()
+  paintGoogle()
+}
+// Google's hourly token renewal needs a click when the popup blocker refused it: the import waits on this button.
+function paintGoogle() {
+  const q = document.getElementById("tk-google")
+  if (q) q.innerHTML = gdrive.paused() ? `<div class="row"><span class="meta">Google needs a click to go on</span><button class="go" data-act="takeout-google">Continue with Google</button></div>` : ""
+}
+function googleWait() {
+  if (state.app !== "import") dispatch({ type: "go", app: "import" })
+  paintGoogle()
 }
 const dur = (ms) => {
   const m = Math.round(ms / 60000), h = Math.floor(m / 60)
@@ -246,6 +259,8 @@ const app = {
     }
     if (act === "takeout-prefetch") { drive.nativeCall("takeoutPrefetch").then(importTick).catch((e) => alert(e.message)); return true }
     if (act === "takeout-pick") { if (drive.hasFiles()) pickNative(); else pickZip.click(); return true }
+    if (act === "takeout-gdrive") { gdrive.pickZips(googleWait).then((zips) => { if (zips.length) previewTakeout(zips) }).catch((e) => alert(e.message)); return true }
+    if (act === "takeout-google") { gdrive.resume().catch((e) => alert(e.message)).then(paintGoogle); return true }
     if (act === "import-cancel") {
       takeout = null
       dispatch({ type: "sheet", sheet: null })
