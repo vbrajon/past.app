@@ -7,7 +7,7 @@
 // stored IN the drive like everything else: append-only encrypted chunks
 // (s/<ts>-<rand>, writers never collide), compacted to /.seek — same doctrine
 // as j/ + .index. Lose them, re-embed.
-import { drive } from "./drive.js"
+import { drive } from "../drive.js"
 
 const MODEL = "onnx-community/siglip2-base-patch16-384-ONNX" // 384px: 576 patches — small objects and text weigh in
 const TF = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.2.0"
