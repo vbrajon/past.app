@@ -35,6 +35,8 @@ enum DriveStore {
     }
 
     // Tokens live 1h: trade the published device code for a fresh one (POST /recover), persist it.
+    static func signAll(_ ses: [String: Any], method: String, paths: [String]) throws -> [URL] {
+    // Tokens live 1h: trade the published device code for a fresh one (POST /recover), persist it.
     static func refreshToken(_ ses: [String: Any]) -> String? {
         guard let origin = ses["origin"] as? String, let code = ses["code"] as? String, !origin.isEmpty else { return nil }
         let material = Data(code.lowercased().filter(\.isHexDigit).utf8)
@@ -154,6 +156,14 @@ enum DriveStore {
         try put(ses, path: "/j/\(key)", body: DriveCrypto.encrypt(mk: mk, plain: JSONSerialization.data(withJSONObject: rec)))
     }
 
+    static func auth(_ ses: [String: Any], _ req: inout URLRequest) {
+    static func list(_ ses: [String: Any], prefix: String) throws -> [String] {
+    /// gzip, the page's CompressionStream("gzip") twin: 10-byte header, raw deflate, CRC-32 + size trailer.
+    static func gzip(_ plain: Data) -> Data {
+        for b in plain { crc = crc32Table[Int((crc ^ UInt32(b)) & 0xff)] ^ (crc >> 8) }
+    static func gunzip(_ gz: Data) throws -> Data {
+        guard gz.count > 18, gz[gz.startIndex] == 0x1f, gz[gz.startIndex + 1] == 0x8b else { throw NSError(domain: "drive", code: 2, userInfo: [NSLocalizedDescriptionKey: "not gzip"]) }
+    private static let crc32Table: [UInt32] = (0..<256).map { i -> UInt32 in
     static func auth(_ ses: [String: Any], _ req: inout URLRequest) {
         if let b = basic(ses) { req.setValue(b, forHTTPHeaderField: "Authorization") }
     }
