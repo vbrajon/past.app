@@ -347,6 +347,7 @@ body.logo-c { --m1: #ff5e5b; --m2: #ffb400; --m3: #2ec4b6; }
 .two .bad li::before { content: "— "; color: #e05555; }
 .two .good li::before { content: "— "; color: var(--green); }
 .steps { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--line); }
+.steps.s4 { grid-template-columns: repeat(4, 1fr); }
 .steps > div { padding: 32px; border-right: 1px solid var(--line); }
 .steps > div:last-child { border-right: 0; }
 .steps .n { font-family: var(--mono); font-size: 40px; color: var(--green); line-height: 1; margin-bottom: 20px; }
@@ -401,7 +402,7 @@ body.logo-c { --m1: #ff5e5b; --m2: #ffb400; --m3: #2ec4b6; }
 .phone .mosaic i:nth-child(5n) { background: #2a2f2a; }
 .phone .q { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; color: var(--fg); margin-bottom: 8px; }
 .phone .q b { color: var(--green); font-weight: 400; }
-@media (max-width: 1000px) { .stats, .two, .steps, .price1, .faqgrid { grid-template-columns: 1fr; } }
+@media (max-width: 1000px) { .stats, .two, .steps, .steps.s4, .price1, .faqgrid { grid-template-columns: 1fr; } }
 /* phones: the label on its own line, the three offers side by side under it; the header keeps just the three names */
 @media (max-width: 700px) {
   .compare .row { grid-template-columns: repeat(3, 1fr); }
@@ -416,10 +417,11 @@ body.logo-c { --m1: #ff5e5b; --m2: #ffb400; --m3: #2ec4b6; }
 .hero .sub .amp { color: rgba(255,255,255,.35); } /* joins the sub to the h1, as light as the underlines */
 /* section body: a few short sentences, one per line */
 .lines { font-size: 20px; line-height: 1.55; color: var(--body); max-width: 760px; }
-/* facts: mono label, one line each */
-.facts { display: grid; grid-template-columns: 140px 1fr; margin: 0; border-top: 1px solid var(--line); }
-.facts dt, .facts dd { margin: 0; padding: 16px 0; border-bottom: 1px solid var(--line); }
-.facts dt { font-family: var(--mono); font-size: 14px; letter-spacing: -0.02em; }
-.facts dd { font-size: 16px; color: var(--body); }
+/* wish: one input, one button; a GET form into GitHub's new-issue page */
+.wish { display: flex; gap: 8px; max-width: 620px; }
+.wish input { flex: 1; min-width: 0; height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--fg); font: 15px var(--sans); -webkit-appearance: none; appearance: none; }
+.wish input::placeholder { color: var(--muted); }
+.wish input:focus { outline: 0; border-color: var(--fg); }
+button.btn { border: 0; cursor: pointer; }
 .devices-live .h3 { margin-bottom: 40px; }
-@media (max-width: 600px) { .facts { grid-template-columns: 1fr; } .facts dt { padding-bottom: 4px; border-bottom: 0; } .lines { font-size: 17px; } }
+@media (max-width: 600px) { .lines { font-size: 17px; } .wish { flex-direction: column; } .wish input { flex: none; } }

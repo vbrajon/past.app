@@ -42,6 +42,10 @@
     "title": "Leave iCloud / Google"
   },
   {
+    "id": "roadmap",
+    "title": "Roadmap / wish"
+  },
+  {
     "id": "store",
     "title": "Where it lives"
   },
@@ -56,6 +60,10 @@
   {
     "id": "price",
     "title": "Pricing"
+  },
+  {
+    "id": "start",
+    "title": "How it starts"
   },
   {
     "id": "why",

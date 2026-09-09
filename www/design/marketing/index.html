@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Past — The private cloud for your photos and files.</title>
-  <meta name="description" content="Better prices, better privacy, better search. Photos and files encrypted on your phone, stored in Germany or self-hosted. 1 TB for $4 a month." />
+  <meta name="description" content="Better prices, better privacy, every platform. Photos and files encrypted on your phone, stored in Germany or self-hosted. 1 TB for $4 a month." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet" />
@@ -71,24 +71,21 @@
       <p class="lines">Every photo is encrypted on your phone before it leaves.<br>The keys stay on your device. We never have them.<br>Unlock with Face ID. No password to forget, none to leak.<br>Stored in Germany, or on your own disk.</p>
     </section>
 
-    <section id="search">
-      <h3 class="h3">Better search.<span>Everything Google Photos does. On your device instead of theirs.</span></h3>
-      <dl class="facts">
-        <dt>Search</dt><dd>“boat at sunset”, as you type. Search runs on your phone, nothing leaves it.</dd>
-        <dt>Similar</dt><dd>Tap a photo. Get the ones like it.</dd>
-        <dt>Text</dt><dd>Words in your photos: receipts, signs, whiteboards. Found.</dd>
-        <dt>Backup</dt><dd>Every new photo, every 6 hours. Automatic.</dd>
-        <dt>Free up</dt><dd>Your phone keeps 30 days. The drive keeps everything.</dd>
-        <dt>Share</dt><dd>A link, a password if you want. Revoke any time.</dd>
-        <dt>Undo</dt><dd>30 days of history. Deleted Tuesday, back Friday.</dd>
-      </dl>
+    <section id="wish">
+      <h3 class="h3">Roadmap you can influence.<span>Ask for it. If enough people do, it gets built.</span></h3>
+      <form class="wish" action="https://github.com/vbrajon/drive/issues/new" method="get" target="_blank" rel="noopener">
+        <input name="title" placeholder="Share an album with my parents" required maxlength="120" autocomplete="off">
+        <input type="hidden" name="labels" value="wish">
+        <button class="btn blue" type="submit">Ask</button>
+      </form>
+      <p class="fine">Every ask becomes a public issue on GitHub. Vote for the others there.<br>Coming next: import from Google Takeout in one drop. Live sync between devices.</p>
     </section>
 
     <section id="leave">
       <h3 class="h3">Switch in an afternoon.<span>Three steps.</span></h3>
       <div class="steps">
         <div><div class="n">1</div><h5>Get your files</h5><p>Google: Takeout.<br>Apple: Export from Photos on the Mac.</p></div>
-        <div><div class="n">2</div><h5>Drop them in Past</h5><p>Zips open in the browser.<br>Encrypted on your device.<br>Stop any time, drop again. Nothing is lost.</p></div>
+        <div><div class="n">2</div><h5>Drop them in Past</h5><p>Encrypted on your device.<br>Stop any time, drop again. Nothing is lost.</p></div>
         <div><div class="n">3</div><h5>Turn the old one off</h5><p>Your phone now backs up to Past.<br>Cancel iCloud. Cancel Google One.</p></div>
       </div>
     </section>
@@ -116,6 +113,17 @@
         <div class="plan"><a class="btn ghost" href="https://buy.stripe.com/test_dRmaEQ3mj16X6x6gMo18c03">$5/mo</a><span class="badge">monthly</span></div>
       </div>
       <p class="fine" style="text-align:center">30 days free. Card required, so we ask once.<br>Above 1 TB, $4 more per TB. All your people together.</p>
+    </section>
+
+    <section id="start">
+      <h3 class="h3">How it starts.<span>Ten minutes. One link.</span></h3>
+      <div class="steps s4">
+        <div><div class="n">1</div><h5>Start 30 days free</h5><p>Your card, on Stripe.<br>Nothing charged for 30 days.</p></div>
+        <div><div class="n">2</div><h5>Pick your name</h5><p>past.app/you.<br>That link is your drive. Nothing else to remember.</p></div>
+        <div><div class="n">3</div><h5>Get the app</h5><p>App Store, Google Play.<br>Or stay in the browser. It works there too.</p></div>
+        <div><div class="n">4</div><h5>Open your link</h5><p>Face ID, and the drive is yours.<br>A recovery code, shown once. Write it down.<br>Your camera roll starts backing up.</p></div>
+      </div>
+      <div class="cta" style="margin-top:40px;justify-content:center"><a class="btn blue" data-cta href="https://buy.stripe.com/test_4gM4gscWT8zpaNmgMo18c02">Start 30 days free</a></div>
     </section>
 
     <footer id="footer-b" style="padding:28px 0">
