@@ -932,6 +932,55 @@ export const drive = {
     return concat(...parts)
   },
   async encrypt(plain, wrap = this.mk) { return this.sealAll(await this.beginSeal(wrap), plain) },
+  // Stream → sealed 64 KiB chunks handed to `sink` (a Blob part, a file writer, a socket) as they close: a
+  // multi-GB video never sits in memory. One pass also yields `size` and `h`, the plaintext sha-256. The chunk
+  // that closes the file is the one the last read completes, so a full buffer is sealed only once more bytes exist.
+  async sealStream(stream, sink, wrap = this.mk) {
+    const ctx = await this.beginSeal(wrap), hash = sha256()
+    await sink(ctx.header)
+    const reader = stream.getReader() // not `for await`: Safari's ReadableStream is not async-iterable
+    let buf = new Uint8Array(this.CHUNK), fill = 0, size = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.length
+      hash.update(value)
+      for (let o = 0; o < value.length;) {
+        if (fill === this.CHUNK) { // full and more data exists → non-final
+          await sink(await this.sealChunk(ctx, buf, false))
+          buf = new Uint8Array(this.CHUNK)
+          fill = 0
+        }
+        const n = Math.min(this.CHUNK - fill, value.length - o)
+        buf.set(value.subarray(o, o + n), fill)
+        fill += n
+        o += n
+      }
+    }
+    await sink(await this.sealChunk(ctx, buf.subarray(0, fill), true))
+    return { size, key: ctx.key, h: hash.digest() }
+  },
+  // Plaintext size of a sealed object, from its length alone: 64 header bytes, then a 16-byte tag per chunk.
+  plainLen(sealedLen) { return sealedLen - 64 - Math.max(1, Math.ceil((sealedLen - 64) / (this.CHUNK + 16))) * 16 },
+  // Plaintext bytes [from, to) of a sealed object without reading it whole: only the chunks that cover the range are
+  // fetched (`read(a, b)` → ciphertext bytes [a, b)) and decrypted. A video seek, a WebDAV Range, a zip's directory.
+  async decryptRange(fileKeyRaw, sealedLen, from, to, read) {
+    const total = this.plainLen(sealedLen)
+    to = Math.min(to, total)
+    if (from >= to) return new Uint8Array(0)
+    const fk = await crypto.subtle.importKey("raw", fileKeyRaw, "AES-GCM", false, ["decrypt"])
+    const first = Math.floor(from / this.CHUNK), last = Math.floor((to - 1) / this.CHUNK)
+    const chunks = Math.max(1, Math.ceil((sealedLen - 64) / (this.CHUNK + 16)))
+    const a = 64 + first * (this.CHUNK + 16), b = Math.min(sealedLen, 64 + (last + 1) * (this.CHUNK + 16))
+    const buf = await read(a, b)
+    const parts = []
+    for (let i = first, o = 0; i <= last; i++) {
+      const size = Math.min(this.CHUNK + 16, buf.length - o)
+      parts.push(new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: this.nonce(i, i === chunks - 1) }, fk, buf.slice(o, o + size))))
+      o += size
+    }
+    return concat(...parts).slice(from - first * this.CHUNK, to - first * this.CHUNK)
+  },
   // Raw file key out of a DRV1 head (first 64 bytes suffice).
   async unwrapKey(buf, wrap = this.mk) {
     if (!wrap) throw new Error("locked")
