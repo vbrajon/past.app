@@ -62,6 +62,7 @@ async function page(env: Env, origin: string, handle: string): Promise<Response>
   const r = await env.ASSETS.fetch(new Request(new URL("/index.html", origin)))
   const t = new HTMLRewriter()
     .on("base", { element(e) { e.setAttribute("href", `/${handle}/`) } })
+    .on("head", { element(e) { if (env.GOOGLE_CLIENT_ID && env.GOOGLE_API_KEY) e.append(`<meta name="google" content="${env.GOOGLE_CLIENT_ID} ${env.GOOGLE_API_KEY}">`, { html: true }) } })
     .on("script[src='app.js']", { element(e) { e.after(`<script type="module" src="members.js"></script>`, { html: true }) } })
     .transform(r)
   return new Response(t.body, t)
