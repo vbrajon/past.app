@@ -303,6 +303,19 @@ test("share: reader follows a prefix share until revoke", async () => {
     expect(then.entries[a]).toMatchObject({ path: "/trip/a.txt" })
     expect(then.trash).toEqual({})
     await expect(drive.stateAt(Date.parse("2020-06-01"))).rejects.toThrow("no history that far back")
+
+    // Purge: out of the trash for good, bytes gone now — except an object another entry still names.
+    const twin = drive.randId()
+    await drive.journal({ op: "put", id: twin, o: "shared", path: "/trip/twin.txt", size: 3, mtime: 1 }) // a second name for "shared"
+    await drive.journal({ op: "rm", id: l })
+    const trashed = await drive.loadDrive()
+    expect(Object.keys(trashed.trash).sort()).toEqual([a, l].sort())
+    await drive.purge(trashed, [a, l])
+    const purged = await drive.loadDrive()
+    expect(purged.trash).toEqual({})
+    expect(purged.entries[twin]).toMatchObject({ o: "shared" })
+    expect((await drive.ls("/o")).map((o) => o.path.slice(3)).sort()).toEqual([b, c, d, "orphannew", "shared"].sort())
+    expect(await drive.ls("/t")).toEqual([])
   } finally {
     globalThis.fetch = real
     drive.lock()
