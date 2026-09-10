@@ -56,7 +56,8 @@ export async function resume() {
 export const paused = () => !!waiting
 
 // The picker: the user's Drive, zips only, many at once. drive.file grants the picked files, not a folder's children:
-// the zips themselves must be selected.
+// the zips themselves must be selected. The grant goes to the app named by `setAppId` — the Cloud project number, the
+// prefix of the OAuth client id; without it the picked ids answer 404 on the Drive API.
 export async function pickZips(onWait) {
   const tok = await accessToken(onWait)
   await script("https://apis.google.com/js/api.js")
@@ -67,6 +68,7 @@ export async function pickZips(onWait) {
       .enableFeature(google.picker.Feature.MULTISELECT_ENABLED)
       .setOAuthToken(tok)
       .setDeveloperKey(cfg[1])
+      .setAppId(cfg[0].split("-")[0])
       .setTitle("Your Takeout zips - select them all")
       .setCallback((d) => { if (d.action === "picked") ok(d.docs); else if (d.action === "cancel") ok([]) })
       .build()

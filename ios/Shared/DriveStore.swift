@@ -1,6 +1,7 @@
 import CryptoKit
 import FileProvider
 import Foundation
+import os.log
 
 /// Store transport shared by the app (background backup) and the File Provider:
 /// URL signing (WebDAV direct, else authorizer /sign with device-code token refresh),
@@ -178,8 +179,68 @@ enum DriveStore {
         try put(ses, path: "/j/\(key)", body: DriveCrypto.encrypt(mk: mk, plain: JSONSerialization.data(withJSONObject: rec)))
     }
 
-    /// Object paths under `prefix` ("/s", "/ocr"): the authorizer's /ls, or a Depth-1 PROPFIND on a direct WebDAV store.
-    static func list(_ ses: [String: Any], prefix: String) throws -> [String] {
+    /// drive.js `apply`, the entries part: rm drops ids, mv rewrites a path prefix, meta merges patches, put lands
+    /// an entry and supersedes whatever else sat at its path. Own writes and other devices' records go through it alike.
+    static func apply(_ entries: inout [String: Any], _ rec: [String: Any]) {
+        switch rec["op"] as? String {
+        case "rm":
+            for id in rec["ids"] as? [String] ?? [rec["id"] as? String].compactMap({ $0 }) { entries.removeValue(forKey: id) }
+        case "mv":
+            guard let from = rec["from"] as? String, let to = rec["to"] as? String else { return }
+            for (id, raw) in entries {
+                guard var e = raw as? [String: Any], let p = e["path"] as? String, p == from || p.hasPrefix(from + "/") else { continue }
+                e["path"] = to + p.dropFirst(from.count)
+                entries[id] = e
+            }
+        case "meta":
+            for (id, patch) in rec["m"] as? [String: [String: Any]] ?? [:] {
+                guard var e = entries[id] as? [String: Any] else { continue }
+                for (k, v) in patch { if v is NSNull { e.removeValue(forKey: k) } else { e[k] = v } }
+                entries[id] = e
+            }
+        case "put":
+            guard let id = rec["id"] as? String, let path = rec["path"] as? String else { return }
+            for (k, raw) in entries where k != id && (raw as? [String: Any])?["path"] as? String == path { entries.removeValue(forKey: k) }
+            var e = rec
+            e.removeValue(forKey: "op")
+            e.removeValue(forKey: "id")
+            entries[id] = e
+        default: break // share, follow…: not the extension's
+        }
+    }
+
+    /// The journal past the published `version`, applied to the session and saved: Files shows another device's
+    /// change on its next enumeration, the app not in front. At most one /ls per `pullEvery`; a failure keeps
+    /// the session as it was. A page that never published `version` (older build) pulls nothing.
+    static let pullEvery: TimeInterval = 2
+    static func pull(_ ses: [String: Any]) -> [String: Any] {
+        let now = Date().timeIntervalSince1970
+        guard let version = ses["version"] as? String, now - ((ses["pulledAt"] as? NSNumber)?.doubleValue ?? 0) > pullEvery else { return ses }
+        var s = ses
+        s["pulledAt"] = now
+        do {
+            let keys = try list(ses, prefix: "/j", after: version.isEmpty ? nil : "/j/\(version)").map { String($0.dropFirst(3)) }.filter { $0 > version }.sorted()
+            if !keys.isEmpty {
+                let mk = b64u(ses["mk"] as? String ?? "")
+                var entries = ses["entries"] as? [String: Any] ?? [:]
+                for k in keys {
+                    let rec = try JSONSerialization.jsonObject(with: DriveCrypto.decrypt(mk: mk, input: get(ses, path: "/j/\(k)"))) as? [String: Any] ?? [:]
+                    apply(&entries, rec)
+                    s["version"] = k
+                }
+                s["entries"] = entries
+                Logger(subsystem: "com.vbrajon.drive", category: "store").notice("pull: \(keys.count) records since \(version, privacy: .public)")
+            }
+        } catch {
+            Logger(subsystem: "com.vbrajon.drive", category: "store").error("pull: \(error.localizedDescription, privacy: .public)")
+        }
+        DiskSession.save(s)
+        return s
+    }
+
+    /// Object paths under `prefix` ("/s", "/ocr", "/j"), those past `after` only when given: the authorizer's /ls,
+    /// or a Depth-1 PROPFIND on a direct WebDAV store.
+    static func list(_ ses: [String: Any], prefix: String, after: String? = nil) throws -> [String] {
         if let store = ses["store"] as? [String: Any], store["kind"] as? String == "webdav", let base = store["url"] as? String {
             var req = URLRequest(url: URL(string: base.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + prefix + "/")!)
             req.httpMethod = "PROPFIND"
@@ -196,14 +257,15 @@ enum DriveStore {
                 var p = String(xml[r]).removingPercentEncoding ?? ""
                 if let u = URL(string: p) { p = u.path }
                 if !root.isEmpty, p.hasPrefix("/" + root) { p = String(p.dropFirst(root.count + 1)) }
-                if p.hasPrefix(prefix + "/"), !p.hasSuffix("/") { out.append(p) }
+                if p.hasPrefix(prefix + "/"), !p.hasSuffix("/"), after.map({ p > $0 }) ?? true { out.append(p) }
             }
             return out
         }
         let origin = ses["origin"] as? String ?? ""
         var token = ses["token"] as? String ?? ""
         for attempt in 0..<2 {
-            var req = URLRequest(url: URL(string: "\(origin)/ls?prefix=\(prefix.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? prefix)")!)
+            let q = "prefix=\(prefix.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? prefix)" + (after.map { "&after=\($0.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? $0)" } ?? "")
+            var req = URLRequest(url: URL(string: "\(origin)/ls?\(q)")!)
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             let (data, status) = request(req)
             if status == 401, attempt == 0, let fresh = refreshToken(ses) { token = fresh; continue }

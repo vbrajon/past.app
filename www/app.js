@@ -9,6 +9,9 @@ export const MONTHS = ["January", "February", "March", "April", "May", "June", "
 export const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 export const CHIP = 26
 const bootCode = new URLSearchParams(location.search).get("code")
+// A ?code= link opens the public demo or a deck scene, never this device's drive: the phone's media stays out of it — the
+// worker refuses its writes, and free-up must never trust its entries against the camera roll.
+const showcase = !!bootCode
 // Lazy: only the lock/unlock flow needs creds/recovery — never block first paint on it.
 const HEALTH = { creds: 0, recovery: false }
 const healthReady = fetch(`${BASE}/health`).then((r) => r.json()).then((h) => {
@@ -24,14 +27,17 @@ const healthReady = fetch(`${BASE}/health`).then((r) => r.json()).then((h) => {
 // bool (consumed), input(e), escape(), extra() → after every shell paint,
 // commands() → palette entries, warm() → the palette is about to open,
 // sheet(s) → html for its own sheet kinds, find(id) → photo record, tick() → after each sync tick,
-// flags() → page-side state the shells honour (publishDisk), lightbox(overlay, id, video) → adds to the viewer.
+// flags() → page-side state the shells honour (publishDisk, with the journal version the File Provider pulls from), lightbox(overlay, id, video) → adds to the viewer.
 const apps = {}
 // A module the page loads after this one (a hosting layer's, never named here) registers the same way.
 export function register(name, app) {
   apps[name] = app
+  // Modules register after § boot ran: the URL's app (…/photos) takes the screen now, whatever painted meanwhile.
+  if (name === (location.pathname.slice(BASE.length).replace(/\/$/, "") || "/").slice(1)) state.app = name
+  if (state.app === name) painted.app = ""
   render()
 }
-const flags = () => Object.assign({}, ...Object.values(apps).map((a) => a.flags?.()))
+const flags = () => Object.assign({ version: driveVersion }, ...Object.values(apps).map((a) => a.flags?.()))
 
 export const state = {
   session: "locked", // locked | unlocking | code | unlocked
@@ -39,7 +45,7 @@ export const state = {
   code: bootCode || "",
   canPasskey: false,
   creds: HEALTH.creds ?? 0,
-  app: "files", // resolved from the URL at § boot, once apps are registered
+  app: "files", // the URL's app, resolved as its module registers
   path: "/",
   sel: "", // selected file id — wide Files preview pane
   palette: false,
@@ -58,11 +64,6 @@ const $app = document.getElementById("app")
 export const painted = { shell: "", app: "", path: "", sel: "", pal: null, query: "", entries: null }
 window.addEventListener("drive-lock", () => dispatch({ type: "session", session: "locked" }))
 matchMedia("(min-width: 768px)").addEventListener("change", () => { painted.app = ""; render() }) // phone ↔ wide: columns appear or fold
-
-function fromPath() {
-  const seg = (location.pathname.slice(BASE.length).replace(/\/$/, "") || "/").slice(1)
-  return apps[seg] ? seg : "files"
-}
 
 export function wide() {
   return matchMedia("(min-width: 768px)").matches
@@ -207,13 +208,14 @@ function paletteHits(query, entries) {
     ...(state.app === "files" && state.path !== "/" && !readOnlyAt(state.path) ? [{ name: `Share folder ${state.path}`, act: "share-folder" }, { name: `Delete folder ${state.path}`, act: "rm-folder" }] : []),
     { name: "Activity", act: "activity" },
     { name: n ? `Shares (${n})` : "Shares", act: "shares" },
-    ...(Object.keys(trash).length ? [{ name: `Trash (${Object.keys(trash).length})`, act: "trash" }] : []),
+    ...(Object.keys(trash).length ? [{ name: `Trash (${Object.keys(trash).length})`, act: "trash" }, { name: `Empty Trash (${Object.keys(trash).length})`, act: "empty-trash" }] : []),
     { name: "Upload", act: "upload" },
-    ...(drive.hasPhotos() ? [{ name: "Backup photos", act: "backup" }, { name: "Free up space", act: "freeup" }] : []),
+    ...(drive.hasPhotos() && !showcase ? [{ name: "Backup photos", act: "backup" }, { name: "Free up space", act: "freeup" }] : []),
     ...(drive.hasFiles() ? [{ name: "Add sync folder", act: "sync-folder" }] : []),
     { name: "Add passkey", act: "enroll" },
     { name: "Recovery code", act: "recovery" },
     { name: "Add a computer", act: "computer" },
+    { name: "Log out", act: "logout" },
     ...Object.values(apps).flatMap((a) => a.commands?.() ?? []),
   ].filter((x) => !q || x.name.toLowerCase().includes(q))
   return { go, files, cmds }
@@ -235,6 +237,7 @@ function paintLock() {
   $app.innerHTML = `<div class="lock">
     ${slot()}
     <div class="name">Past</div>
+    ${drive.link ? "" : `<button class="who" data-act="switch-drive">${esc(location.host + BASE)}</button>`}
     ${state.lockErr ? `<div class="err">${esc(state.lockErr)}</div>` : ""}
     ${drive.link
     ? code ? `<input class="field" type="password" autocomplete="off" placeholder="password" />
@@ -946,6 +949,21 @@ async function doRestore(id) {
   dispatch({ type: "sel", id })
 }
 
+// Delete permanently / Empty Trash: the entries leave the trash and their bytes go now (drive.purge).
+async function doPurge(ids) {
+  const what = ids.length === 1 ? trash[ids[0]].path.split("/").pop() : `${ids.length} items`
+  if (!confirm(`Delete ${what} permanently? This cannot be undone.`)) return
+  dispatch({ type: "busy", text: "Deleting…" })
+  try {
+    const rec = await drive.purge({ entries: owned, trash }, ids)
+    const entries = { ...owned }
+    applyRec(entries, rec)
+    state.sel = ""
+    adopt(entries)
+    if (!Object.keys(trash).length && state.path.startsWith("/Trash")) dispatch({ type: "go", app: "files", path: "/" })
+  } finally { dispatch({ type: "busy", text: "" }) }
+}
+
 // Index cache write: Cache API, not localStorage — a photo library's index passes
 // WebKit's 5MB quota, and a silently failed write leaves a stale cache that every
 // boot repaints (folders picked since then pop in ~1s late, forever). Carries the
@@ -1051,6 +1069,7 @@ async function syncTick(force = false) {
   } catch {} finally { syncBusy = false }
   autoMedia().catch(() => {})
 }
+setInterval(() => syncTick(), 15_000) // the journal listed every 15 s while the page is visible: other devices' writes land here
 document.addEventListener("visibilitychange", () => { if (!document.hidden) syncTick() })
 addEventListener("drive-journal", () => syncTick()) // the shell's Files extension just wrote the journal
 
@@ -1175,7 +1194,7 @@ const LOCAL_RETENTION = 30 * 864e5
 const AUTO_MS = 6 * 3600e3
 let autoAt = 0
 async function autoMedia() {
-  if (!drive.hasPhotos() || !drive.mk || mediaBusy || document.hidden || Date.now() - autoAt < AUTO_MS) return
+  if (showcase || !drive.hasPhotos() || !drive.mk || mediaBusy || document.hidden || Date.now() - autoAt < AUTO_MS) return
   autoAt = Date.now()
   await doBackup(true)
   const month = new Date().toISOString().slice(0, 7)
@@ -1258,7 +1277,7 @@ function cols(path, entries, isWide) {
 
 function crumbs(path) {
   const segs = path.split("/").filter(Boolean)
-  const parts = [{ name: drive.link?.name ?? (state.past ? pastLabel(state.past.at) : "Past"), path: "/" }]
+  const parts = [{ name: drive.link?.name ?? (state.past ? pastLabel(state.past.at) : BASE ? `Past / ${BASE.slice(1)}` : "Past"), path: "/" }]
   let acc = ""
   for (const s of segs) {
     acc += "/" + s
@@ -1322,7 +1341,7 @@ function previewHTML(id, closable = false) {
     <div class="pv-body">${media}</div>
     <div class="pv-head">
       <div class="body"><div class="pv-name">${esc(name)}</div><div class="pv-meta">${esc(pretty(e.size))}${when ? " · " + esc(when) : ""}</div></div>
-      ${e.trash ? `<button class="go" data-act="restore" data-id="${esc(id)}">Restore</button>`
+      ${e.trash ? `<button class="go" data-act="restore" data-id="${esc(id)}">Restore</button><button class="alt" data-act="purge" data-id="${esc(id)}">Delete permanently</button>`
       : e.past ? `<button class="go" data-act="restore-past" data-id="${esc(id)}">Restore</button>`
       : drive.mk && !e.mount ? `<button class="go" data-act="share-file" data-id="${esc(id)}">Share</button><button class="alt" data-act="rm" data-id="${esc(id)}">Delete</button>` : ""}
       <button class="go" data-act="download" data-id="${esc(id)}" data-name="${esc(name)}">Download</button>
@@ -1508,6 +1527,24 @@ function onAct(t) {
   if (act === "palette-clear") { const q = document.querySelector(".palette .q"); if (q) { q.value = ""; q.focus() } dispatch({ type: "query", value: "" }); return }
   if (act === "go") { dispatch({ type: "go", app: t.dataset.app, path: t.dataset.app === "files" ? "/" : undefined }); return }
   if (act === "upload") { dispatch({ type: "palette", open: false }); document.getElementById("pick").click(); return }
+  // The lock screen's `host/<handle>` line: another drive — a handle on this origin, or the full address of a self-hosted
+  // one. The page moves there; on past.app the worker's handle cookie makes it this device's drive from then on
+  // (drive.past.app/ redirects to it), so a shell that landed on the demo leaves it for good. Log out first: the palette has no switch.
+  if (act === "switch-drive") {
+    const v = prompt("Drive address, or a handle on this one", location.origin + BASE)?.trim()
+    if (!v) return
+    let to
+    if (/^[a-z0-9][a-z0-9-]{0,31}$/i.test(v)) to = `${location.origin}/${v.toLowerCase()}`
+    else try { to = new URL(/^https?:\/\//.test(v) ? v : `https://${v}`).href } catch { alert(`Not a drive: ${v}`); return }
+    location.href = to
+    return
+  }
+  // Log out: the session, the MK cache, the index caches and the shell's Keychain code go; the passkey stays.
+  if (act === "logout") {
+    dispatch({ type: "palette", open: false })
+    drive.forget().catch(() => {}).then(() => { drive.lock(); dispatch({ type: "session", session: "locked" }) })
+    return
+  }
   if (act === "backup") { doBackup(); return }
   if (act === "freeup") { doFreeup(); return }
   if (act === "sync-folder") { doAddFolder(); return }
@@ -1523,6 +1560,8 @@ function onAct(t) {
     return
   }
   if (act === "restore") { doRestore(t.dataset.id).catch((e) => alert(e.message)); return }
+  if (act === "purge") { doPurge([t.dataset.id]).catch((e) => alert(e.message)); return }
+  if (act === "empty-trash") { dispatch({ type: "palette", open: false }); doPurge(Object.keys(trash)).catch((e) => alert(e.message)); return }
   if (act === "trash") { dispatch({ type: "go", app: "files", path: "/Trash" }); return }
   if (act === "activity") { dispatch({ type: "sheet", sheet: { kind: "activity" } }); return }
   if (act === "view-at") { viewAt(Number(t.dataset.at)); return }
@@ -1588,8 +1627,6 @@ window.addEventListener("keydown", (e) => {
 
 document.getElementById("pick").addEventListener("change", upload)
 
-state.app = fromPath()
-
 // Deck (www/design): the same app, framed. ?scene= paints one screen of the demo drive; ?scheme= / ?design= and the
 // deck's postMessage pick the palette and the design variant (body.design-b rules live in app.css).
 const deckQ = new URLSearchParams(location.search)
@@ -1608,7 +1645,7 @@ if (framed) addEventListener("keydown", (e) => {
 function paintScene(q) {
   const byPath = (p) => Object.keys(state.entries).find((id) => state.entries[id].path === p) || ""
   const scene = q.get("scene"), path = q.get("path") || "/"
-  if (scene === "photos") { state.app = "photos"; if (q.has("q")) { state.pq = q.get("q"); for (const a of Object.values(apps)) a.act?.("seek-on") } } // ?q= opens the photo search on that query, search on
+  if (scene === "photos") { state.app = "photos"; if (q.has("q")) state.pq = q.get("q") } // ?q= opens the photo search on that query (photos.js turns seek on when it registers)
   else { state.app = "files"; state.path = path }
   if (scene === "preview") state.sel = byPath(q.get("file"))
   if (scene === "search") state.palette = true

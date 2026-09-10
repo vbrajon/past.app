@@ -350,6 +350,7 @@ async function backfillThumbs() {
 
 let photoSeek = { q: "", ids: [] }
 let pqTimer = null
+let seek = null // the seek layer below, once loaded; everything guards with seek?. — declared here: register() paints before that block runs
 // Metadata predicates: "2013", "june 2013", "2013-06", "redmi", "redmi 2019" —
 // pure local filter on index fields (t, cam), instant, works without the model.
 // Unrecognized tokens hand the query to the vector search untouched.
@@ -506,7 +507,6 @@ register("photos", app)
 
 // Dynamic import ON PURPOSE: seek.js is a deletable layer — a static import
 // would crash this app when the file is removed; this one just degrades.
-let seek = null // everything guards with seek?.
 import("./seek.js").then((m) => {
   seek = m.seek
   seek.onchange = () => {

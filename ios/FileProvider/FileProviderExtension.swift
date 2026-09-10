@@ -51,9 +51,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                 try DriveStore.put(ses, path: "/o/\(oid)", body: try DriveCrypto.encrypt(mk: mk, plain: plain))
                 let mtime = Int(Date().timeIntervalSince1970 * 1000)
                 let h = DriveCrypto.hash(plain)
-                try DriveStore.journal(ses, mk: mk, rec: ["op": "put", "id": oid, "o": oid, "path": path, "size": plain.count, "h": h, "mtime": mtime])
+                let rec: [String: Any] = ["op": "put", "id": oid, "o": oid, "path": path, "size": plain.count, "h": h, "mtime": mtime]
+                try DriveStore.journal(ses, mk: mk, rec: rec)
                 var entries = ses["entries"] as? [String: Any] ?? [:]
-                entries[oid] = ["o": oid, "path": path, "size": plain.count, "h": h, "mtime": mtime]
+                DriveStore.apply(&entries, rec)
                 ses["entries"] = entries
                 DiskSession.save(ses)
                 DiskSession.notifyJournal()
@@ -78,14 +79,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                 let parent = item.parentItemIdentifier == .rootContainer ? "" : item.parentItemIdentifier.rawValue
                 let newPath = (parent == "/" ? "" : parent) + "/" + item.filename
                 if newPath != oldPath {
-                    try DriveStore.journal(ses, mk: DriveStore.b64u(ses["mk"] as? String ?? ""), rec: ["op": "mv", "from": oldPath, "to": newPath])
+                    let rec: [String: Any] = ["op": "mv", "from": oldPath, "to": newPath]
+                    try DriveStore.journal(ses, mk: DriveStore.b64u(ses["mk"] as? String ?? ""), rec: rec)
                     var entries = ses["entries"] as? [String: Any] ?? [:]
-                    for (oid, raw) in entries {
-                        guard var e = raw as? [String: Any], let p = e["path"] as? String,
-                              p == oldPath || p.hasPrefix(oldPath + "/") else { continue }
-                        e["path"] = newPath + p.dropFirst(oldPath.count)
-                        entries[oid] = e
-                    }
+                    DriveStore.apply(&entries, rec)
                     ses["entries"] = entries
                     DiskSession.save(ses)
                     DiskSession.notifyJournal()
@@ -181,6 +178,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
     // working-set changes, so the working set enumerates the whole drive. The anchor digests
     // the published entries; a snapshot of the last enumeration turns the next anchor
     // mismatch into didUpdate/didDeleteItems diffs instead of a full re-import.
+    // An enumeration first pulls the journal past the published version (DriveStore.pull): a Mac's
+    // write reaches Files on the next refresh with the app closed, not at the app's next tick.
     final class Enumerator: NSObject, NSFileProviderEnumerator {
         let parent: NSFileProviderItemIdentifier
         init(parent: NSFileProviderItemIdentifier) { self.parent = parent }
@@ -190,8 +189,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         static let none: Tree = ([:], [:])
         // nil until the app has published once: an enumeration then must fail, not answer an empty
         // drive — fileproviderd would record the empty tree and its anchor as the truth.
-        static func tree() -> Tree? {
-            guard let ses = DiskSession.load() else { return nil }
+        static func tree(pull: Bool = false) -> Tree? {
+            guard var ses = DiskSession.load() else { return nil }
+            if pull { ses = DriveStore.pull(ses) }
             var files: [String: (size: Int64, ms: Double)] = [:]
             for (_, raw) in ses["entries"] as? [String: Any] ?? [:] {
                 guard let e = raw as? [String: Any], let path = e["path"] as? String, path.hasPrefix("/"), path.count > 1 else { continue }
@@ -268,9 +268,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         }
 
         func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
-            guard let t = Self.tree() else { fplog.notice("enumerateItems: no session yet"); return observer.finishEnumeratingWithError(NSFileProviderError(.notAuthenticated)) }
+            let token = Int(String(decoding: page.rawValue, as: UTF8.self)) // nil: the initial page; later pages keep the tree they started on
+            guard let t = Self.tree(pull: token == nil) else { fplog.notice("enumerateItems: no session yet"); return observer.finishEnumeratingWithError(NSFileProviderError(.notAuthenticated)) }
             let all = items(t)
-            let start = min(Int(String(decoding: page.rawValue, as: UTF8.self)) ?? 0, all.count)
+            let start = min(token ?? 0, all.count)
             let end = min(start + Self.pageSize, all.count)
             fplog.notice("enumerateItems \(self.parent.rawValue, privacy: .public): \(start)..<\(end) of \(all.count)")
             observer.didEnumerate(Array(all[start..<end]))
@@ -287,7 +288,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         }
 
         func enumerateChanges(for observer: NSFileProviderChangeObserver, from anchor: NSFileProviderSyncAnchor) {
-            guard let t = Self.tree() else { fplog.notice("enumerateChanges: no session yet"); return observer.finishEnumeratingWithError(NSFileProviderError(.notAuthenticated)) }
+            guard let t = Self.tree(pull: true) else { fplog.notice("enumerateChanges: no session yet"); return observer.finishEnumeratingWithError(NSFileProviderError(.notAuthenticated)) }
             let current = Self.anchor(t)
             if anchor.rawValue == current.rawValue {
                 fplog.notice("enumerateChanges \(self.parent.rawValue, privacy: .public): up to date")

@@ -719,7 +719,7 @@ export const drive = {
   //   entries  id → { path, o, size, mtime, h?, ph?, k?, tk? } — h: sha-256 of the bytes (b64u)
   //   tomb     path → deleted-at ms; mirrors (backup, folder sync) never resurrect these
   //   shares   sid → share record, follow:<sid> → follow record
-  //   trash    id → entry + { at }: rm'd or superseded, restorable for RETENTION (objects stay put)
+  //   trash    id → entry + { at }: rm'd or superseded, restorable for RETENTION (objects stay put) unless purged
   RETENTION: 30 * 864e5,
   // One more name for the same bytes: a put reusing another entry's object, keys, thumb and EXIF.
   linkRec(src, path, mtime = src.mtime) {
@@ -729,13 +729,26 @@ export const drive = {
   randId() { return hex(crypto.getRandomValues(new Uint8Array(16))) },
   sha256,
   hash(bytes) { const s = sha256(); s.update(bytes); return s.digest() },
-  // Record a mutation: { op: "put"|"rm"|"mv"|"meta"|"share"|"unshare"|"follow"|"unfollow", ... } —
-  // rm takes id or ids[], mv is a prefix rename { from, to } (objects stay put, only paths change).
+  // Record a mutation: { op: "put"|"rm"|"purge"|"mv"|"meta"|"share"|"unshare"|"follow"|"unfollow", ... } —
+  // rm takes id or ids[] (live → trash), purge takes ids[] (trash → gone), mv is a prefix rename { from, to }
+  // (objects stay put, only paths change).
   // Timestamped key (fixed-width ms → lexicographic order = time order).
   async journal(record) {
     const key = `${Date.now()}-${hex(crypto.getRandomValues(new Uint8Array(3)))}`
     await this.put(`/j/${key}`, json.enc(record))
     return key
+  },
+  // Out of the trash for good: a journaled purge, then the bytes nothing else names — an album link or an `h` twin
+  // keeps its object. The one deletion that does not wait for RETENTION; a history restore of these files would
+  // name an object that is gone.
+  async purge({ entries, trash }, ids) {
+    const rec = { op: "purge", ids }
+    await this.journal(rec)
+    const gone = new Set(ids)
+    const named = new Set([...Object.values(entries), ...Object.entries(trash).filter(([id]) => !gone.has(id)).map(([, t]) => t)].map((e) => e.o))
+    const dead = [...new Set(ids.map((id) => trash[id]?.o))].filter((o) => o && !named.has(o))
+    await each(dead.flatMap((o) => [`/o/${o}`, `/t/${o}`]), (p) => this.rm(p))
+    return rec
   },
   apply({ entries, tomb = null, shares = null, trash = null }, rec, when = 0) {
     if (rec.op === "rm") {
@@ -747,6 +760,7 @@ export const drive = {
         delete entries[id]
       }
     }
+    else if (rec.op === "purge") { if (trash) for (const id of rec.ids) delete trash[id] }
     else if (rec.op === "mv") {
       for (const e of Object.values(entries)) {
         if (e.path === rec.from || e.path.startsWith(rec.from + "/")) e.path = rec.to + e.path.slice(rec.from.length)
@@ -862,8 +876,8 @@ export const drive = {
   // Retention, once a day, all idempotent (two devices may race, deletes are 404-safe):
   //   snapshots  x/<day> older than RETENTION go — except the newest, history must stay anchored
   //   journal    records up to the oldest kept snapshot's version go: that snapshot holds them
-  //   objects    o/ and t/ nobody references (live or trash), older than RETENTION, go — the
-  //              only moment bytes die; the age guard spares an upload whose record we lack
+  //   objects    o/ and t/ nobody references (live or trash), older than RETENTION, go — bytes die
+  //              here or in purge, nowhere else; the age guard spares an upload whose record we lack
   async maintain(index) {
     const now = Date.now()
     const days = (await this.ls("/x")).map((o) => o.path.slice(3)).sort()
