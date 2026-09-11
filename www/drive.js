@@ -995,16 +995,23 @@ export const drive = {
     }
     return concat(...parts).slice(from - first * this.CHUNK, to - first * this.CHUNK)
   },
-  // Ciphertext bytes [a, b) — Range GET on the wire; the native bridge has no Range and reads the object.
   async cipherRead(path, a, b) {
     const mount = this.mounts[path.split("/")[2]]
     if (mount) return mount.cipherRead(path, a, b)
     if (this.nativeStore()) return (await this.rawGet(path)).slice(a, b)
-    const r = await fetch(await this.url("GET", path), { headers: { range: `bytes=${a}-${b - 1}` } })
-    if (!r.ok) throw Object.assign(new Error(`GET ${path}: ${r.status}`), { status: r.status })
-    return new Uint8Array(await r.arrayBuffer())
+    let last
+    for (let i = 0; i < 4; i++) {
+      const r = await fetch(await this.url("GET", path), { headers: { range: `bytes=${a}-${b - 1}` } })
+      if (r.status === 503 || r.status === 429) {
+        last = Object.assign(new Error("Storage busy"), { status: r.status })
+        await new Promise((ok) => setTimeout(ok, 400 * (i + 1)))
+        continue
+      }
+      if (!r.ok) throw Object.assign(new Error(`GET ${path}: ${r.status}`), { status: r.status })
+      return new Uint8Array(await r.arrayBuffer())
+    }
+    throw last
   },
-  // Plaintext [from, to) of a sealed object. `size` is the put record's plaintext length; `k` its raw file key (b64u).
   async plainRange(path, from, to, { size, k } = {}) {
     const raw = k ? b64u.dec(k) : await this.headerKey(path)
     return this.decryptRange(raw, this.sealedLen(size), from, to, (a, b) => this.cipherRead(path, a, b))
@@ -1044,26 +1051,23 @@ export const drive = {
       },
     }))
   },
-  // Whole plaintext as a Blob of 64 KiB parts — never one giant Uint8Array. A video's put `size`+`k` skip the head read.
   async plainBlob(path, { size, k, type = "", onProgress, signal } = {}) {
     const mount = this.mounts[path.split("/")[2]]
     if (mount) return mount.plainBlob(path, { size, k, type, onProgress, signal })
-    const raw = k ? b64u.dec(k) : await this.headerKey(path)
     if (this.nativeStore() || size == null) {
       const bytes = await this.get(path)
       onProgress?.(bytes.length, bytes.length)
       return new Blob([bytes], { type })
     }
-    const r = await fetch(await this.url("GET", path), { signal })
-    if (!r.ok || !r.body) throw Object.assign(new Error(`GET ${path}: ${r.status}`), { status: r.status })
+    const WIN = 2 << 20
     const parts = []
     let got = 0
-    const reader = this.decryptStream(r.body, raw, size).getReader()
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      parts.push(value)
-      got += value.length
+    while (got < size) {
+      if (signal?.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" })
+      const chunk = await this.plainRange(path, got, Math.min(size, got + WIN), { size, k })
+      if (!chunk.length) break
+      parts.push(chunk)
+      got += chunk.length
       onProgress?.(got, size)
     }
     return new Blob(parts, { type })

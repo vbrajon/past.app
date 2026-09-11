@@ -971,7 +971,8 @@ async function capturePoster(el, p) {
   } catch {}
 }
 function why(e) {
-  if (e?.code === 3 || e?.code === 4) return "This video can't play here"
+  if (e?.status === 503 || e?.status === 429) return "Storage busy, try again"
+  if (e?.name === "OperationError" || e?.code === 3 || e?.code === 4) return "Couldn't open this video"
   const s = (e?.message || e?.name || (typeof e === "string" ? e : "")).trim()
   return s || "Couldn't open"
 }

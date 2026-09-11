@@ -14,7 +14,7 @@ export type BlobStore = {
   kind: "s3" | "fs" | "webdav"
   label: string
   info: StoreInfo
-  get(key: string): Promise<Response>
+  get(key: string, range?: { start: number; end: number }): Promise<Response>
   put(key: string, body: ReadableStream<Uint8Array> | Uint8Array): Promise<void>
   delete(key: string): Promise<void>
   list(prefix: string): Promise<Entry[]>
@@ -43,10 +43,12 @@ function s3Store(): BlobStore {
   const pub = new S3Client({ ...creds, endpoint: process.env.S3_PUBLIC_ENDPOINT ?? "https://drive.localhost" })
   return {
     kind: "s3", label: `${bucket}@${endpoint}`, info: { kind: "s3" },
-    async get(key) {
+    async get(key, range) {
       const f = s3.file(key)
       if (!(await f.exists())) return new Response(null, { status: 404 })
-      return new Response(f.stream())
+      if (!range) return new Response(f.stream())
+      const buf = await f.slice(range.start, range.end + 1).arrayBuffer()
+      return new Response(buf, { status: 206, headers: { "content-range": `bytes ${range.start}-${range.end}/*`, "content-length": String(buf.byteLength) } })
     },
     async put(key, body) {
       if (body instanceof Uint8Array) { await s3.file(key).write(body); return }
@@ -86,10 +88,13 @@ function fsStore(): BlobStore {
   }
   return {
     kind: "fs", label: root, info: { kind: "fs" },
-    async get(key) {
+    async get(key, range) {
       const f = Bun.file(pathOf(key))
       if (!(await f.exists())) return new Response(null, { status: 404 })
-      return new Response(f)
+      if (!range) return new Response(f)
+      const end = Math.min(range.end, f.size - 1)
+      const buf = await f.slice(range.start, end + 1).arrayBuffer()
+      return new Response(buf, { status: 206, headers: { "content-range": `bytes ${range.start}-${end}/${f.size}`, "content-length": String(buf.byteLength) } })
     },
     async put(key, body) {
       const p = pathOf(key)
