@@ -296,11 +296,13 @@ export function createObjects(store: BlobStore, capKey: Uint8Array): Objects {
         const want = Buffer.from(mac(method, key, e)), got = Buffer.from(s)
         if (want.length !== got.length || !timingSafeEqual(want, got)) throw err(403, "bad cap")
         if (method === "GET") {
-          const res = await store.get(key)
           const range = req.headers.get("range")?.match(/^bytes=(\d+)-(\d+)$/)
+          const span = range ? { start: Number(range[1]), end: Number(range[2]) } : undefined
+          const res = await store.get(key, span)
+          if (span && res.status === 206) return res
           const at = await peek(res)
           if (!at) return res
-          if ("body" in at) return range ? slice(at.body, Number(range[1]), Number(range[2])) : new Response(at.body, res)
+          if ("body" in at) return span ? slice(at.body, span.start, span.end) : new Response(at.body, res)
           const m = at.manifest
           const start = range ? Number(range[1]) : 0, end = Math.min(range ? Number(range[2]) : m.size - 1, m.size - 1)
           const body = assemble(store, key, m, start, end)

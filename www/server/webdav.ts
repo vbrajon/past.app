@@ -44,9 +44,11 @@ export function webdavStore(opts: {
     kind: "webdav",
     label: base,
     info: opts.info ?? { kind: "webdav", url: base, user, pass },
-    async get(key) {
+    async get(key, range) {
       return gate(async () => {
-        const r = await fetch(href(key), { headers })
+        const h = { ...headers }
+        if (range) h.range = `bytes=${range.start}-${range.end}`
+        const r = await fetch(href(key), { headers: h })
         if (r.status === 404) return new Response(null, { status: 404 })
         return r
       })
