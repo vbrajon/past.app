@@ -256,8 +256,8 @@ function paintLock() {
 }
 
 function paintShell() {
-  $app.className = "root"
   if (painted.shell !== "main") {
+    $app.className = "root"
     painted.shell = "main"
     painted.app = ""
     painted.path = ""
@@ -268,6 +268,7 @@ function paintShell() {
       <div id="overlay"></div>
       <div id="sheet"></div>`
   }
+  if (state.app !== "photos") $app.classList.remove("away")
   const busy = $app.querySelector(".busy")
   if (state.busy) { busy.hidden = false; busy.textContent = state.busy }
   else busy.hidden = true
@@ -286,15 +287,13 @@ function paintShell() {
   for (const a of Object.values(apps)) a.extra?.()
 }
 
-// The header: Back, app + place, Share. Search floats bottom-right on every screen (the gallery paints its own chrome).
-const findFab = () => `<button class="ghost fab find" data-act="search" aria-label="Search">${icon("search")}</button>`
+// The header: Back, app + place, Search. Share lives in the palette.
 // The search bar: the field between its glyph and ✕ (clears, shown with text) + Cancel (leaves). `cls` names the field, `off`/`clear` the acts.
 export const searchBar = (cls, value, placeholder, off, clear) => `<div class="bar">${icon("search")}<input class="${cls}" type="search" placeholder="${placeholder}" autocomplete="off" value="${esc(value)}" /><button class="ghost clear" data-act="${clear}" aria-label="Clear">✕</button><button class="cancel" data-act="${off}">Cancel</button></div>`
 function paintChrome(hdr) {
   if (apps[state.app]?.chrome?.(hdr)) return
   const back = state.app !== "files" || state.path !== "/" || !!(state.sel && wide())
   const place = apps[state.app]?.place?.() ?? ""
-  const share = drive.mk && state.app === "files" && state.path !== "/" && !readOnlyAt(state.path)
   hdr.className = "hdr"
   hdr.innerHTML = `
     <button class="ghost" data-act="up">${back ? icon("back") : slot(20)}</button>
@@ -302,8 +301,7 @@ function paintChrome(hdr) {
       <span class="app">${esc(apps[state.app]?.title ?? "Past")}</span>
       <span class="place">${place}</span>
     </div>
-    <div class="acts">${share ? `<button class="ghost" data-act="share-folder" aria-label="Share folder">${icon("share")}</button>` : ""}</div>
-    ${state.palette ? "" : findFab()}`
+    <div class="acts">${state.palette ? "" : `<button class="ghost" data-act="search" aria-label="Search">${icon("search")}</button>`}</div>`
 }
 
 function paintPalette(overlay) {
@@ -556,7 +554,7 @@ function sheetHTML(s) {
     : `<div class="row">${icon("share")}<div class="body"><div class="name">${esc(shareName(r))}</div><div class="meta" data-stats="${esc(r.sid)}">${shareMeta(r)}</div></div>
         <button class="alt" data-act="share-open" data-sid="${esc(r.sid)}">Link</button><button class="alt" data-act="unshare" data-key="${esc(key)}">Delete</button></div>`)
   return `<h2>Shares</h2>
-    ${rows.join("") || `<div class="meta">No links yet. Open a folder and tap the share icon, or share a file from its preview.</div>`}
+    ${rows.join("") || `<div class="meta">No links yet. Share a folder from Search, or a file from its preview.</div>`}
     <div class="row"><input id="sh-follow" placeholder="Paste a link to follow" /><input id="sh-follow-pw" type="password" autocomplete="off" placeholder="Password" style="flex:0 0 110px" /><button class="go" data-act="follow-go">Follow</button></div>`
 }
 
@@ -799,22 +797,42 @@ export async function genThumb({ id, o }) {
   const t = await scaleBlob(bmp, 384, 0.7)
   bmp.close()
   const bytes = new Uint8Array(await t.arrayBuffer())
-  if (drive.mk) drive.put(`/t/${o}`, bytes).then((tk) => stageMeta(id, { tk }), () => {})
+  if (drive.mk) drive.put(`/t/${o}`, bytes).then((tk) => { rememberThumb(o); stageMeta(id, { tk }) }, () => {})
   return bytes
 }
 let firstThumbAt = false
+let thumbHave = null
+let thumbHaveP = null
+const thumbMinted = new Set()
+function rememberThumb(o) {
+  thumbMinted.add(o)
+  thumbHave?.add(o)
+}
+export async function listThumbs() {
+  if (thumbHave) return thumbHave
+  thumbHaveP ||= drive.ls("/t").then((rows) => {
+    thumbHave = new Set(rows.map((o) => o.path.slice(3)))
+    for (const o of thumbMinted) thumbHave.add(o)
+    return thumbHave
+  }).catch((err) => { thumbHaveP = null; throw err })
+  return thumbHaveP
+}
 // Cache/store thumb, or null when not minted yet — never falls back to the original.
+// One /ls of t/ names the missing; a GET 404 per photo is the storm that listing avoids.
 export async function thumbOnlyBytes(p) {
+  if (!p?.o) return null
   const cache = await thumbCache()
   const key = `/t/${p.o}`
   const hit = cache && await cache.match(key).catch(() => null)
   if (hit) return new Uint8Array(await hit.arrayBuffer())
+  try { if (!(await listThumbs()).has(p.o)) return null } catch {}
   let bytes
   try { bytes = await drive.get(key) }
   catch (e) {
     if (e.status !== 404) throw e
     return null
   }
+  rememberThumb(p.o)
   cache?.put(key, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
   return bytes
 }
@@ -822,6 +840,7 @@ export async function thumbBytes(p) {
   const got = await thumbOnlyBytes(p)
   if (got) return got
   const bytes = await genThumb(p)
+  rememberThumb(p.o)
   const cache = await thumbCache()
   cache?.put(`/t/${p.o}`, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
   return bytes
@@ -1464,12 +1483,12 @@ async function openPhoto(id) {
       const v = document.createElement("video")
       v.playsInline = true
       v.setAttribute("playsinline", "")
-      v.autoplay = true
       if (warm?.url) v.poster = warm.url
       v.src = blobUrl
       v.onloadeddata = () => {
         v.controls = true
         v.classList.add("on")
+        v.play().catch(() => {})
         if (!warm?.url) capturePoster(v, { id, o: e.o })
       }
       overlay.querySelector(".media")?.append(v)

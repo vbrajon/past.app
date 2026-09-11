@@ -2,7 +2,7 @@
 // registry, takes core's state and services from its exports. Delete this file's <script> in index.html and the
 // page boots without a Photos app.
 import { drive } from "../drive.js"
-import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, dispatch, esc, flushMeta, framed, genThumb, icon, loadThumb, phOf, phUrl, register, render, searchBar, stageMeta, state, thumbBytes, thumbCache, thumbOnlyBytes, tint, wide } from "../app.js"
+import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, dispatch, esc, flushMeta, framed, genThumb, listThumbs, loadThumb, phOf, phUrl, register, render, searchBar, stageMeta, state, thumbBytes, thumbCache, thumbOnlyBytes, tint, wide } from "../app.js"
 
 
 function photoMonths(entries) {
@@ -36,6 +36,7 @@ function photoMonths(entries) {
 }
 
 let photoCache = null
+let lastScroll = 0
 function photos() {
   if (photoCache && photoCache.entries === state.entries) return photoCache
   const value = photoMonths(state.entries)
@@ -109,12 +110,9 @@ function fillPhotoWindow() {
 function paintPhotos(main) {
   const ph = photos()
   const y0 = ph.years[0] || ""
-  // A header at arrival (Back, Photos, count) over the mosaic; it slides away on scroll and the floating Back takes over (css: .hdr.top.away).
-  main.innerHTML = `<div class="photos"><div class="hdr top">
-    <button class="ghost" data-act="photos-folder" aria-label="Back">${icon("back")}</button>
-    <div class="ttl"><span class="app">Photos</span><span class="place">${ph.total ? `${ph.total.toLocaleString()} photo${ph.total === 1 ? "" : "s"}` : ""}</span></div>
-    <div class="acts"></div>
-  </div>
+  lastScroll = 0
+  document.querySelector(".root")?.classList.remove("away")
+  main.innerHTML = `<div class="photos">
     <div class="view" id="scroller">${ph.months.map((mo) => `<div data-label="${esc(mo.label)}" data-n="${mo.items.length}">
       <div class="mosaic p"></div>
     </div>`).join("")}</div>
@@ -145,6 +143,7 @@ function paintPhotos(main) {
   })
   requestAnimationFrame(() => { fillPhotoWindow(); onPhotoScroll(scroller) })
   performance.mark("photos:grid")
+  listThumbs().catch(() => {})
   setTimeout(backfillThumbs, 5000)
   setTimeout(() => app.kick?.(), 8000)
   // Desktop: the full text stack takes ~3.5 s to warm (tokenizer parse, 172 MB
@@ -234,7 +233,12 @@ function hoverRail(event) {
 
 function onPhotoScroll(el) {
   fillPhotoWindow()
-  document.querySelector(".hdr.top")?.classList.toggle("away", el.scrollTop > 24)
+  const root = document.querySelector(".root")
+  const y = el.scrollTop
+  if (y < 8) root?.classList.remove("away")
+  else if (y > lastScroll + 4) root?.classList.add("away")
+  else if (y < lastScroll - 4) root?.classList.remove("away")
+  lastScroll = y
   const marker = el.scrollTop + 80
   let label = ""
   let progress = 0
@@ -314,7 +318,7 @@ async function backfillThumbs() {
   if (backfillBusy) return
   backfillBusy = true
   try {
-    const have = new Set((await drive.ls("/t")).map((o) => o.path.slice(3)))
+    const have = await listThumbs()
     const missing = [...photos().byId.values()].filter((p) => p.image && !have.has(p.o))
     let minted = 0
     for (const p of missing) {
@@ -496,6 +500,7 @@ function bindLook(overlay) {
   })
   grab.addEventListener("click", (e) => {
     e.preventDefault()
+    e.stopPropagation()
     if (dragged) return
     lookOff = !lookOff
     apply()
@@ -507,19 +512,23 @@ const app = {
   paint: paintPhotos,
   extra: paintSeekPane,
   find: findPhoto,
-  chrome(hdr) { // no header: Back (to the Photos folder) floats top-left, Search bottom-right; open, the search is the bottom bar
+  place() {
+    const n = photos().total
+    return n ? `${n.toLocaleString()} photo${n === 1 ? "" : "s"}` : ""
+  },
+  chrome(hdr) { // closed: the shell header. Open: the search is the bottom bar
+    if (state.pq == null) return false
     hdr.className = "hdr over"
-    if (hdr.querySelector(state.pq == null ? ".fab.back + .fab.find" : ".pq")) return true // same chrome (the Files header has a .find too): the field keeps its text and focus
-    hdr.innerHTML = `<button class="ghost fab back" data-act="photos-folder" aria-label="Back">${icon("back")}</button>
-      ${state.pq == null ? `<button class="ghost fab find" data-act="photo-search" aria-label="Search">${icon("search")}</button>`
-        : `<div class="photos-bar">${searchBar("pq", state.pq, "Search photos", "photo-search-off", "photo-search-clear")}</div>`}`
+    if (hdr.querySelector(".pq")) return true
+    hdr.innerHTML = `<div class="photos-bar">${searchBar("pq", state.pq, "Search photos", "photo-search-off", "photo-search-clear")}</div>`
     if (!framed) hdr.querySelector(".pq")?.focus() // a framed app (deck, past.app) never grabs focus: on a phone that raises the keyboard and scrolls the page
     return true
   },
-  act(act, t) {
-    if (act === "photo-search") { if (seek?.enabled()) seek.warmText?.(); dispatch({ type: "pq", value: "" }); return true }
-    if (act === "photo-search-off") { photoSeek = { q: "", ids: [] }; dispatch({ type: "pq", value: null }); return true }
-    if (act === "photos-folder") { dispatch({ type: "go", app: "files", path: photosFolder() }); return true } // Back: the folder behind the gallery; its own Back is the root
+  act(act) {
+    if (state.app !== "photos") return false
+    if (act === "search") { document.querySelector(".root")?.classList.remove("away"); if (seek?.enabled()) seek.warmText?.(); dispatch({ type: "pq", value: "" }); return true }
+    if (act === "photo-search-off") { photoSeek = { q: "", ids: [] }; document.querySelector(".root")?.classList.remove("away"); dispatch({ type: "pq", value: null }); return true }
+    if (act === "up") { dispatch({ type: "go", app: "files", path: photosFolder() }); return true } // Back: the folder behind the gallery; its own Back is the root
     if (act === "photo-search-clear") {
       const q = document.querySelector(".pq")
       if (q) { q.value = ""; q.focus() }

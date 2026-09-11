@@ -40,7 +40,10 @@ button, input { font: inherit; color: inherit; }
   padding: calc(8px + env(safe-area-inset-top, 0px)) 12px 8px;
   min-height: calc(52px + env(safe-area-inset-top, 0px));
   background: var(--bg);
+  transition: transform .2s, opacity .2s;
 }
+.root:has(.photos) .hdr:not(.over) { position: absolute; top: 0; left: 0; right: 0; }
+.root.away .hdr { transform: translateY(-100%); opacity: 0; pointer-events: none; }
 .body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ttl { position: absolute; left: 44px; right: 44px; text-align: center; pointer-events: none; line-height: 1.15; }
 .ttl .app { display: block; font-size: 15px; font-weight: 650; letter-spacing: -0.02em; }
@@ -126,18 +129,11 @@ button, input { font: inherit; color: inherit; }
   .th.t6 { background: #ab9f90 } .th.t7 { background: #a19484 }
 }
 .ph { width: 100%; background: var(--tile); }
-/* Photos: full-bleed. The gallery's header (.hdr.top) overlays the mosaic (the scroller pads under it) and slides away on scroll (.away) with a
-   transform only — no layout, the scroll stays smooth; the floating Back then takes over top-left. Search floats bottom-right; the rail rides over the mosaic. */
+/* Photos: full-bleed mosaic + rail. Header overlays them (rail is fullscreen); it hides on scroll down and returns on scroll up. */
 .photos { --top: calc(52px + env(safe-area-inset-top, 0px)); flex: 1; min-height: 0; display: flex; position: relative; }
-.photos .hdr.top { position: absolute; top: 0; left: 0; right: 0; transition: transform .2s, opacity .2s; will-change: transform; }
-.photos .hdr.top.away { transform: translateY(-100%); opacity: 0; pointer-events: none; }
-.photos .view { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding-top: var(--top); }
+.photos .view { padding-top: var(--top); }
 .photos .view > [data-label] { overflow: hidden; }
 .hdr.over { display: contents; }
-.fab { position: fixed; z-index: 6; width: 44px; height: 44px; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 6px 20px rgba(0, 0, 0, .18); }
-.fab.back { top: calc(8px + env(safe-area-inset-top, 0px)); left: 12px; opacity: 0; pointer-events: none; transition: opacity .2s; }
-.root:has(.hdr.top.away) .fab.back { opacity: 1; pointer-events: auto; }
-.fab.find { bottom: calc(16px + env(safe-area-inset-bottom, 0px)); right: 16px; }
 /* the search bar: bottom edge, full width — the keyboard rises under it (the shell shrinks the page). ✕ clears the field (shown with text), Cancel leaves.
    Photos: .bar alone over the mosaic; palette: the same bar under its hits. */
 .bar {
@@ -153,12 +149,12 @@ button, input { font: inherit; color: inherit; }
 .bar .cancel { flex: none; height: 32px; padding: 0 12px; border: 0; border-radius: 999px; background: var(--btn); color: var(--on-btn); font-size: 13px; font-weight: 600; }
 .photos-bar { --gutter: max(16px, calc(50% - 360px)); position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; padding-bottom: env(safe-area-inset-bottom, 0px); background: var(--panel); animation: rise .18s ease-out; }
 @keyframes rise { from { transform: translateY(100%); } }
-.photos .seekpane { padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
+.photos .seekpane { padding-top: var(--top); padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
 /* a toast (.busy in the root, #seekbadge on the body) never covers an open search: it moves to the top while one is open */
 body:has(.photos-bar, .palette) .busy { top: calc(12px + env(safe-area-inset-top, 0px)); bottom: auto; }
 /* rail: a tint on hover, years as translucent badges — always on wide, on a phone only while the rail is touched; the month chip stays */
 .rail {
-  position: absolute; top: var(--top); right: 0; bottom: 0; z-index: 2; width: var(--rail);
+  position: absolute; top: 0; right: 0; bottom: 0; z-index: 2; width: var(--rail);
   display: flex; flex-direction: column;
   padding: 26px 0 0;
   font-size: 11px; text-align: center; color: var(--muted);
@@ -180,7 +176,7 @@ body:has(.photos-bar, .palette) .busy { top: calc(12px + env(safe-area-inset-top
 @media (min-width: 768px) { .rail-y span { opacity: 1; } }
 /* the position on the rail: nothing while browsing; the month chip only while the rail is touched or hovered */
 .chip-date {
-  position: absolute; right: 0; z-index: 4; margin-top: var(--top);
+  position: absolute; right: 0; z-index: 4;
   width: 78px; transform: translateY(-100%);
   font-size: 11px; font-weight: 600; text-align: center;
   padding: 4px 2px 6px;
