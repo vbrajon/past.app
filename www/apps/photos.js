@@ -235,7 +235,8 @@ function onPhotoScroll(el) {
   fillPhotoWindow()
   const root = document.querySelector(".root")
   const y = el.scrollTop
-  if (y < 8) root?.classList.remove("away")
+  if (state.pq != null) root?.classList.remove("away")
+  else if (y < 8) root?.classList.remove("away")
   else if (y > lastScroll + 4) root?.classList.add("away")
   else if (y < lastScroll - 4) root?.classList.remove("away")
   lastScroll = y
@@ -516,11 +517,11 @@ const app = {
     const n = photos().total
     return n ? `${n.toLocaleString()} photo${n === 1 ? "" : "s"}` : ""
   },
-  chrome(hdr) { // closed: the shell header. Open: the search is the bottom bar
+  chrome(hdr) { // closed: the shell header. Open: the field covers it
     if (state.pq == null) return false
-    hdr.className = "hdr over"
+    hdr.className = "hdr"
     if (hdr.querySelector(".pq")) return true
-    hdr.innerHTML = `<div class="photos-bar">${searchBar("pq", state.pq, "Search photos", "photo-search-off", "photo-search-clear")}</div>`
+    hdr.innerHTML = searchBar("pq", state.pq, "Search photos", "photo-search-off", "photo-search-clear")
     if (!framed) hdr.querySelector(".pq")?.focus() // a framed app (deck, past.app) never grabs focus: on a phone that raises the keyboard and scrolls the page
     return true
   },

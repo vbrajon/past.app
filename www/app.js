@@ -880,6 +880,90 @@ async function capturePoster(el, p) {
     if (rec) rec.url = url
   } catch {}
 }
+function why(e) {
+  if (e?.code === 3 || e?.code === 4) return "This video can't play here"
+  const s = (e?.message || e?.name || (typeof e === "string" ? e : "")).trim()
+  return s || "Couldn't open"
+}
+function videoType(name) {
+  if (/\.mov$/i.test(name)) return "video/quicktime"
+  if (/\.m4v$/i.test(name)) return "video/x-m4v"
+  if (/\.avi$/i.test(name)) return "video/x-msvideo"
+  return "video/mp4"
+}
+const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`
+function bindScrub(overlay, v, poster) {
+  const bar = overlay.querySelector(".playbar")
+  if (!bar) return
+  const n = wide() ? 16 : 8
+  const scrub = bar.querySelector(".scrub")
+  scrub.innerHTML = Array.from({ length: n }, (_, i) => `<button type="button" class="slot" data-i="${i}"></button>`).join("")
+  const slots = [...scrub.children]
+  if (poster) {
+    const img = document.createElement("img")
+    img.src = poster
+    img.alt = ""
+    slots[0].append(img)
+    slots[0].dataset.on = "1"
+  }
+  const grab = () => {
+    if (!v.videoWidth || document.hidden) return
+    const i = Math.min(n - 1, Math.floor((v.currentTime / (v.duration || 1)) * n))
+    for (const s of slots) s.classList.toggle("on", s === slots[i])
+    if (slots[i].dataset.on) return
+    const c = document.createElement("canvas")
+    const w = 160, h = Math.max(1, Math.round(160 * v.videoHeight / v.videoWidth))
+    c.width = w
+    c.height = h
+    c.getContext("2d").drawImage(v, 0, 0, w, h)
+    slots[i].replaceChildren(c)
+    slots[i].dataset.on = "1"
+  }
+  const clock = bar.querySelector(".t")
+  const tick = () => {
+    clock.textContent = `${fmtTime(v.currentTime)} / ${fmtTime(v.duration || 0)}`
+    grab()
+  }
+  v.addEventListener("timeupdate", tick)
+  v.addEventListener("loadedmetadata", tick)
+  scrub.addEventListener("click", (e) => {
+    const slot = e.target.closest(".slot")
+    if (!slot || !v.duration) return
+    e.stopPropagation()
+    v.currentTime = ((Number(slot.dataset.i) + 0.5) / n) * v.duration
+  })
+}
+async function playVideo(overlay, id, e, name, warm) {
+  const load = overlay.querySelector(".playbar .load")
+  const blob = await drive.plainBlob(`/o/${e.o}`, {
+    size: e.size,
+    k: e.k,
+    type: videoType(name),
+    onProgress: (got, n) => {
+      if (!overlay.isConnected) throw Object.assign(new Error("aborted"), { name: "AbortError" })
+      if (load && n) load.style.width = `${Math.min(100, (got / n) * 100)}%`
+    },
+  })
+  if (!overlay.isConnected) return
+  const v = document.createElement("video")
+  v.playsInline = true
+  v.setAttribute("playsinline", "")
+  if (warm?.url) v.poster = warm.url
+  v.src = URL.createObjectURL(blob)
+  v.onerror = () => { if (overlay.isConnected) alert(why(v.error)) }
+  v.onloadeddata = () => {
+    v.classList.add("on")
+    v.play().catch(() => {})
+    bindScrub(overlay, v, warm?.url)
+    if (!warm?.url) capturePoster(v, { id, o: e.o })
+    if (load) load.style.width = "0"
+  }
+  v.addEventListener("click", (ev) => {
+    ev.stopPropagation()
+    if (v.paused) v.play().catch(() => {}); else v.pause()
+  })
+  overlay.querySelector(".media")?.append(v)
+}
 
 // --- sync: poll the journal so every device converges; the app backs up photos and synced folders ---
 
@@ -1439,7 +1523,7 @@ function paintFiles(main) {
 // Lightbox for any image/video entry (kind derived from the path; the photos section only contributes the
 // warm thumb URL when it is present). A header (Back, name, date) and, below, the look-alikes from the seek
 // index in a carousel, four in view — tapping one opens it in place. A video never mounts an empty
-// <video controls>: poster first, the player only once the original is a blob.
+// <video controls>: poster first, then a streamed blob (64 KiB frames, never one giant buffer).
 async function openPhoto(id) {
   const e = state.entries[id]
   const name = (e?.path || "").split("/").pop() || ""
@@ -1455,7 +1539,8 @@ async function openPhoto(id) {
       <div class="ttl"><span class="app">${esc(name)}</span><span class="place">${when ? esc(new Date(when).toLocaleDateString()) : ""}</span></div>
       <div class="acts"></div>
     </div>
-    <div class="media">${video ? poster : `${poster}<img class="full" alt="">`}</div>`
+    <div class="media">${video ? poster : `${poster}<img class="full" alt="">`}</div>
+    ${video ? `<div class="playbar"><div class="load"></div><div class="scrub"></div><div class="t"></div></div>` : ""}`
   overlay.addEventListener("click", (ev) => {
     const t = ev.target.closest("[data-act]")
     if (t?.dataset.act === "close" || ev.target.classList.contains("media")) overlay.remove()
@@ -1476,24 +1561,9 @@ async function openPhoto(id) {
     }).catch(() => {})
   }
   try {
+    if (video) { await playVideo(overlay, id, e, name, warm); return }
     const bytes = await drive.get(`/o/${objOf(id)}`)
     if (!overlay.isConnected) return
-    const blobUrl = URL.createObjectURL(new Blob([bytes], { type: video ? "video/mp4" : "image/jpeg" }))
-    if (video) {
-      const v = document.createElement("video")
-      v.playsInline = true
-      v.setAttribute("playsinline", "")
-      if (warm?.url) v.poster = warm.url
-      v.src = blobUrl
-      v.onloadeddata = () => {
-        v.controls = true
-        v.classList.add("on")
-        v.play().catch(() => {})
-        if (!warm?.url) capturePoster(v, { id, o: e.o })
-      }
-      overlay.querySelector(".media")?.append(v)
-      return
-    }
     const media = overlay.querySelector("img.full")
     if (!media) return
     media.onload = () => media.classList.add("on")
@@ -1503,8 +1573,11 @@ async function openPhoto(id) {
       if (warm?.url) { media.remove(); return }
       try { media.src = URL.createObjectURL(new Blob([await drive.get(`/t/${objOf(id)}`)], { type: "image/jpeg" })) } catch {}
     }
-    media.src = blobUrl
-  } catch (err) { alert(err.message) }
+    media.src = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
+  } catch (err) {
+    if (err?.name === "AbortError") return
+    alert(why(err))
+  }
 }
 
 async function openBlob(id, name) {

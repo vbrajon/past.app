@@ -36,6 +36,19 @@ test("decryptRange returns the same bytes as a whole decrypt, chunk borders incl
   }
   drive.mk = null
 })
+test("decryptStream yields the same bytes as decrypt", async () => {
+  drive.mk = crypto.getRandomValues(new Uint8Array(32))
+  for (const n of [0, 1, 65536, 65537, 200_000]) {
+    const plain = crypto.getRandomValues(new Uint8Array(n))
+    const parts = []
+    const { size } = await drive.sealStream(new Blob([plain]).stream(), (c) => { parts.push(c) })
+    const sealed = new Uint8Array(await new Blob(parts).arrayBuffer())
+    const key = await drive.unwrapKey(sealed)
+    const got = new Uint8Array(await new Response(drive.decryptStream(new Blob([sealed]).stream(), key, size)).arrayBuffer())
+    expect(got).toEqual(plain)
+  }
+  drive.mk = null
+})
 
 test("exists true on 200 and cancels body", async () => {
   let cancelled = false

@@ -42,7 +42,7 @@ button, input { font: inherit; color: inherit; }
   background: var(--bg);
   transition: transform .2s, opacity .2s;
 }
-.root:has(.photos) .hdr:not(.over) { position: absolute; top: 0; left: 0; right: 0; }
+.root:has(.photos) .hdr { position: absolute; top: 0; left: 0; right: 0; }
 .root.away .hdr { transform: translateY(-100%); opacity: 0; pointer-events: none; }
 .body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ttl { position: absolute; left: 44px; right: 44px; text-align: center; pointer-events: none; line-height: 1.15; }
@@ -133,9 +133,11 @@ button, input { font: inherit; color: inherit; }
 .photos { --top: calc(52px + env(safe-area-inset-top, 0px)); flex: 1; min-height: 0; display: flex; position: relative; }
 .photos .view { padding-top: var(--top); }
 .photos .view > [data-label] { overflow: hidden; }
-.hdr.over { display: contents; }
-/* the search bar: bottom edge, full width — the keyboard rises under it (the shell shrinks the page). ✕ clears the field (shown with text), Cancel leaves.
-   Photos: .bar alone over the mosaic; palette: the same bar under its hits. */
+.hdr .bar {
+  flex: 1; min-width: 0; height: var(--size); padding: 0;
+  background: none; border: 0;
+}
+/* the search bar: bottom edge in the palette — the keyboard rises under it (the shell shrinks the page). ✕ clears the field (shown with text), Cancel leaves. */
 .bar {
   display: flex; align-items: center; gap: 8px; height: 56px;
   padding: 0 calc(var(--gutter, 16px) - 8px) 0 var(--gutter, 16px);
@@ -147,11 +149,7 @@ button, input { font: inherit; color: inherit; }
 .bar .clear { width: 28px; height: 28px; font-size: 12px; background: var(--hit); }
 .bar input:placeholder-shown + .clear { display: none; }
 .bar .cancel { flex: none; height: 32px; padding: 0 12px; border: 0; border-radius: 999px; background: var(--btn); color: var(--on-btn); font-size: 13px; font-weight: 600; }
-.photos-bar { --gutter: max(16px, calc(50% - 360px)); position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; padding-bottom: env(safe-area-inset-bottom, 0px); background: var(--panel); animation: rise .18s ease-out; }
-@keyframes rise { from { transform: translateY(100%); } }
-.photos .seekpane { padding-top: var(--top); padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
-/* a toast (.busy in the root, #seekbadge on the body) never covers an open search: it moves to the top while one is open */
-body:has(.photos-bar, .palette) .busy { top: calc(12px + env(safe-area-inset-top, 0px)); bottom: auto; }
+.photos .seekpane { padding-top: var(--top); padding-bottom: env(safe-area-inset-bottom, 0px); }
 /* rail: a tint on hover, years as translucent badges — always on wide, on a phone only while the rail is touched; the month chip stays */
 .rail {
   position: absolute; top: 0; right: 0; bottom: 0; z-index: 2; width: var(--rail);
@@ -267,13 +265,20 @@ body:has(.photos-bar, .palette) .busy { top: calc(12px + env(safe-area-inset-top
 .lightbox { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.9); display: grid; place-items: center; }
 .lightbox img, .lightbox video { max-width: 100%; max-height: 100%; object-fit: contain; }
 /* a photo: header (Back, name, date) · the picture · its look-alikes in a carousel, four in view, snapping */
-.lightbox.photo { grid-template-rows: auto 1fr auto; place-items: stretch; color: #f3f1ec; }
+.lightbox.photo { grid-template-rows: auto 1fr auto auto; place-items: stretch; color: #f3f1ec; }
 .lightbox.photo .hdr { background: none; }
 .lightbox.photo .media { min-height: 0; position: relative; background: #000; }
 .lightbox.photo .media > * { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .lightbox.photo .media img.full, .lightbox.photo .media video { opacity: 0; pointer-events: none; }
 .lightbox.photo .media img.full.on, .lightbox.photo .media video.on { opacity: 1; pointer-events: auto; transition: opacity .18s ease; }
 .lightbox.photo .media video:not(.on)::-webkit-media-controls { display: none; }
+.lightbox .playbar { background: #000; }
+.lightbox .playbar .load { height: 2px; width: 0; background: #fff; }
+.lightbox .scrub { display: flex; gap: 2px; height: 48px; }
+.lightbox .scrub .slot { flex: 1; min-width: 0; padding: 0; border: 0; background: #1a1a1a; overflow: hidden; cursor: pointer; }
+.lightbox .scrub .slot img, .lightbox .scrub .slot canvas { width: 100%; height: 100%; object-fit: cover; display: block; }
+.lightbox .scrub .slot.on { outline: 2px solid #fff; outline-offset: -2px; }
+.lightbox .playbar .t { font-size: 11px; opacity: .55; padding: 4px 8px 8px; font-variant-numeric: tabular-nums; }
 .lightbox .look { background: #000; }
 .lightbox .grab { display: flex; justify-content: center; align-items: center; width: 100%; height: 18px; padding: 0; border: 0; background: none; cursor: ns-resize; touch-action: none; }
 .lightbox .grab::before { content: ""; width: 36px; height: 4px; border-radius: 999px; background: rgba(255,255,255,.4); }
