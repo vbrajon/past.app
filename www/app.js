@@ -830,8 +830,8 @@ export async function thumbOnlyBytes(p) {
   let bytes
   try { bytes = await drive.get(key) }
   catch (e) {
-    if (e.status !== 404) throw e
-    return null
+    if (e.status === 404 || /DRV1/.test(e.message || "")) return null
+    throw e
   }
   rememberThumb(p.o)
   cache?.put(key, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
@@ -974,6 +974,7 @@ function why(e) {
   if (e?.status === 503 || e?.status === 429) return "Storage busy, try again"
   if (e?.name === "OperationError" || e?.code === 3 || e?.code === 4) return "Couldn't open this video"
   const s = (e?.message || e?.name || (typeof e === "string" ? e : "")).trim()
+  if (/DRV1/.test(s)) return "Couldn't open this video"
   return s || "Couldn't open"
 }
 function videoType(name) {
@@ -1020,16 +1021,17 @@ function bindScrubVideo(overlay, v) {
     v.currentTime = ((Number(slot.dataset.i) + 0.5) / scrub.children.length) * v.duration
   })
 }
-async function playVideo(overlay, id, e, name, warm) {
+async function playVideo(overlay, id, e, name, warm, signal) {
   const p = { id, o: e.o, size: e.size, k: e.k, name }
+  const live = () => overlay.isConnected && overlay.dataset.id === id && !signal?.aborted
   const bar = overlay.querySelector(".playbar")
   paintScrub(bar, [])
-  videoStoryboard(p, wide() ? 16 : 8).then((urls) => { if (overlay.isConnected) paintScrub(bar, urls) })
+  videoStoryboard(p, wide() ? 16 : 8).then((urls) => { if (live()) paintScrub(bar, urls) })
   if (!warm?.url) {
     genVideoThumb(p).then(() => {
-      if (!p.url || !overlay.isConnected) return
+      if (!p.url || !live()) return
       const box = overlay.querySelector(".media")
-      if (!box || box.querySelector(".warm")) return
+      if (!box || box.querySelector(".warm") || box.querySelector("video.on")) return
       const img = document.createElement("img")
       img.className = "warm"
       img.alt = ""
@@ -1042,19 +1044,21 @@ async function playVideo(overlay, id, e, name, warm) {
     size: e.size,
     k: e.k,
     type: videoType(name),
+    signal,
     onProgress: (got, n) => {
-      if (!overlay.isConnected) throw Object.assign(new Error("aborted"), { name: "AbortError" })
+      if (!live()) throw Object.assign(new Error("aborted"), { name: "AbortError" })
       if (load && n) load.style.width = `${Math.min(100, (got / n) * 100)}%`
     },
   })
-  if (!overlay.isConnected) return
+  if (!live()) return
   const v = document.createElement("video")
   v.playsInline = true
   v.setAttribute("playsinline", "")
   if (warm?.url || p.url) v.poster = warm?.url || p.url
   v.src = URL.createObjectURL(blob)
-  v.onerror = () => { if (overlay.isConnected) alert(why(v.error)) }
+  v.onerror = () => { if (live()) alert(why(v.error)) }
   v.onloadeddata = () => {
+    if (!live()) return
     v.classList.add("on")
     v.play().catch(() => {})
     bindScrubVideo(overlay, v)
@@ -1626,34 +1630,49 @@ function paintFiles(main) {
 // Lightbox for any image/video entry (kind derived from the path; the photos section only contributes the
 // warm thumb URL when it is present). A header (Back, name, date) and, below, the look-alikes from the seek
 // index in a carousel, four in view — tapping one opens it in place. A video never mounts an empty
-// <video controls>: poster first, then a streamed blob (64 KiB frames, never one giant buffer).
-async function openPhoto(id) {
+let photoCtl
+async function openPhoto(id, overlay) {
   const e = state.entries[id]
   const name = (e?.path || "").split("/").pop() || ""
   const video = VIDEO.test(name)
   if (!e || (!IMAGE.test(name) && !video)) return
+  photoCtl?.abort()
+  photoCtl = new AbortController()
+  const { signal } = photoCtl
   const warm = apps.photos?.find?.(id)
   const when = warm?.t || e.mtime
-  const overlay = document.createElement("div")
-  overlay.className = "lightbox photo"
   const poster = warm?.url ? `<img class="warm" src="${warm.url}" alt="">` : ""
-  overlay.innerHTML = `<div class="hdr">
-      <button class="ghost" data-act="close" aria-label="Back">${icon("back")}</button>
-      <div class="ttl"><span class="app">${esc(name)}</span><span class="place">${when ? esc(new Date(when).toLocaleDateString()) : ""}</span></div>
-      <div class="acts"></div>
-    </div>
-    <div class="media">${video ? poster : `${poster}<img class="full" alt="">`}</div>
-    ${video ? `<div class="playbar"><div class="load"></div><div class="scrub"></div><div class="t"></div></div>` : ""}`
-  overlay.addEventListener("click", (ev) => {
-    const t = ev.target.closest("[data-act]")
-    if (t?.dataset.act === "close" || ev.target.classList.contains("media")) overlay.remove()
-    else if (t?.dataset.act === "photo") { overlay.remove(); openPhoto(t.dataset.id) }
-  })
-  document.body.appendChild(overlay)
+  const playbar = `<div class="playbar"><div class="load"></div><div class="scrub"></div><div class="t"></div></div>`
+  const reuse = overlay?.isConnected
+  if (reuse) {
+    overlay.querySelectorAll("video").forEach((v) => { v.pause(); v.removeAttribute("src"); v.load(); v.remove() })
+    overlay.querySelector(".ttl .app").textContent = name
+    overlay.querySelector(".ttl .place").textContent = when ? new Date(when).toLocaleDateString() : ""
+    overlay.querySelector(".media").innerHTML = video ? poster : `${poster}<img class="full" alt="">`
+    overlay.querySelector(".playbar")?.remove()
+    if (video) overlay.querySelector(".media").insertAdjacentHTML("afterend", playbar)
+  } else {
+    overlay = document.createElement("div")
+    overlay.className = "lightbox photo"
+    overlay.innerHTML = `<div class="hdr">
+        <button class="ghost" data-act="close" aria-label="Back">${icon("back")}</button>
+        <div class="ttl"><span class="app">${esc(name)}</span><span class="place">${when ? esc(new Date(when).toLocaleDateString()) : ""}</span></div>
+        <div class="acts"></div>
+      </div>
+      <div class="media">${video ? poster : `${poster}<img class="full" alt="">`}</div>
+      ${video ? playbar : ""}`
+    overlay.addEventListener("click", (ev) => {
+      const t = ev.target.closest("[data-act]")
+      if (t?.dataset.act === "close" || ev.target.classList.contains("media")) { photoCtl?.abort(); overlay.remove() }
+      else if (t?.dataset.act === "photo") openPhoto(t.dataset.id, overlay)
+    })
+    document.body.appendChild(overlay)
+  }
+  overlay.dataset.id = id
   for (const a of Object.values(apps)) a.lightbox?.(overlay, id, video)
   if (video && !warm?.url) {
     thumbOnlyBytes({ id, o: e.o }).then((bytes) => {
-      if (!bytes || !overlay.isConnected || overlay.querySelector("video.on")) return
+      if (!bytes || !overlay.isConnected || overlay.dataset.id !== id || overlay.querySelector("video.on")) return
       const box = overlay.querySelector(".media")
       if (!box || box.querySelector(".warm")) return
       const img = document.createElement("img")
@@ -1664,14 +1683,13 @@ async function openPhoto(id) {
     }).catch(() => {})
   }
   try {
-    if (video) { await playVideo(overlay, id, e, name, warm); return }
+    if (video) { await playVideo(overlay, id, e, name, warm, signal); return }
     const bytes = await drive.get(`/o/${objOf(id)}`)
-    if (!overlay.isConnected) return
+    if (!overlay.isConnected || overlay.dataset.id !== id) return
     const media = overlay.querySelector("img.full")
     if (!media) return
     media.onload = () => media.classList.add("on")
     media.onerror = async () => {
-      // HEIC/TIFF originals Chrome cannot decode: keep the 384px JPEG thumb view.
       media.onerror = null
       if (warm?.url) { media.remove(); return }
       try { media.src = URL.createObjectURL(new Blob([await drive.get(`/t/${objOf(id)}`)], { type: "image/jpeg" })) } catch {}

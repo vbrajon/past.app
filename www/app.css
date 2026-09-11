@@ -262,24 +262,25 @@ button, input { font: inherit; color: inherit; }
 .seekpane .seek-note { font-variant-numeric: tabular-nums; }
 .view { position: relative; flex: 1; min-height: 0; overflow: auto; scrollbar-width: none; }
 .view::-webkit-scrollbar { display: none; }
-.lightbox { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.9); display: grid; place-items: center; }
+.lightbox { position: fixed; inset: 0; z-index: 50; background: #000; display: grid; place-items: center; }
 .lightbox img, .lightbox video { max-width: 100%; max-height: 100%; object-fit: contain; }
 /* a photo: header (Back, name, date) · the picture · its look-alikes in a carousel, four in view, snapping */
 .lightbox.photo { grid-template-rows: auto 1fr auto auto; place-items: stretch; color: #f3f1ec; }
-.lightbox.photo .hdr { background: none; }
-.lightbox.photo .media { min-height: 0; position: relative; background: #000; }
-.lightbox.photo .media > * { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.lightbox.photo .hdr { background: #000; z-index: 2; }
+.lightbox.photo .media { min-height: 0; position: relative; z-index: 0; overflow: hidden; background: #000; }
+.lightbox.photo .media > * { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; object-fit: contain; }
 .lightbox.photo .media img.full, .lightbox.photo .media video { opacity: 0; pointer-events: none; }
 .lightbox.photo .media img.full.on, .lightbox.photo .media video.on { opacity: 1; pointer-events: auto; transition: opacity .18s ease; }
+.lightbox.photo .media:has(video.on) .warm, .lightbox.photo .media:has(img.full.on) .warm { opacity: 0; }
 .lightbox.photo .media video:not(.on)::-webkit-media-controls { display: none; }
-.lightbox .playbar { background: #000; }
+.lightbox .playbar, .lightbox .look { position: relative; z-index: 2; background: #000; }
 .lightbox .playbar .load { height: 2px; width: 0; background: #fff; }
 .lightbox .scrub { display: flex; gap: 2px; height: 48px; }
 .lightbox .scrub .slot { flex: 1; min-width: 0; padding: 0; border: 0; background: #1a1a1a; overflow: hidden; cursor: pointer; }
 .lightbox .scrub .slot img, .lightbox .scrub .slot canvas { width: 100%; height: 100%; object-fit: cover; display: block; }
 .lightbox .scrub .slot.on { outline: 2px solid #fff; outline-offset: -2px; }
 .lightbox .playbar .t { font-size: 11px; opacity: .55; padding: 4px 8px 8px; font-variant-numeric: tabular-nums; }
-.lightbox .look { background: #000; }
+
 .lightbox .grab { display: flex; justify-content: center; align-items: center; width: 100%; height: 18px; padding: 0; border: 0; background: none; cursor: ns-resize; touch-action: none; }
 .lightbox .grab::before { content: ""; width: 36px; height: 4px; border-radius: 999px; background: rgba(255,255,255,.4); }
 .lightbox .look.off { padding-bottom: env(safe-area-inset-bottom, 0px); }
