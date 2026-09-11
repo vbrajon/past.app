@@ -57,12 +57,11 @@ function photosFolder() { // the root folder behind the gallery, in the drive's 
 }
 
 function tileHTML(p) {
-  if (!p.image) return `<div class="th t${tint(p.id)}" data-act="photo" data-id="${esc(p.id)}"></div>`
   const blur = !p.url && p.ph ? `<img class="blur" src="${phUrl(p)}" alt="">` : ""
   const img = p.url
     ? `<img data-pid="${esc(p.id)}" src="${p.url}" decoding="async" class="on" alt="">`
     : `<img data-pid="${esc(p.id)}" decoding="async" alt="">`
-  return `<div class="th t${tint(p.id)}" data-act="photo" data-id="${esc(p.id)}">${blur}${img}</div>`
+  return `<div class="th t${tint(p.id)}" data-act="photo" data-id="${esc(p.id)}">${blur}${img}${p.video ? `<span class="play"></span>` : ""}</div>`
 }
 
 function photoCols() { return wide() ? 5 : 3 }
@@ -457,6 +456,52 @@ function paintSeekPane() {
   sweepSoon()
 }
 
+// Same-time neighbours: cheap filmstrip when a video has no seek vector. No model, no decode.
+let lookOff = false
+function nearbyIds(id, k = 24) {
+  const me = findPhoto(id)
+  if (!me) return []
+  const t = me.t || me.mtime || 0
+  return [...photos().byId.values()].filter((p) => p.id !== id)
+    .sort((a, b) => Math.abs((a.t || a.mtime || 0) - t) - Math.abs((b.t || b.mtime || 0) - t))
+    .slice(0, k).map((p) => p.id)
+}
+function paintLook(overlay, id, ids) {
+  ids = [...new Set(ids)].filter((x) => x !== id && findPhoto(x))
+  if (!ids.length || !overlay.isConnected) return
+  overlay.querySelector(".look")?.remove()
+  overlay.insertAdjacentHTML("beforeend", `<div class="look${lookOff ? " off" : ""}"><button class="grab" type="button" aria-label="Similar"></button><div class="similar">${ids.map((x) => tileHTML(findPhoto(x))).join("")}</div></div>`)
+  bindLook(overlay)
+  sweepSoon()
+}
+function bindLook(overlay) {
+  const grab = overlay.querySelector(".look .grab")
+  if (!grab) return
+  let y0 = 0, dragged = false
+  const apply = () => {
+    overlay.querySelector(".look")?.classList.toggle("off", lookOff)
+  }
+  grab.addEventListener("pointerdown", (e) => {
+    y0 = e.clientY
+    dragged = false
+    grab.setPointerCapture(e.pointerId)
+  })
+  grab.addEventListener("pointermove", (e) => {
+    if (Math.abs(e.clientY - y0) > 8) dragged = true
+  })
+  grab.addEventListener("pointerup", (e) => {
+    if (!dragged) return
+    lookOff = e.clientY > y0
+    apply()
+  })
+  grab.addEventListener("click", (e) => {
+    e.preventDefault()
+    if (dragged) return
+    lookOff = !lookOff
+    apply()
+  })
+}
+
 const app = {
   title: "Photos",
   paint: paintPhotos,
@@ -498,6 +543,9 @@ const app = {
     photoSeek = { q: "", ids: [] }
     dispatch({ type: "pq", value: null })
   },
+  lightbox(overlay, id, video) {
+    if (video) paintLook(overlay, id, nearbyIds(id, 24))
+  },
 }
 register("photos", app)
 
@@ -521,12 +569,11 @@ import("./seek.js").then((m) => {
     : drive.nativeKind() === "ios" && seekPending() ? [{ name: `Index ${seekPending()} photos now`, act: "seek-index-now" }] : []
   app.flags = () => ({ seek: seek.enabled() }) // publishDisk: the shells' background tasks honour the opt-in
   app.lightbox = (overlay, id, video) => { // the viewer's look-alikes, below the photo
-    if (!seek.enabled() || video) return
+    if (video) paintLook(overlay, id, nearbyIds(id, 24))
+    if (!seek.enabled()) return
     seek.load().then(() => {
-      const ids = seek.similar(id, 24).filter((x) => x !== id && findPhoto(x)?.image)
-      if (!ids.length || !overlay.isConnected) return
-      overlay.insertAdjacentHTML("beforeend", `<div class="similar">${ids.map((x) => tileHTML(findPhoto(x))).join("")}</div>`)
-      sweepSoon()
+      const ids = seek.similar(id, 24)
+      if (ids.length) paintLook(overlay, id, ids)
     }).catch(() => {})
   }
   if (state.pq) seekOn() // a ?q= scene painted before this module loaded

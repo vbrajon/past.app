@@ -827,7 +827,8 @@ export async function thumbBytes(p) {
   return bytes
 }
 export async function loadThumb(el, p) {
-  const bytes = await thumbBytes(p)
+  const bytes = (p.video || VIDEO.test(p.name || p.path || "")) ? await thumbOnlyBytes(p) : await thumbBytes(p)
+  if (!bytes) return
   p.url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
   if (el.isConnected) {
     el.onload = () => el.classList.add("on")
@@ -840,6 +841,25 @@ async function scaleBlob(bmp, max, quality) {
   const canvas = new OffscreenCanvas(Math.round(bmp.width * s), Math.round(bmp.height * s))
   canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height)
   return canvas.convertToBlob({ type: "image/jpeg", quality })
+}
+// One JPEG from a frame the player already decoded — no second download, no extra heat.
+async function capturePoster(el, p) {
+  if (!el.videoWidth || p.url) return
+  try {
+    if (await thumbOnlyBytes(p)) return
+    const bmp = await createImageBitmap(el)
+    stageMeta(p.id, { ph: phOf(bmp) })
+    const t = await scaleBlob(bmp, 384, 0.7)
+    bmp.close()
+    const bytes = new Uint8Array(await t.arrayBuffer())
+    const cache = await thumbCache()
+    cache?.put(`/t/${p.o}`, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
+    if (drive.mk) drive.put(`/t/${p.o}`, bytes).then((tk) => stageMeta(p.id, { tk }), () => {})
+    const url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
+    p.url = url
+    const rec = apps.photos?.find?.(p.id)
+    if (rec) rec.url = url
+  } catch {}
 }
 
 // --- sync: poll the journal so every device converges; the app backs up photos and synced folders ---
@@ -1332,11 +1352,9 @@ function previewHTML(id, closable = false) {
   const kind = kindOf(name)
   const when = e.mtime ? new Date(e.mtime).toLocaleDateString() : ""
   // image/video open the full original in the lightbox; blur ph paints instantly, thumb crossfades in
-  const media = kind === "image"
-    ? `<div class="th t${tint(id)}" data-act="photo" data-id="${esc(id)}">${e.ph ? `<img class="blur" src="${phUrl(e)}" alt="">` : ""}<img data-fid="${esc(id)}" decoding="async" alt=""></div>`
-    : kind === "video"
-      ? `<div class="th t${tint(id)}" data-act="photo" data-id="${esc(id)}"><div class="pv-glyph">${icon("videos")}</div></div>`
-      : `<div class="th t${tint(id)}"><div class="pv-glyph">${glyph({ dir: false, name })}</div></div>`
+  const media = (kind === "image" || kind === "video")
+    ? `<div class="th t${tint(id)}" data-act="photo" data-id="${esc(id)}">${e.ph ? `<img class="blur" src="${phUrl(e)}" alt="">` : ""}${kind === "video" ? `<div class="pv-glyph">${icon("videos")}</div>` : ""}<img data-fid="${esc(id)}" decoding="async" alt=""></div>`
+    : `<div class="th t${tint(id)}"><div class="pv-glyph">${glyph({ dir: false, name })}</div></div>`
   return `<div class="pv" data-id="${esc(id)}">
     <div class="pv-body">${media}</div>
     <div class="pv-head">
@@ -1351,22 +1369,24 @@ function previewHTML(id, closable = false) {
 }
 
 // Fill the async part of a painted preview: thumb for images (cache-first, backfills
-// t/<id> via genThumb), original fetch for text/pdf/audio — only on explicit selection.
+// t/<id> via genThumb), existing t/ for videos (never decode the original here), original
+// fetch for text/pdf/audio — only on explicit selection.
 async function fillPreview(root, id) {
   const e = state.entries[id]
   if (!root || !e) return
   const name = (e.path || "").split("/").pop() || ""
   const kind = kindOf(name)
   try {
-    if (kind === "image") {
-      const bytes = await thumbBytes({ id, o: e.o })
+    if (kind === "image" || kind === "video") {
+      const bytes = kind === "video" ? await thumbOnlyBytes({ id, o: e.o }) : await thumbBytes({ id, o: e.o })
+      if (!bytes) return
       const img = root.querySelector(`.pv[data-id="${CSS.escape(id)}"] img[data-fid]`)
       if (!img?.isConnected) return
       img.onload = () => img.classList.add("on")
       img.src = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
       return
     }
-    if (kind === "video" || kind === "file") return
+    if (kind === "file") return
     if (kind === "text" && (e.size ?? 0) > 262144) return // oversized text keeps the tint card
     const bytes = await drive.get(`/o/${e.o}`)
     const body = root.querySelector(`.pv[data-id="${CSS.escape(id)}"] .pv-body`)
@@ -1399,7 +1419,8 @@ function paintFiles(main) {
 
 // Lightbox for any image/video entry (kind derived from the path; the photos section only contributes the
 // warm thumb URL when it is present). A header (Back, name, date) and, below, the look-alikes from the seek
-// index in a carousel, four in view — tapping one opens it in place.
+// index in a carousel, four in view — tapping one opens it in place. A video never mounts an empty
+// <video controls>: poster first, the player only once the original is a blob.
 async function openPhoto(id) {
   const e = state.entries[id]
   const name = (e?.path || "").split("/").pop() || ""
@@ -1409,30 +1430,61 @@ async function openPhoto(id) {
   const when = warm?.t || e.mtime
   const overlay = document.createElement("div")
   overlay.className = "lightbox photo"
+  const poster = warm?.url ? `<img class="warm" src="${warm.url}" alt="">` : ""
   overlay.innerHTML = `<div class="hdr">
       <button class="ghost" data-act="close" aria-label="Back">${icon("back")}</button>
       <div class="ttl"><span class="app">${esc(name)}</span><span class="place">${when ? esc(new Date(when).toLocaleDateString()) : ""}</span></div>
       <div class="acts"></div>
     </div>
-    <div class="media">${video ? `<video controls autoplay></video>` : `<img alt="">`}</div>`
+    <div class="media">${video ? poster : `${poster}<img class="full" alt="">`}</div>`
   overlay.addEventListener("click", (ev) => {
     const t = ev.target.closest("[data-act]")
     if (t?.dataset.act === "close" || ev.target.classList.contains("media")) overlay.remove()
     else if (t?.dataset.act === "photo") { overlay.remove(); openPhoto(t.dataset.id) }
   })
   document.body.appendChild(overlay)
-  const media = overlay.querySelector("video, img")
-  if (warm?.url) media.src = warm.url
   for (const a of Object.values(apps)) a.lightbox?.(overlay, id, video)
+  if (video && !warm?.url) {
+    thumbOnlyBytes({ id, o: e.o }).then((bytes) => {
+      if (!bytes || !overlay.isConnected || overlay.querySelector("video.on")) return
+      const box = overlay.querySelector(".media")
+      if (!box || box.querySelector(".warm")) return
+      const img = document.createElement("img")
+      img.className = "warm"
+      img.alt = ""
+      img.src = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
+      box.prepend(img)
+    }).catch(() => {})
+  }
   try {
     const bytes = await drive.get(`/o/${objOf(id)}`)
-    if (!video) media.onerror = async () => {
+    if (!overlay.isConnected) return
+    const blobUrl = URL.createObjectURL(new Blob([bytes], { type: video ? "video/mp4" : "image/jpeg" }))
+    if (video) {
+      const v = document.createElement("video")
+      v.playsInline = true
+      v.setAttribute("playsinline", "")
+      v.autoplay = true
+      if (warm?.url) v.poster = warm.url
+      v.src = blobUrl
+      v.onloadeddata = () => {
+        v.controls = true
+        v.classList.add("on")
+        if (!warm?.url) capturePoster(v, { id, o: e.o })
+      }
+      overlay.querySelector(".media")?.append(v)
+      return
+    }
+    const media = overlay.querySelector("img.full")
+    if (!media) return
+    media.onload = () => media.classList.add("on")
+    media.onerror = async () => {
       // HEIC/TIFF originals Chrome cannot decode: keep the 384px JPEG thumb view.
       media.onerror = null
-      if (warm?.url) { media.src = warm.url; return }
+      if (warm?.url) { media.remove(); return }
       try { media.src = URL.createObjectURL(new Blob([await drive.get(`/t/${objOf(id)}`)], { type: "image/jpeg" })) } catch {}
     }
-    media.src = URL.createObjectURL(new Blob([bytes], { type: video ? "video/mp4" : "image/jpeg" }))
+    media.src = blobUrl
   } catch (err) { alert(err.message) }
 }
 
