@@ -791,14 +791,17 @@ export async function flushMeta() {
   if (!Object.keys(m).length || !drive.mk) return
   try { await drive.journal({ op: "meta", m }) } catch { Object.assign(metaPatch, m) }
 }
-// Generate grid thumb (384px q0.7 ≈ Google-grid weight) + placeholder from the original.
 export async function genThumb({ id, o }) {
   const bmp = await createImageBitmap(new Blob([await drive.get(`/o/${o}`)]))
   stageMeta(id, { ph: phOf(bmp) })
   const t = await scaleBlob(bmp, 384, 0.7)
   bmp.close()
   const bytes = new Uint8Array(await t.arrayBuffer())
-  if (drive.mk) drive.put(`/t/${o}`, bytes).then((tk) => { rememberThumb(o); stageMeta(id, { tk }) }, () => {})
+  if (drive.mk) {
+    const tk = await drive.put(`/t/${o}`, bytes)
+    rememberThumb(o)
+    stageMeta(id, { tk })
+  }
   return bytes
 }
 let firstThumbAt = false
@@ -830,12 +833,25 @@ export async function thumbOnlyBytes(p) {
   let bytes
   try { bytes = await drive.get(key) }
   catch (e) {
-    if (e.status === 404 || /DRV1/.test(e.message || "")) return null
+    if (e.status === 404 || /DRV1/.test(e.message || "")) { thumbHave?.delete(p.o); return null }
     throw e
   }
   rememberThumb(p.o)
   cache?.put(key, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
   return bytes
+}
+// Existing t/ into the device cache: one /ls, signs batched 256, four GETs in flight.
+export async function warmThumbs() {
+  const have = [...await listThumbs()]
+  const cache = await thumbCache()
+  let i = 0
+  await Promise.all(Array.from({ length: Math.min(4, have.length) }, async () => {
+    while (i < have.length) {
+      const o = have[i++]
+      if (cache && await cache.match(`/t/${o}`).catch(() => null)) continue
+      await thumbOnlyBytes({ o }).catch(() => {})
+    }
+  }))
 }
 export async function thumbBytes(p) {
   const got = await thumbOnlyBytes(p)

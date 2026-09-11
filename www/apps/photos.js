@@ -2,7 +2,7 @@
 // registry, takes core's state and services from its exports. Delete this file's <script> in index.html and the
 // page boots without a Photos app.
 import { drive } from "../drive.js"
-import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, dispatch, esc, flushMeta, framed, genThumb, genVideoThumb, listThumbs, loadThumb, phOf, phUrl, register, render, searchBar, stageMeta, state, thumbBytes, thumbCache, thumbOnlyBytes, tint, wide } from "../app.js"
+import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, dispatch, esc, flushMeta, framed, genThumb, genVideoThumb, listThumbs, loadThumb, phOf, phUrl, register, render, searchBar, stageMeta, state, thumbBytes, thumbCache, thumbOnlyBytes, tint, warmThumbs, wide } from "../app.js"
 
 
 function photoMonths(entries) {
@@ -143,8 +143,7 @@ function paintPhotos(main) {
   })
   requestAnimationFrame(() => { fillPhotoWindow(); onPhotoScroll(scroller) })
   performance.mark("photos:grid")
-  listThumbs().catch(() => {})
-  setTimeout(backfillThumbs, 5000)
+  listThumbs().then(() => warmThumbs()).then(() => backfillThumbs()).catch(() => {})
   setTimeout(() => app.kick?.(), 8000)
   // Desktop: the full text stack takes ~3.5 s to warm (tokenizer parse, 172 MB
   // session, shader compile) — opening the gallery is intent enough to start.
@@ -316,27 +315,29 @@ setInterval(() => (pendingThumbs.size) && sweep(), 500)
 // time (each PUT is permanent for every device — the 404 storm shrinks to zero).
 let backfillBusy = false
 async function backfillThumbs() {
-  if (backfillBusy) return
+  if (backfillBusy || !drive.mk || document.hidden) return
   backfillBusy = true
   try {
     const have = await listThumbs()
-    const missing = [...photos().byId.values()].filter((p) => (p.image || p.video) && !have.has(p.o))
+    const missing = [...photos().byId.values()].filter((p) => (p.image || p.video) && !have.has(p.o) && !p._noThumb)
     let minted = 0
     for (const p of missing) {
-      if (!drive.mk || document.hidden) return // re-kicked on next photos paint
-      if (document.querySelector(".lightbox")) { await new Promise((r) => setTimeout(r, 1000)); continue }
+      if (!drive.mk || document.hidden) return
+      while (document.querySelector(".lightbox")) {
+        await new Promise((r) => setTimeout(r, 1000))
+        if (!drive.mk || document.hidden) return
+      }
       try {
         const bytes = p.video ? await genVideoThumb(p) : await genThumb(p)
-        if (!bytes) continue
+        if (!bytes) { p._noThumb = true; continue }
+        have.add(p.o)
         const cache = await thumbCache()
         cache?.put(`/t/${p.o}`, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
         if (++minted % 32 === 0) kickSeek()
-      } catch {}
-      await new Promise((r) => setTimeout(r, 1000))
+      } catch { p._noThumb = true }
+      await new Promise((r) => setTimeout(r, 200))
     }
     if (minted) kickSeek()
-    // Second pass: thumbed photos without a placeholder — derive ph from the
-    // thumb (~30 KB, cache-first) instead of the multi-MB original.
     for (const p of [...photos().byId.values()].filter((x) => (x.image || x.video) && !x.ph && have.has(x.o))) {
       if (!drive.mk || document.hidden) return
       try {
@@ -349,6 +350,10 @@ async function backfillThumbs() {
     await flushMeta()
   } catch {} finally { backfillBusy = false }
 }
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.app === "photos") backfillThumbs()
+})
+setInterval(() => { if (state.app === "photos" && !document.hidden) backfillThumbs() }, 60_000)
 
 // --- photos search: bar covers the header; every keystroke runs the search ---
 
