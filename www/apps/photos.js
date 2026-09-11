@@ -2,7 +2,7 @@
 // registry, takes core's state and services from its exports. Delete this file's <script> in index.html and the
 // page boots without a Photos app.
 import { drive } from "../drive.js"
-import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, dispatch, esc, flushMeta, framed, genThumb, listThumbs, loadThumb, phOf, phUrl, register, render, searchBar, stageMeta, state, thumbBytes, thumbCache, thumbOnlyBytes, tint, wide } from "../app.js"
+import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, dispatch, esc, flushMeta, framed, genThumb, genVideoThumb, listThumbs, loadThumb, phOf, phUrl, register, render, searchBar, stageMeta, state, thumbBytes, thumbCache, thumbOnlyBytes, tint, wide } from "../app.js"
 
 
 function photoMonths(entries) {
@@ -20,7 +20,7 @@ function photoMonths(entries) {
     const year = t ? String(d.getFullYear()) : seg ? seg[1] : String(d.getFullYear())
     const m = (t ? d.getMonth() + 1 : name.match(/^\d{4}-(\d{2})-\d{2}/) ? Number(RegExp.$1) : d.getMonth() + 1) || 1
     ;(by[year] ||= {})[m] ||= []
-    by[year][m].push({ id, o: e.o, path, size: e.size, mtime: e.mtime, t, cam: e.cam, ph: e.ph, name, image, video })
+    by[year][m].push({ id, o: e.o, path, size: e.size, k: e.k, mtime: e.mtime, t, cam: e.cam, ph: e.ph, name, image, video })
     yearCounts[year] = (yearCounts[year] || 0) + 1
   }
   const years = Object.keys(by).sort((a, b) => b - a)
@@ -320,16 +320,16 @@ async function backfillThumbs() {
   backfillBusy = true
   try {
     const have = await listThumbs()
-    const missing = [...photos().byId.values()].filter((p) => p.image && !have.has(p.o))
+    const missing = [...photos().byId.values()].filter((p) => (p.image || p.video) && !have.has(p.o))
     let minted = 0
     for (const p of missing) {
       if (!drive.mk || document.hidden) return // re-kicked on next photos paint
+      if (document.querySelector(".lightbox")) { await new Promise((r) => setTimeout(r, 1000)); continue }
       try {
-        const bytes = await genThumb(p)
+        const bytes = p.video ? await genVideoThumb(p) : await genThumb(p)
+        if (!bytes) continue
         const cache = await thumbCache()
         cache?.put(`/t/${p.o}`, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
-        // Fresh thumbs sit in the local cache: hand them to seek now instead
-        // of letting them wait for the 5-minute kick (cache-hit, no refetch).
         if (++minted % 32 === 0) kickSeek()
       } catch {}
       await new Promise((r) => setTimeout(r, 1000))

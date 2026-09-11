@@ -995,6 +995,20 @@ export const drive = {
     }
     return concat(...parts).slice(from - first * this.CHUNK, to - first * this.CHUNK)
   },
+  // Ciphertext bytes [a, b) — Range GET on the wire; the native bridge has no Range and reads the object.
+  async cipherRead(path, a, b) {
+    const mount = this.mounts[path.split("/")[2]]
+    if (mount) return mount.cipherRead(path, a, b)
+    if (this.nativeStore()) return (await this.rawGet(path)).slice(a, b)
+    const r = await fetch(await this.url("GET", path), { headers: { range: `bytes=${a}-${b - 1}` } })
+    if (!r.ok) throw Object.assign(new Error(`GET ${path}: ${r.status}`), { status: r.status })
+    return new Uint8Array(await r.arrayBuffer())
+  },
+  // Plaintext [from, to) of a sealed object. `size` is the put record's plaintext length; `k` its raw file key (b64u).
+  async plainRange(path, from, to, { size, k } = {}) {
+    const raw = k ? b64u.dec(k) : await this.headerKey(path)
+    return this.decryptRange(raw, this.sealedLen(size), from, to, (a, b) => this.cipherRead(path, a, b))
+  },
   // Sealed body → plaintext, one 64 KiB frame at a time. Last frame is told by `size`, not end-of-stream.
   decryptStream(body, fileKeyRaw, size) {
     const FRAME = this.CHUNK + 16

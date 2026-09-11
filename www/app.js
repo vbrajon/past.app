@@ -1,4 +1,5 @@
 import { BASE, drive } from "./drive.js"
+import { pickThumbs, videoTrack } from "./mp4.js"
 
 export const IMAGE = /\.(jpe?g|png|gif|webp|heic|heif|tiff?|bmp)$/i
 export const VIDEO = /\.(mov|mp4|m4v|avi)$/i
@@ -846,9 +847,10 @@ export async function thumbBytes(p) {
   return bytes
 }
 export async function loadThumb(el, p) {
-  const bytes = (p.video || VIDEO.test(p.name || p.path || "")) ? await thumbOnlyBytes(p) : await thumbBytes(p)
+  const video = p.video || VIDEO.test(p.name || p.path || "")
+  const bytes = video ? (await thumbOnlyBytes(p) || await genVideoThumb(p)) : await thumbBytes(p)
   if (!bytes) return
-  p.url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
+  p.url = p.url || URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
   if (el.isConnected) {
     el.onload = () => el.classList.add("on")
     el.src = p.url
@@ -861,23 +863,111 @@ async function scaleBlob(bmp, max, quality) {
   canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height)
   return canvas.convertToBlob({ type: "image/jpeg", quality })
 }
-// One JPEG from a frame the player already decoded — no second download, no extra heat.
+const videoIdx = new Map()
+async function videoIndex(p) {
+  if (videoIdx.has(p.o)) return videoIdx.get(p.o)
+  if (p.size == null) return null
+  const path = `/o/${p.o}`
+  const headN = Math.min(p.size, 512 << 10)
+  const head = await drive.plainRange(path, 0, headN, { size: p.size, k: p.k })
+  let track = videoTrack(head)
+  if (!track && p.size > headN) {
+    const tail = await drive.plainRange(path, Math.max(0, p.size - (2 << 20)), p.size, { size: p.size, k: p.k })
+    track = videoTrack(tail)
+  }
+  const idx = track ? { track, path } : null
+  videoIdx.set(p.o, idx)
+  if (videoIdx.size > 16) videoIdx.delete(videoIdx.keys().next().value)
+  return idx
+}
+async function decodeSample(codec, data) {
+  if (typeof VideoDecoder === "undefined" || !codec?.codec || !data?.length) return null
+  const configs = codec.description
+    ? [{ codec: codec.codec, description: codec.description }, { codec: codec.codec.replace("hvc1", "hev1"), description: codec.description }]
+    : [{ codec: codec.codec }]
+  for (const config of configs) {
+    try {
+      if (!(await VideoDecoder.isConfigSupported(config)).supported) continue
+      const frame = await new Promise((res, rej) => {
+        let done = false
+        const dec = new VideoDecoder({
+          output: (f) => { if (!done) { done = true; res(f) } else f.close() },
+          error: (e) => { if (!done) { done = true; rej(e) } },
+        })
+        dec.configure(config)
+        dec.decode(new EncodedVideoChunk({ type: "key", timestamp: 0, data }))
+        dec.flush().then(() => { if (!done) { done = true; res(null) } }).catch(rej)
+      })
+      if (frame) return frame
+    } catch {}
+  }
+  return null
+}
+async function frameToJpeg(frame, max) {
+  const s = Math.min(1, max / Math.max(frame.displayWidth, frame.displayHeight))
+  const canvas = new OffscreenCanvas(Math.round(frame.displayWidth * s) || 1, Math.round(frame.displayHeight * s) || 1)
+  canvas.getContext("2d").drawImage(frame, 0, 0, canvas.width, canvas.height)
+  frame.close()
+  return new Uint8Array(await (await canvas.convertToBlob({ type: "image/jpeg", quality: 0.7 })).arrayBuffer())
+}
+async function storeThumb(p, bytes) {
+  rememberThumb(p.o)
+  const cache = await thumbCache()
+  cache?.put(`/t/${p.o}`, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
+  if (drive.mk) drive.put(`/t/${p.o}`, bytes).then((tk) => stageMeta(p.id, { tk }), () => {})
+  try {
+    const bmp = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }))
+    stageMeta(p.id, { ph: phOf(bmp) })
+    bmp.close()
+  } catch {}
+  p.url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
+  const rec = apps.photos?.find?.(p.id)
+  if (rec) rec.url = p.url
+}
+let videoThumbLock = Promise.resolve()
+export async function genVideoThumb(p) {
+  const run = videoThumbLock.then(() => genVideoThumbNow(p), () => genVideoThumbNow(p))
+  videoThumbLock = run.catch(() => {})
+  return run
+}
+async function genVideoThumbNow(p) {
+  if (!p?.o || p.size == null || document.hidden) return null
+  try {
+    const idx = await videoIndex(p)
+    const s = idx && pickThumbs(idx.track, 1)[0]
+    if (!s) return null
+    const data = await drive.plainRange(idx.path, s.off, s.off + s.size, { size: p.size, k: p.k })
+    const frame = await decodeSample(idx.track.codec, data)
+    if (!frame) return null
+    const bytes = await frameToJpeg(frame, 384)
+    await storeThumb(p, bytes)
+    return bytes
+  } catch { return null }
+}
+async function videoStoryboard(p, n) {
+  try {
+    const idx = await videoIndex(p)
+    if (!idx) return []
+    const urls = []
+    for (const s of pickThumbs(idx.track, n)) {
+      const data = await drive.plainRange(idx.path, s.off, s.off + s.size, { size: p.size, k: p.k })
+      const frame = await decodeSample(idx.track.codec, data)
+      if (!frame) continue
+      urls.push(URL.createObjectURL(new Blob([await frameToJpeg(frame, 160)], { type: "image/jpeg" })))
+    }
+    return urls
+  } catch { return [] }
+}
+// One JPEG from a frame the player already decoded — fallback when WebCodecs cannot.
 async function capturePoster(el, p) {
   if (!el.videoWidth || p.url) return
   try {
     if (await thumbOnlyBytes(p)) return
     const bmp = await createImageBitmap(el)
-    stageMeta(p.id, { ph: phOf(bmp) })
     const t = await scaleBlob(bmp, 384, 0.7)
     bmp.close()
     const bytes = new Uint8Array(await t.arrayBuffer())
-    const cache = await thumbCache()
-    cache?.put(`/t/${p.o}`, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
-    if (drive.mk) drive.put(`/t/${p.o}`, bytes).then((tk) => stageMeta(p.id, { tk }), () => {})
-    const url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
-    p.url = url
-    const rec = apps.photos?.find?.(p.id)
-    if (rec) rec.url = url
+    await storeThumb(p, bytes)
   } catch {}
 }
 function why(e) {
@@ -892,37 +982,33 @@ function videoType(name) {
   return "video/mp4"
 }
 const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`
-function bindScrub(overlay, v, poster) {
-  const bar = overlay.querySelector(".playbar")
+function paintScrub(bar, urls) {
   if (!bar) return
-  const n = wide() ? 16 : 8
+  const n = urls.length || (wide() ? 16 : 8)
   const scrub = bar.querySelector(".scrub")
+  if (!scrub) return
+  if (!urls.length && scrub.children.length) return
   scrub.innerHTML = Array.from({ length: n }, (_, i) => `<button type="button" class="slot" data-i="${i}"></button>`).join("")
-  const slots = [...scrub.children]
-  if (poster) {
+  urls.forEach((url, i) => {
     const img = document.createElement("img")
-    img.src = poster
+    img.src = url
     img.alt = ""
-    slots[0].append(img)
-    slots[0].dataset.on = "1"
-  }
-  const grab = () => {
-    if (!v.videoWidth || document.hidden) return
-    const i = Math.min(n - 1, Math.floor((v.currentTime / (v.duration || 1)) * n))
-    for (const s of slots) s.classList.toggle("on", s === slots[i])
-    if (slots[i].dataset.on) return
-    const c = document.createElement("canvas")
-    const w = 160, h = Math.max(1, Math.round(160 * v.videoHeight / v.videoWidth))
-    c.width = w
-    c.height = h
-    c.getContext("2d").drawImage(v, 0, 0, w, h)
-    slots[i].replaceChildren(c)
-    slots[i].dataset.on = "1"
-  }
+    scrub.children[i].append(img)
+    scrub.children[i].dataset.on = "1"
+  })
+}
+function bindScrubVideo(overlay, v) {
+  const bar = overlay.querySelector(".playbar")
+  const scrub = bar?.querySelector(".scrub")
+  if (!scrub) return
   const clock = bar.querySelector(".t")
   const tick = () => {
-    clock.textContent = `${fmtTime(v.currentTime)} / ${fmtTime(v.duration || 0)}`
-    grab()
+    const slots = [...scrub.children]
+    const n = slots.length
+    if (!n) return
+    const i = Math.min(n - 1, Math.floor((v.currentTime / (v.duration || 1)) * n))
+    for (const s of slots) s.classList.toggle("on", s === slots[i])
+    if (clock) clock.textContent = `${fmtTime(v.currentTime)} / ${fmtTime(v.duration || 0)}`
   }
   v.addEventListener("timeupdate", tick)
   v.addEventListener("loadedmetadata", tick)
@@ -930,10 +1016,26 @@ function bindScrub(overlay, v, poster) {
     const slot = e.target.closest(".slot")
     if (!slot || !v.duration) return
     e.stopPropagation()
-    v.currentTime = ((Number(slot.dataset.i) + 0.5) / n) * v.duration
+    v.currentTime = ((Number(slot.dataset.i) + 0.5) / scrub.children.length) * v.duration
   })
 }
 async function playVideo(overlay, id, e, name, warm) {
+  const p = { id, o: e.o, size: e.size, k: e.k, name }
+  const bar = overlay.querySelector(".playbar")
+  paintScrub(bar, [])
+  videoStoryboard(p, wide() ? 16 : 8).then((urls) => { if (overlay.isConnected) paintScrub(bar, urls) })
+  if (!warm?.url) {
+    genVideoThumb(p).then(() => {
+      if (!p.url || !overlay.isConnected) return
+      const box = overlay.querySelector(".media")
+      if (!box || box.querySelector(".warm")) return
+      const img = document.createElement("img")
+      img.className = "warm"
+      img.alt = ""
+      img.src = p.url
+      box.prepend(img)
+    })
+  }
   const load = overlay.querySelector(".playbar .load")
   const blob = await drive.plainBlob(`/o/${e.o}`, {
     size: e.size,
@@ -948,14 +1050,14 @@ async function playVideo(overlay, id, e, name, warm) {
   const v = document.createElement("video")
   v.playsInline = true
   v.setAttribute("playsinline", "")
-  if (warm?.url) v.poster = warm.url
+  if (warm?.url || p.url) v.poster = warm?.url || p.url
   v.src = URL.createObjectURL(blob)
   v.onerror = () => { if (overlay.isConnected) alert(why(v.error)) }
   v.onloadeddata = () => {
     v.classList.add("on")
     v.play().catch(() => {})
-    bindScrub(overlay, v, warm?.url)
-    if (!warm?.url) capturePoster(v, { id, o: e.o })
+    bindScrubVideo(overlay, v)
+    if (!warm?.url && !p.url) capturePoster(v, p)
     if (load) load.style.width = "0"
   }
   v.addEventListener("click", (ev) => {
