@@ -8,7 +8,14 @@ function memoryStore(): BlobStore & { map: Map<string, Uint8Array> } {
   const map = new Map<string, Uint8Array>()
   return {
     kind: "fs", label: "mem", info: { kind: "fs" }, map,
-    async get(key) { const b = map.get(key); return b ? new Response(b, { headers: { "content-length": String(b.length) } }) : new Response(null, { status: 404 }) },
+    async get(key, range) {
+      const b = map.get(key)
+      if (!b) return new Response(null, { status: 404 })
+      if (!range) return new Response(b, { headers: { "content-length": String(b.length) } })
+      const end = Math.min(range.end, b.length - 1)
+      const slice = b.subarray(range.start, end + 1)
+      return new Response(slice, { status: 206, headers: { "content-range": `bytes ${range.start}-${end}/${b.length}`, "content-length": String(slice.length) } })
+    },
     async put(key, body) { map.set(key, body instanceof Uint8Array ? body : new Uint8Array(await new Response(body).arrayBuffer())) },
     async delete(key) { map.delete(key) },
     async list(prefix) { return [...map].filter(([k]) => k.startsWith(prefix)).map(([key, b]) => ({ key, size: b.length, mtime: 0 })) },

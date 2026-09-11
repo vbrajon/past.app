@@ -254,18 +254,27 @@ async function peek(res: Response): Promise<{ manifest: Manifest } | { body: Rea
     cancel() { reader.cancel().catch(() => {}) },
   }) }
 }
-// Bytes [start, end] of a parted object, part by part, each part read only as far as needed.
+// Bytes [start, end] of a parted object, part by part. Range the part when the store can.
 function assemble(store: BlobStore, key: string, m: Manifest, start: number, end: number): ReadableStream<Uint8Array> {
   const first = Math.floor(start / m.psize), last = Math.floor(end / m.psize)
   let i = first
   return new ReadableStream({
     async pull(c) {
       if (i > last) return c.close()
-      const r = await store.get(partKey(key, i + 1))
-      if (!r.ok || !r.body) { c.error(new Error(`part ${i + 1} of ${key}: ${r.status}`)); return }
       const from = i === first ? start - i * m.psize : 0, to = i === last ? end - i * m.psize : m.psize - 1
-      let at = 0
+      const r = await store.get(partKey(key, i + 1), { start: from, end: to })
+      if (!r.ok || !r.body) { c.error(new Error(`part ${i + 1} of ${key}: ${r.status}`)); return }
       const reader = r.body.getReader()
+      if (r.status === 206) {
+        for (;;) {
+          const { value, done } = await reader.read()
+          if (done) break
+          if (value?.length) c.enqueue(value)
+        }
+        i++
+        return
+      }
+      let at = 0
       while (at <= to) {
         const { value, done } = await reader.read()
         if (done) break
@@ -298,17 +307,27 @@ export function createObjects(store: BlobStore, capKey: Uint8Array): Objects {
         if (method === "GET") {
           const range = req.headers.get("range")?.match(/^bytes=(\d+)-(\d+)$/)
           const span = range ? { start: Number(range[1]), end: Number(range[2]) } : undefined
-          const res = await store.get(key, span)
-          if (span && res.status === 206) return res
-          const at = await peek(res)
-          if (!at) return res
-          if ("body" in at) return span ? slice(at.body, span.start, span.end) : new Response(at.body, res)
-          const m = at.manifest
-          const start = range ? Number(range[1]) : 0, end = Math.min(range ? Number(range[2]) : m.size - 1, m.size - 1)
-          const body = assemble(store, key, m, start, end)
-          return range
-            ? new Response(body, { status: 206, headers: { "content-range": `bytes ${start}-${end}/${m.size}`, "content-length": String(end - start + 1) } })
-            : new Response(body, { headers: { "content-length": String(m.size) } })
+          const probe = await store.get(key, { start: 0, end: MANIFEST_MAX - 1 })
+          const at = await peek(probe)
+          if (!at) return probe
+          if ("manifest" in at) {
+            const m = at.manifest
+            const start = span?.start ?? 0, end = Math.min(span?.end ?? m.size - 1, m.size - 1)
+            const body = assemble(store, key, m, start, end)
+            return span
+              ? new Response(body, { status: 206, headers: { "content-range": `bytes ${start}-${end}/${m.size}`, "content-length": String(end - start + 1) } })
+              : new Response(body, { headers: { "content-length": String(m.size) } })
+          }
+          if (probe.status === 206) {
+            at.body.cancel().catch(() => {})
+            if (!span) return store.get(key)
+            const got = await store.get(key, span)
+            if (got.status === 206 || !got.ok) return got
+            const full = await peek(got)
+            if (!full || !("body" in full)) return got
+            return slice(full.body, span.start, span.end)
+          }
+          return span ? slice(at.body, span.start, span.end) : new Response(at.body, probe)
         }
         if (method === "DELETE") {
           const at = await peek(await store.get(key))

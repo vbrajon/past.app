@@ -337,7 +337,7 @@ async function backfillThumbs() {
     if (minted) kickSeek()
     // Second pass: thumbed photos without a placeholder — derive ph from the
     // thumb (~30 KB, cache-first) instead of the multi-MB original.
-    for (const p of [...photos().byId.values()].filter((x) => x.image && !x.ph && have.has(x.id))) {
+    for (const p of [...photos().byId.values()].filter((x) => (x.image || x.video) && !x.ph && have.has(x.o))) {
       if (!drive.mk || document.hidden) return
       try {
         const bmp = await createImageBitmap(new Blob([await thumbBytes(p)]))
@@ -463,6 +463,8 @@ function paintSeekPane() {
 
 // Same-time neighbours: cheap filmstrip when a video has no seek vector. No model, no decode.
 let lookOff = false
+let lookTimer = 0
+let lookTick = 0
 function nearbyIds(id, k = 24) {
   const me = findPhoto(id)
   if (!me) return []
@@ -471,6 +473,11 @@ function nearbyIds(id, k = 24) {
     .sort((a, b) => Math.abs((a.t || a.mtime || 0) - t) - Math.abs((b.t || b.mtime || 0) - t))
     .slice(0, k).map((p) => p.id)
 }
+function lookIds(id) {
+  const near = nearbyIds(id, 48)
+  const sim = seek?.enabled() ? seek.similar(id, 48).filter((x) => findPhoto(x)) : []
+  return [...new Set([...sim, ...near])].filter((x) => x !== id)
+}
 function paintLook(overlay, id, ids) {
   ids = [...new Set(ids)].filter((x) => x !== id && findPhoto(x))
   if (!ids.length || !overlay.isConnected) return
@@ -478,6 +485,22 @@ function paintLook(overlay, id, ids) {
   overlay.insertAdjacentHTML("beforeend", `<div class="look${lookOff ? " off" : ""}"><button class="grab" type="button" aria-label="Similar"></button><div class="similar">${ids.map((x) => tileHTML(findPhoto(x))).join("")}</div></div>`)
   bindLook(overlay)
   sweepSoon()
+}
+function startLook(overlay, id) {
+  lookTick = 0
+  const paint = () => {
+    const ids = lookIds(id)
+    const n = 24
+    const shown = ids.length <= n ? ids : [...ids, ...ids].slice((lookTick * 8) % ids.length, (lookTick * 8) % ids.length + n)
+    paintLook(overlay, id, shown)
+  }
+  paint()
+  clearInterval(lookTimer)
+  lookTimer = setInterval(() => {
+    if (!overlay.isConnected) { clearInterval(lookTimer); return }
+    lookTick++
+    paint()
+  }, 8000)
 }
 function bindLook(overlay) {
   const grab = overlay.querySelector(".look .grab")
@@ -553,8 +576,8 @@ const app = {
     photoSeek = { q: "", ids: [] }
     dispatch({ type: "pq", value: null })
   },
-  lightbox(overlay, id, video) {
-    if (video) paintLook(overlay, id, nearbyIds(id, 24))
+  lightbox(overlay, id) {
+    startLook(overlay, id)
   },
 }
 register("photos", app)
@@ -578,12 +601,11 @@ import("./seek.js").then((m) => {
     : !seek.enabled() ? [{ name: "Enable photo search", act: "seek-on" }]
     : drive.nativeKind() === "ios" && seekPending() ? [{ name: `Index ${seekPending()} photos now`, act: "seek-index-now" }] : []
   app.flags = () => ({ seek: seek.enabled() }) // publishDisk: the shells' background tasks honour the opt-in
-  app.lightbox = (overlay, id, video) => { // the viewer's look-alikes, below the photo
-    if (video) paintLook(overlay, id, nearbyIds(id, 24))
+  app.lightbox = (overlay, id) => {
+    startLook(overlay, id)
     if (!seek.enabled()) return
     seek.load().then(() => {
-      const ids = seek.similar(id, 24)
-      if (ids.length) paintLook(overlay, id, ids)
+      if (overlay.isConnected && overlay.dataset.id === id) startLook(overlay, id)
     }).catch(() => {})
   }
   if (state.pq) seekOn() // a ?q= scene painted before this module loaded
