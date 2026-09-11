@@ -995,6 +995,65 @@ export const drive = {
     }
     return concat(...parts).slice(from - first * this.CHUNK, to - first * this.CHUNK)
   },
+  // Sealed body → plaintext, one 64 KiB frame at a time. Last frame is told by `size`, not end-of-stream.
+  decryptStream(body, fileKeyRaw, size) {
+    const FRAME = this.CHUNK + 16
+    const chunks = Math.max(1, Math.ceil(size / this.CHUNK) || 1)
+    const nonce = (i, final) => this.nonce(i, final)
+    let buf = new Uint8Array(FRAME), fill = 0, i = 0, head = 64, fk
+    const dec = async (frame, final) => new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: nonce(i++, final) }, fk, frame))
+    return body.pipeThrough(new TransformStream({
+      async start() {
+        fk = await crypto.subtle.importKey("raw", fileKeyRaw, "AES-GCM", false, ["decrypt"])
+      },
+      async transform(chunk, ctl) {
+        let p = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk)
+        if (head) {
+          const n = Math.min(head, p.length)
+          head -= n
+          p = p.subarray(n)
+          if (!p.length) return
+        }
+        while (p.length) {
+          const n = Math.min(FRAME - fill, p.length)
+          buf.set(p.subarray(0, n), fill)
+          fill += n
+          p = p.subarray(n)
+          if (fill === FRAME && i < chunks - 1) {
+            ctl.enqueue(await dec(buf, false))
+            fill = 0
+          }
+        }
+      },
+      async flush(ctl) {
+        if (fill) ctl.enqueue(await dec(buf.subarray(0, fill), true))
+      },
+    }))
+  },
+  // Whole plaintext as a Blob of 64 KiB parts — never one giant Uint8Array. A video's put `size`+`k` skip the head read.
+  async plainBlob(path, { size, k, type = "", onProgress, signal } = {}) {
+    const mount = this.mounts[path.split("/")[2]]
+    if (mount) return mount.plainBlob(path, { size, k, type, onProgress, signal })
+    const raw = k ? b64u.dec(k) : await this.headerKey(path)
+    if (this.nativeStore() || size == null) {
+      const bytes = await this.get(path)
+      onProgress?.(bytes.length, bytes.length)
+      return new Blob([bytes], { type })
+    }
+    const r = await fetch(await this.url("GET", path), { signal })
+    if (!r.ok || !r.body) throw Object.assign(new Error(`GET ${path}: ${r.status}`), { status: r.status })
+    const parts = []
+    let got = 0
+    const reader = this.decryptStream(r.body, raw, size).getReader()
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      parts.push(value)
+      got += value.length
+      onProgress?.(got, size)
+    }
+    return new Blob(parts, { type })
+  },
   // Raw file key out of a DRV1 head (first 64 bytes suffice).
   async unwrapKey(buf, wrap = this.mk) {
     if (!wrap) throw new Error("locked")
