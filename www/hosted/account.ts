@@ -45,7 +45,7 @@ async function writes(req: Request, url: URL): Promise<boolean> {
 }
 // First path segment that may be a handle: lowercase label, not a route the apex means
 // something else by (worker paths, core routes, app files, alias hosts, signup pages).
-export const RESERVED = ["marketing", "board", "design", "importer", "vendor", "photos", "files", "drive", "s", "o", "t", "j", "x", "health", "store", "challenge", "register", "enroll", "login", "envelope", "creds", "cred", "recovery", "recover", "sign", "share", "ls", "www", "box", "copy", "img", "variants", "api", "models", "welcome", "join", "stripe", "ideas"]
+export const RESERVED = ["marketing", "board", "design", "importer", "import", "vendor", "photos", "files", "drive", "s", "o", "t", "j", "x", "health", "store", "challenge", "register", "enroll", "login", "envelope", "creds", "cred", "recovery", "recover", "sign", "share", "ls", "www", "box", "copy", "img", "variants", "api", "models", "welcome", "join", "stripe", "ideas"]
 export function handleOf(pathname: string): string | null {
   const seg = pathname.split("/")[1] ?? ""
   return /^[a-z0-9][a-z0-9-]{0,31}$/.test(seg) && !RESERVED.includes(seg) && !/\.(js|css|svg|html|json)$/.test(seg) ? seg : null

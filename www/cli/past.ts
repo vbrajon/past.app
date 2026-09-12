@@ -42,8 +42,9 @@ async function serve() {
     webp: "image/webp",
   }
   async function serveWww(pathname: string) {
+    if (PAGE[pathname]) pathname = "/"
     if (pathname.endsWith("/")) pathname += "index.html" // /design/deck/, /design/marketing/
-    const rel = PAGE[pathname] ? "index.html" : decodeURIComponent(pathname.slice(1))
+    const rel = decodeURIComponent(pathname.slice(1))
     if (!rel || rel.includes("..") || rel.startsWith("/") || rel.includes("\0")) return null
     const file = Bun.file(`${WWW}${rel}`)
     if (!(await file.exists())) return null

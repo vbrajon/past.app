@@ -4,7 +4,7 @@
 import { timingSafeEqual, createHmac, randomBytes } from "node:crypto"
 import type { BlobStore, Method } from "./store"
 
-export const PAGE: Record<string, true> = { "/": true, "/drive": true, "/drive/": true, "/files": true, "/files/": true, "/photos": true, "/photos/": true }
+export const PAGE: Record<string, true> = { "/": true, "/drive": true, "/drive/": true, "/files": true, "/files/": true, "/photos": true, "/photos/": true, "/import": true, "/import/": true }
 
 export type AuthzKv = {
   get<T>(key: string): Promise<T | undefined>
