@@ -1,5 +1,6 @@
 import { BASE, drive } from "./drive.js"
-import { pickThumbs, videoTrack } from "./mp4.js"
+import { concat, pickThumbs, videoTrack } from "./mp4.js"
+import { exifThumb, heifThumb } from "./embed.js"
 import { playBlob, playStream, videoType } from "./video.js"
 
 export const IMAGE = /\.(jpe?g|png|gif|webp|heic|heif|tiff?|bmp)$/i
@@ -817,11 +818,55 @@ export async function flushMeta() {
   if (!Object.keys(m).length || !drive.mk) return
   try { await drive.journal({ op: "meta", m }) } catch { Object.assign(metaPatch, m) }
 }
-export async function genThumb({ id, o }) {
-  const bmp = await createImageBitmap(new Blob([await drive.get(`/o/${o}`)]))
+// The thumbnail the camera already wrote, when the file carries one big enough to stand in for a
+// 384 px tile: a Range GET of the head (plus the item's extent for HEIC) instead of the whole
+// original — 16 KB against 4 MB on a phone photo. Below 256 px it would show, so we pay the
+// original instead. HEIC also comes through here because no browser but Safari decodes one.
+const EMBED_MIN = 256
+async function embedded(p, name) {
+  const jpeg = /\.jpe?g$/i.test(name)
+  const heic = /\.hei[cf]$/i.test(name)
+  if ((!jpeg && !heic) || p.size == null || !p.k) return null
+  const path = `/o/${p.o}`
+  const head = await drive.plainRange(path, 0, Math.min(p.size, 64 << 10), { size: p.size, k: p.k }) // meta/EXIF live at the front
+  if (jpeg) {
+    const t = exifThumb(head)
+    if (!t) return null
+    const bmp = await createImageBitmap(new Blob([t.bytes], { type: "image/jpeg" }))
+    if (Math.max(bmp.width, bmp.height) < EMBED_MIN) { bmp.close(); return null }
+    return oriented(bmp, t.orientation)
+  }
+  const t = heifThumb(head)
+  if (!t || Math.max(t.width, t.height) < EMBED_MIN) return null
+  const parts = []
+  for (const [off, len] of t.ranges) {
+    parts.push(off + len <= head.length ? head.subarray(off, off + len) : await drive.plainRange(path, off, off + len, { size: p.size, k: p.k }))
+  }
+  const frame = await decodeSample({ codec: t.codec, description: t.description }, concat(parts))
+  return frame && oriented(frame)
+}
+// A VideoFrame is not drawable by phOf, and EXIF orientation is a promise the pixels do not keep:
+// one draw settles both — the caller always gets a canvas it can measure and scale.
+function oriented(src, orientation = 1) {
+  const w = src.displayWidth ?? src.width, h = src.displayHeight ?? src.height
+  const swap = orientation >= 5
+  const c = new OffscreenCanvas(swap ? h : w, swap ? w : h)
+  const ctx = c.getContext("2d")
+  const turn = { 2: [-1, 1, 0], 3: [1, 1, 180], 4: [1, -1, 0], 5: [-1, 1, 90], 6: [1, 1, 90], 7: [-1, 1, 270], 8: [1, 1, 270] }[orientation] ?? [1, 1, 0]
+  ctx.translate(c.width / 2, c.height / 2)
+  ctx.rotate((turn[2] * Math.PI) / 180)
+  ctx.scale(turn[0], turn[1])
+  ctx.drawImage(src, -w / 2, -h / 2, w, h)
+  src.close?.()
+  return c
+}
+export async function genThumb(p) {
+  const { id, o } = p
+  const name = (p.path || p.name || state.entries[id]?.path || "").split("/").pop() || ""
+  const bmp = await embedded(p, name).catch(() => null) || await createImageBitmap(new Blob([await drive.get(`/o/${o}`)]))
   stageMeta(id, { ph: phOf(bmp) })
   const t = await scaleBlob(bmp, 384, 0.7)
-  bmp.close()
+  bmp.close?.()
   const bytes = new Uint8Array(await t.arrayBuffer())
   if (drive.mk) {
     const tk = await drive.put(`/t/${o}`, bytes)
@@ -883,14 +928,16 @@ function warmAtRest() {
   // A busy store (429/503) leaves the pass unfinished: come back for the rest rather than
   // waiting for the next unlock. The search tower starts only once nothing is left to warm.
   const pass = () => warmThumbs(media).then((left) => {
-    if (left) setTimeout(pass, 60_000)
-    else { apps.photos?.kick?.(); apps.photos?.warm?.() }
+    if (left) { setTimeout(pass, 60_000); return }
+    apps.photos?.mint?.() // the backlog of thumbs that do not exist yet, gallery open or not
+    apps.photos?.kick?.()
+    apps.photos?.warm?.()
   })
   pass()
 }
 let warming = null
 export function warmThumbs(list) {
-  warming ??= warmAll(list).catch(() => {}).finally(() => { warming = null })
+  warming ??= warmAll(list).catch(() => 0).finally(() => { warming = null })
   return warming
 }
 const warmed = new Set()
