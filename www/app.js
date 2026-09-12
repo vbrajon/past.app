@@ -1156,6 +1156,7 @@ function bindScrubVideo(overlay, v) {
     if (!slot || !v.duration) return
     e.stopPropagation()
     v.currentTime = ((Number(slot.dataset.i) + 0.5) / scrub.children.length) * v.duration
+    if (v.paused) v.play().catch(() => {}) // a picked frame is a picked moment: the film runs from there, even after it ended
   })
 }
 // Playback starts on the first fragments and keeps reading behind the picture; a seek reads
@@ -1188,7 +1189,9 @@ async function playVideo(overlay, id, e, name, warm, signal) {
   const opts = { path: `/o/${e.o}`, size: e.size, k: e.k, signal, onProgress: progress }
   try {
     try {
-      await playStream(v, opts)
+      const stream = playStream(v, opts) // the MediaSource src is attached synchronously, so the tap that opened the viewer is still live here
+      if (v.src) v.play().catch(() => {}) // WebKit grants playback to a gesture, never to the loadeddata that lands seconds later
+      await stream
     } catch (err) {
       if (!err?.fallback) throw err
       if (!live()) return
@@ -1202,6 +1205,27 @@ async function playVideo(overlay, id, e, name, warm, signal) {
   } catch (err) {
     if (err?.name === "AbortError" || !live()) return
     alert(why(err))
+  }
+}
+
+// A Live Photo's motion: the clip plays once over its still, silent, and hands the picture back
+// when it ends. No playbar, no storyboard — three seconds are not a film.
+async function playLive(overlay, id, clip, signal) {
+  const live = () => overlay.isConnected && overlay.dataset.id === id && !signal?.aborted
+  const v = document.createElement("video")
+  v.className = "live" // its own layer: opaque from the start (no frames yet, nothing to hide) and deaf to taps
+  v.playsInline = true
+  v.setAttribute("playsinline", "")
+  v.muted = true
+  v.onended = () => v.remove()
+  overlay.querySelector(".media")?.append(v)
+  try {
+    const stream = playStream(v, { path: `/o/${clip.o}`, size: clip.size, k: clip.k, signal })
+    if (v.src) v.play().catch(() => {})
+    await stream
+    if (!live()) v.remove()
+  } catch {
+    v.remove() // no motion this browser can fragment: the still is the photo
   }
 }
 
@@ -1889,7 +1913,6 @@ async function openPhoto(id, overlay) {
     }).catch(() => {})
   }
   try {
-    if (!e.k) return
     if (video) { await playVideo(overlay, id, e, name, warm, signal); return }
     const bytes = await drive.get(`/o/${objOf(id)}`)
     if (!overlay.isConnected || overlay.dataset.id !== id) return
@@ -1902,6 +1925,7 @@ async function openPhoto(id, overlay) {
       try { media.src = URL.createObjectURL(new Blob([await drive.get(`/t/${objOf(id)}`)], { type: "image/jpeg" })) } catch {}
     }
     media.src = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
+    if (warm?.live) void playLive(overlay, id, warm.live, signal) // the still is in: its motion can have the bandwidth now
   } catch (err) {
     if (err?.name === "AbortError") return
     alert(why(err))

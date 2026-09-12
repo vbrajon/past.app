@@ -5,22 +5,38 @@ import { drive } from "../drive.js"
 import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, dispatch, esc, flushMeta, framed, genThumb, genVideoThumb, listThumbs, loadThumb, phUrl, register, render, searchBar, state, thumbCache, thumbOnlyBytes, tint, warmThumbs, wide } from "../app.js"
 
 
+// A Live Photo lands as two files: the still and, beside it, a clip of the same name — the still's
+// motion, not a second photo. The clip folds into its still: one tile, no play badge. Same folder
+// only, since a phone recycles IMG_2131 from one year to the next.
 function photoMonths(entries) {
   const by = {}
   const yearCounts = {}
+  const items = []
+  const clips = []
+  const stills = new Map()
   for (const [id, e] of Object.entries(entries)) {
     const path = e.path || ""
     const name = path.split("/").pop() || ""
     const image = IMAGE.test(name)
     const video = VIDEO.test(name)
     if ((!image && !video) || e.trash) continue
-    const seg = path.match(/^\/photos\/(\d{4})\//)
-    const t = e.t // EXIF taken (ms) — truth; path year + filename date are heuristics for the rest
-    const d = new Date(t || e.mtime || 0)
+    const p = { id, o: e.o, path, size: e.size, k: e.k, mtime: e.mtime, t: e.t, cam: e.cam, ph: e.ph, name, image, video }
+    if (video) clips.push(p)
+    else { stills.set(path.replace(/\.[^.]+$/, "").toLowerCase(), p); items.push(p) }
+  }
+  for (const clip of clips) {
+    const still = stills.get(clip.path.replace(/\.[^.]+$/, "").toLowerCase())
+    if (still) still.live = clip
+    else items.push(clip)
+  }
+  for (const p of items) {
+    const seg = p.path.match(/^\/photos\/(\d{4})\//)
+    const t = p.t // EXIF taken (ms) — truth; path year + filename date are heuristics for the rest
+    const d = new Date(t || p.mtime || 0)
     const year = t ? String(d.getFullYear()) : seg ? seg[1] : String(d.getFullYear())
-    const m = (t ? d.getMonth() + 1 : name.match(/^\d{4}-(\d{2})-\d{2}/) ? Number(RegExp.$1) : d.getMonth() + 1) || 1
+    const m = (t ? d.getMonth() + 1 : p.name.match(/^\d{4}-(\d{2})-\d{2}/) ? Number(RegExp.$1) : d.getMonth() + 1) || 1
     ;(by[year] ||= {})[m] ||= []
-    by[year][m].push({ id, o: e.o, path, size: e.size, k: e.k, mtime: e.mtime, t, cam: e.cam, ph: e.ph, name, image, video })
+    by[year][m].push(p)
     yearCounts[year] = (yearCounts[year] || 0) + 1
   }
   const years = Object.keys(by).sort((a, b) => b - a)
@@ -43,7 +59,9 @@ function photos() {
   value.entries = state.entries
   value.monthByLabel = new Map(value.months.map((mo) => [mo.label, mo]))
   value.byId = new Map()
-  for (const mo of value.months) for (const p of mo.items) value.byId.set(p.id, p)
+  // A clip's id resolves to the still it belongs to: a search or a look-alike hit on the motion
+  // shows the pair's face, not a second tile.
+  for (const mo of value.months) for (const p of mo.items) { value.byId.set(p.id, p); if (p.live) value.byId.set(p.live.id, p) }
   photoCache = value
   return value
 }
@@ -351,7 +369,14 @@ function showMint() {
 // Idle backfill: one /ls of t/ names the missing thumbs; regenerate them one at a
 // time (each PUT is permanent for every device — the 404 storm shrinks to zero).
 let backfillBusy = false
-let toMint = 0 // photos and videos with no t/ yet — the header says it while it drains
+// Photos and videos with no t/ at all — a count of the drive, not of this pass: one whose
+// decode failed (a tiled HEIC on Chrome) is still a photo without a thumbnail, and saying
+// "1" while the search says "92 waiting for thumbs" would be a lie of omission.
+let toMint = 0
+const countMint = (have) => {
+  toMint = [...photos().byId.values()].filter((p) => (p.image || p.video) && !have.has(p.o)).length
+  showMint()
+}
 async function backfillThumbs() {
   if (backfillBusy || thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) return
   if (drive._pauseUntil > Date.now()) return
@@ -360,8 +385,7 @@ async function backfillThumbs() {
     const have = await listThumbs()
     if (thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) return
     const missing = [...photos().byId.values()].filter((p) => (p.image || p.video) && !have.has(p.o) && !p._noThumb)
-    toMint = missing.length
-    showMint()
+    countMint(have)
     let minted = 0
     for (const p of missing) {
       if (thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) break
@@ -372,12 +396,12 @@ async function backfillThumbs() {
         const cache = await thumbCache()
         cache?.put(`/t/${p.o}`, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
         if (++minted % 32 === 0 && !document.querySelector(".lightbox")) kickSeek()
+        toMint--
+        showMint()
       } catch (e) {
         if (e?.status === 429 || e?.status === 500 || e?.status === 503) break
         p._noThumb = true
       }
-      toMint--
-      showMint()
       await new Promise((r) => setTimeout(r, 200))
     }
     if (minted && !document.querySelector(".lightbox")) kickSeek()
@@ -396,33 +420,35 @@ setInterval(() => { if (!document.hidden) backfillThumbs() }, 60_000)
 let photoSeek = { q: "", ids: [] }
 let pqTimer = null
 let seek = null // the seek layer below, once loaded; everything guards with seek?. — declared here: register() paints before that block runs
-// Metadata predicates: "2013", "june 2013", "2013-06", "redmi", "redmi 2019" —
-// pure local filter on index fields (t, cam), instant, works without the model.
+// Metadata predicates: "2013", "june 2013", "2013-06", "redmi", "redmi 2019", "IMG_2193" —
+// pure local filter on index fields (t, cam, name), instant, works without the model.
 // Unrecognized tokens hand the query to the vector search untouched.
+// A filename token has to start the name or be one of its segments: "vacation.jpg" is no hit
+// for "cat" — that one is the model's job.
+const nameHit = (name, tok) => name.startsWith(tok) || name.split(/[^a-z0-9]+/).includes(tok)
 function metaHits(query) {
   const ph = photos()
   let year = null, month = null
-  const camToks = []
+  const toks = []
   for (const tok of query.toLowerCase().split(/\s+/).filter(Boolean)) {
     const ym = tok.match(/^((?:19|20)\d{2})(?:-(\d{1,2}))?$/)
     if (ym) { year = ym[1]; if (ym[2] >= 1 && ym[2] <= 12) month = Number(ym[2]); continue }
     const mi = tok.length >= 3 ? MONTHS.findIndex((m) => m.toLowerCase().startsWith(tok)) : -1
     if (mi >= 0) { month = mi + 1; continue }
-    camToks.push(tok)
+    toks.push(tok)
   }
-  if (year == null && month == null && !camToks.length) return null
-  // Camera tokens must exist in the library, else it's a semantic query ("cat").
-  if (camToks.length) {
-    const cams = new Set()
-    for (const mo of ph.months) for (const p of mo.items) if (p.cam) cams.add(p.cam.toLowerCase())
-    if (!camToks.every((tok) => [...cams].some((c) => c.includes(tok)))) return null
+  if (year == null && month == null && !toks.length) return null
+  const matches = (p, tok) => (p.cam || "").toLowerCase().includes(tok) || nameHit(p.name.toLowerCase(), tok)
+  // Every leftover token must name a camera or a file here, else it's a semantic query ("cat").
+  for (const tok of toks) {
+    if (!ph.months.some((mo) => mo.items.some((p) => matches(p, tok)))) return null
   }
   const ids = []
   for (const mo of ph.months) {
     if (year != null && mo.year !== year) continue
     if (month != null && mo.m !== month) continue
     for (const p of mo.items) {
-      if (camToks.length && !camToks.every((tok) => (p.cam || "").toLowerCase().includes(tok))) continue
+      if (!toks.every((tok) => matches(p, tok))) continue
       ids.push(p.id)
       if (ids.length >= 150) return ids
     }
@@ -655,12 +681,22 @@ async function indexNow() {
 
 // Bottom pill while a search surface is open and seek is not done: model download,
 // indexing x/y, OCR, thumbs pending. Same look as the app's `.busy`, beside it in body.
+// A click sends it away until the state changes: news is worth an interruption, a number
+// slowly counting down is not.
+let badgeOff = ""
 function paintSeekBadge() {
   const open = state.palette || state.pq != null
   const busy = open && seek?.state && /downloading|loading|compiling|warming|indexing|reading|waiting|pending/.test(seek.state)
   let b = document.getElementById("seekbadge")
-  if (!busy) { b?.remove(); return }
-  if (!b) { b = document.createElement("div"); b.id = "seekbadge"; b.className = "busy"; document.body.appendChild(b) }
+  if (!busy || seek.state === badgeOff) { b?.remove(); return }
+  if (!b) {
+    b = document.createElement("div")
+    b.id = "seekbadge"
+    b.className = "busy"
+    b.title = "Dismiss"
+    b.addEventListener("click", () => { badgeOff = seek.state; b.remove() })
+    document.body.appendChild(b)
+  }
   if (b.dataset.state !== seek.state) {
     b.dataset.state = seek.state
     const m = seek.state.match(/^(.*) (\d+%)$/) // the number gets a reserved three-digit slot: no shuffle at each ten

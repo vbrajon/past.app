@@ -254,7 +254,7 @@ button, input { font: inherit; color: inherit; }
 }
 /* seek's badge: same pill, digits that keep their width, the percentage as a fill behind the text */
 #seekbadge {
-  white-space: nowrap; font-variant-numeric: tabular-nums; overflow: hidden;
+  white-space: nowrap; font-variant-numeric: tabular-nums; overflow: hidden; pointer-events: auto; cursor: pointer;
   background: linear-gradient(90deg, var(--line) var(--p, 0%), transparent 0), var(--panel);
   transition: background-position .3s;
 }
@@ -272,6 +272,8 @@ button, input { font: inherit; color: inherit; }
 .lightbox.photo .media > * { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; object-fit: contain; }
 .lightbox.photo .media img.full, .lightbox.photo .media video { opacity: 0; pointer-events: none; }
 .lightbox.photo .media img.full.on, .lightbox.photo .media video.on { opacity: 1; pointer-events: auto; transition: opacity .18s ease; }
+/* A Live Photo's motion: over the still, never in the way of the tap that closes the viewer. */
+.lightbox.photo .media video.live { opacity: 1; pointer-events: none; }
 .lightbox.photo .media:has(video.on) .warm, .lightbox.photo .media:has(img.full.on) .warm { opacity: 0; }
 .lightbox.photo .media video:not(.on)::-webkit-media-controls { display: none; }
 .lightbox .playbar, .lightbox .look { position: relative; z-index: 2; background: #000; }
