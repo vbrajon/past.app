@@ -137,6 +137,21 @@ function aacObjectType(esds) {
   return 2
 }
 
+// ISO 14496-15 Annex E, from an hvcC payload: profile space, profile idc, compatibility flags
+// (bit-reversed hex), tier + level, then the constraint bytes without their trailing zeros.
+// "hvc1.1.6.L120.B0", never "hvc1.0.1.…": a malformed string is rejected by VideoDecoder and MSE
+// alike. HEIC still images carry the same box, hence the export.
+export function hevcCodec(c, prefix = "hvc1") {
+  const x = c[1]
+  const space = ["", "A", "B", "C"][x >> 6]
+  const tier = (x >> 5) & 1 ? "H" : "L"
+  let compat = 0
+  for (let i = 0; i < 32; i++) compat = ((compat << 1) | ((u32(c, 2) >>> i) & 1)) >>> 0
+  const cons = []
+  for (let i = 11; i >= 6; i--) if (cons.length || c[i]) cons.unshift(hex2(c[i]).toUpperCase())
+  return [`${prefix}.${space}${x & 0x1f}`, compat.toString(16), `${tier}${c[12]}`, ...cons].join(".")
+}
+
 function codecOf(buf, stsd) {
   if (!stsd) return null
   const [a, z] = payload(buf, stsd)
@@ -149,21 +164,7 @@ function codecOf(buf, stsd) {
     const p = avcC.o + avcC.hdr
     return { codec: `avc1.${hex2(buf[p + 1])}${hex2(buf[p + 2])}${hex2(buf[p + 3])}`, description: buf.slice(p, avcC.o + avcC.size) }
   }
-  if (hvcC) {
-    // ISO 14496-15 Annex E: profile space, profile idc, compatibility flags (bit-reversed hex),
-    // tier + level, then the constraint bytes without their trailing zeros. "hvc1.1.6.L120.B0",
-    // never "hvc1.0.1.…": a malformed string is rejected by VideoDecoder and by MSE alike.
-    const p = hvcC.o + hvcC.hdr
-    const x = buf[p + 1]
-    const space = ["", "A", "B", "C"][x >> 6]
-    const tier = (x >> 5) & 1 ? "H" : "L"
-    let compat = 0
-    for (let i = 0; i < 32; i++) compat = ((compat << 1) | ((u32(buf, p + 2) >>> i) & 1)) >>> 0
-    const cons = []
-    for (let i = 11; i >= 6; i--) if (cons.length || buf[p + i]) cons.unshift(hex2(buf[p + i]).toUpperCase())
-    const prefix = entry.type === "hev1" ? "hev1" : "hvc1"
-    return { codec: [`${prefix}.${space}${x & 0x1f}`, compat.toString(16), `${tier}${buf[p + 12]}`, ...cons].join("."), description: buf.slice(p, hvcC.o + hvcC.size) }
-  }
+  if (hvcC) return { codec: hevcCodec(buf.subarray(hvcC.o + hvcC.hdr, hvcC.o + hvcC.size), entry.type === "hev1" ? "hev1" : "hvc1"), description: buf.slice(hvcC.o + hvcC.hdr, hvcC.o + hvcC.size) }
   if (entry.type === "mp4a" || entry.type === "enca") {
     const sound = soundOf(buf, stsd)
     return { codec: `mp4a.40.${aacObjectType(sound?.esds)}`, sound }

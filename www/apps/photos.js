@@ -385,10 +385,11 @@ async function backfillThumbs() {
     await flushMeta()
   } catch {} finally { backfillBusy = false }
 }
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && state.app === "photos") backfillThumbs()
-})
-setInterval(() => { if (state.app === "photos" && !document.hidden) backfillThumbs() }, 60_000)
+// Minting no longer waits for the gallery: a drive is a drive whatever screen is on, and the
+// backlog is what makes every other device instant. Still off while the tab is hidden, while the
+// grid is loading tiles, and while the viewer holds the bandwidth.
+document.addEventListener("visibilitychange", () => { if (!document.hidden) backfillThumbs() })
+setInterval(() => { if (!document.hidden) backfillThumbs() }, 60_000)
 
 // --- photos search: bar covers the header; every keystroke runs the search ---
 
@@ -542,6 +543,7 @@ function bindLook(overlay) {
 
 const app = {
   title: "Photos",
+  mint: backfillThumbs, // core runs it once the warm pass is through (app.js)
   paint: paintPhotos,
   extra: paintSeekPane,
   find: findPhoto,
