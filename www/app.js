@@ -31,10 +31,17 @@ const healthReady = fetch(`${BASE}/health`).then((r) => r.json()).then((h) => {
 // flags() → page-side state the shells honour (publishDisk, with the journal version the File Provider pulls from), lightbox(overlay, id, video) → adds to the viewer.
 const apps = {}
 // A module the page loads after this one (a hosting layer's, never named here) registers the same way.
+const urlApp = () => (location.pathname.slice(BASE.length).replace(/\/$/, "") || "/").slice(1)
+function syncUrl() {
+  const have = urlApp(), at = !have || have === "files" || have === "drive" ? "" : have
+  const want = state.app === "files" ? "" : state.app
+  if (at === want || have.startsWith("s/")) return
+  history.pushState(null, "", `${BASE}/${want}` + location.search + location.hash)
+}
 export function register(name, app) {
   apps[name] = app
   // Modules register after § boot ran: the URL's app (…/photos) takes the screen now, whatever painted meanwhile.
-  if (name === (location.pathname.slice(BASE.length).replace(/\/$/, "") || "/").slice(1)) state.app = name
+  if (name === urlApp()) state.app = name
   if (state.app === name) painted.app = ""
   render()
 }
@@ -149,6 +156,7 @@ export function dispatch(a) {
     default:
       return
   }
+  if (a.type === "go" || a.type === "up") syncUrl()
   render()
 }
 
@@ -1905,6 +1913,11 @@ window.addEventListener("keydown", (e) => {
   else if (state.sheet) dispatch({ type: "sheet", sheet: null })
   else apps[state.app]?.escape?.()
 })
+addEventListener("popstate", () => {
+  const name = urlApp()
+  if (name.startsWith("s/")) return
+  dispatch({ type: "go", app: !name || name === "drive" || name === "files" ? "files" : name, path: !name || name === "files" || name === "drive" ? "/" : undefined })
+})
 
 document.getElementById("pick").addEventListener("change", upload)
 
@@ -1931,7 +1944,7 @@ function paintScene(q) {
   if (scene === "preview") state.sel = byPath(q.get("file"))
   if (scene === "search") state.palette = true
   if (scene === "share") state.sheet = { kind: "share", src: { prefix: path } }
-  history.replaceState({}, "", state.app === "files" ? `${BASE}/` : `${BASE}/${state.app}`)
+  history.replaceState(null, "", state.app === "files" ? `${BASE}/` : `${BASE}/${state.app}`)
 }
 const linkSid = location.pathname.slice(BASE.length).match(/^\/s\/([0-9a-f]{32})$/)?.[1]
 if (linkSid) {
