@@ -53,7 +53,6 @@ export function register(name, app) {
 }
 // Every module script has run: a URL naming no app is a dead address, and Files answers it.
 function settleApps() {
-  appsSettled = true
   if (state.app === "files" || apps[state.app]) { render(); return }
   state.app = "files"
   state.path = "/"
@@ -2115,5 +2114,8 @@ async function start() {
 }
 render() // the URL's app, locked or not, before the session answers
 void start()
-if (document.readyState === "loading") addEventListener("DOMContentLoaded", settleApps, { once: true })
-else queueMicrotask(settleApps)
+// A module script runs while readyState is already "interactive": a microtask here would settle
+// before apps/photos.js registered, and /photos would fall back to Files. DOMContentLoaded is the
+// first moment every deferred module has run.
+if (document.readyState === "complete") queueMicrotask(settleApps)
+else addEventListener("DOMContentLoaded", settleApps, { once: true })
