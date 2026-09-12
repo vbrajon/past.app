@@ -34,6 +34,31 @@ function concat(...parts) {
 }
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("")
 
+function abortable(promise, signal) {
+  if (!signal) return promise
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const finish = (fn) => { if (settled) return; settled = true; signal.removeEventListener("abort", abort); fn() }
+    const abort = () => finish(() => reject(signal.reason))
+    signal.addEventListener("abort", abort, { once: true })
+    if (signal.aborted) abort()
+    else Promise.resolve(promise).then((v) => finish(() => resolve(v)), (e) => finish(() => reject(e)))
+  })
+}
+
+function rangeDelay(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { signal?.removeEventListener("abort", abort); resolve() }, ms)
+    const abort = () => {
+      clearTimeout(timer)
+      signal.removeEventListener("abort", abort)
+      reject(signal.reason)
+    }
+    signal?.addEventListener("abort", abort, { once: true })
+    if (signal?.aborted) abort()
+  })
+}
+
 const PRF_SALT = () => crypto.subtle.digest("SHA-256", new TextEncoder().encode("drive/mk#v1"))
 async function wrapKeyFromPrf(prf) {
   const k = await crypto.subtle.importKey("raw", prf, "HKDF", false, ["deriveKey"])
@@ -134,17 +159,26 @@ export const drive = {
 
   // ---- session ----
   async api(path, opts = {}, fresh = false) {
-    if (this._remint && !fresh) await this._remint.catch(() => {}) // a re-mint in flight: go out with the new token, not none
+    opts.signal?.throwIfAborted()
+    if (!fresh && this._pauseUntil > Date.now()) throw Object.assign(new Error("authorizer busy"), { status: 503 })
+    if (this._remint && !fresh) await abortable(this._remint.catch(() => {}), opts.signal) // share the re-mint, not its cancellation
     const auth = this.token ? `Bearer ${this.token}` : this.link ? `Share ${this.link.sid}` : null
     const headers = { ...(auth ? { authorization: auth } : {}), ...(typeof opts.body === "string" ? { "content-type": "application/json" } : {}) }
     const r = await fetch(this.origin + path, { ...opts, headers })
     const j = await r.json().catch(() => null)
+    opts.signal?.throwIfAborted()
+    if (r.ok) this._pauseMs = 0
+    else if (r.status === 429 || r.status === 500 || r.status === 503) {
+      this._pauseMs = Math.min(60_000, (this._pauseMs || 400) * 2)
+      this._pauseUntil = Date.now() + this._pauseMs
+    }
     if (!r.ok) {
       if (r.status === 401 && (this.token || this._remint)) {
         // Shell: the hour token expired. The device code re-mints one silently, as the File Provider does; the
         // user met Face ID once at launch, not once an hour. A revoked code falls through to the lock.
         if (this._deviceCode && !fresh) {
-          try { await this.remint(); return this.api(path, opts, true) } catch {}
+          try { await abortable(this.remint(), opts.signal); return await this.api(path, opts, true) }
+          catch (e) { opts.signal?.throwIfAborted() }
         }
         this.lock()
         if (j?.error === "revoked") await this.forget()
@@ -166,7 +200,7 @@ export const drive = {
     try { sessionStorage.setItem(K("driveSession"), JSON.stringify({ token: this.token, mk: this.mk ? b64u.enc(this.mk) : null })) } catch {}
     this.cacheMk().catch(() => {})
   },
-  lock() { this.token = this.mk = this.storeInfo = this._keys = null; this._viaNative = false; try { sessionStorage.removeItem(K("driveSession")) } catch {} },
+  lock() { this.token = this.mk = this.storeInfo = this._keys = null; this._viaNative = false; this._caps = null; this._pauseUntil = 0; this._pauseMs = 0; try { sessionStorage.removeItem(K("driveSession")) } catch {} },
   // Revoked: this device's credential is gone. Nothing cached here may outlive it —
   // MK cache, index, thumbs, vectors, and the shell's Keychain device code.
   async forget() {
@@ -450,11 +484,9 @@ export const drive = {
     }
     this.save()
   },
-
-  // ---- store: S3 presign, /o/ (fs/webdav via bun), or shell WebDAV bridge ----
-  // Coalesce concurrent sign() calls into one POST /sign round trip (a screenful of
-  // thumbs signs in 1 RTT instead of N). Singles keep GET; unknown POST route (older
-  // authorizer) falls back to per-item GETs.
+  // Coalesce concurrent sign() calls into one POST /sign (a screenful of thumbs = 1 RTT).
+  // AbortSignal must not ride the sign request: canceling a video would abort unrelated thumbs.
+  // The cap is reused until `e=` (5 min): a range read does not re-mint.
   sign(method, path) {
     return new Promise((resolve, reject) => {
       const q = this._signQ ??= { items: [], jobs: [] }
@@ -465,10 +497,16 @@ export const drive = {
     })
   },
   async _signOne(method, path) { return (await this.api(`/sign?method=${method}&path=${encodeURIComponent(path)}`)).url },
-  // Signed URL made absolute: bun /o/ caps are origin-relative, a mounted share lives on its own host.
+  _capKey(method, path) { return `${method} ${path}` },
+  _capDrop(method, path) { this._caps?.delete(this._capKey(method, path)) },
   async url(method, path) {
+    const hit = this._caps?.get(this._capKey(method, path))
+    if (hit && hit.exp - 15_000 > Date.now()) return hit.url
     const u = await this.sign(method, path)
-    return u.startsWith("/") ? this.origin + u : u
+    const abs = u.startsWith("/") ? this.origin + u : u
+    const e = Number(new URL(abs, "https://local.invalid").searchParams.get("e"))
+    ;(this._caps ??= new Map()).set(this._capKey(method, path), { url: abs, exp: Number.isFinite(e) ? e : Date.now() + 240_000 })
+    return abs
   },
   async _signFlush() {
     const q = this._signQ
@@ -568,19 +606,34 @@ export const drive = {
     if (!id) { id = this.randId(); try { localStorage.driveDeviceId = id } catch {} }
     return id
   },
-  storeBridge(payload) {
+  async storeBridge(payload, { signal } = {}) {
+    signal?.throwIfAborted()
     return new Promise((res, rej) => {
       const id = String(++this._cbSeq)
-      this._cbs[id] = { res, rej }
+      let settled = false
+      const send = (payload) => {
+        const json = JSON.stringify(payload)
+        if (window.DriveShell?.store) window.DriveShell.store(json, id)
+        else window.webkit.messageHandlers.store.postMessage({ json, id })
+      }
+      const cleanup = () => { delete this._cbs[id]; signal?.removeEventListener("abort", abort) }
+      const finish = (fn) => { if (settled) return; settled = true; cleanup(); fn() }
+      const abort = () => finish(() => { try { send({ method: "CANCEL" }) } finally { rej(signal.reason) } })
+      this._cbs[id] = {
+        res: (value) => finish(() => res(value)),
+        rej: (error) => finish(() => rej(error)),
+      }
       window.__driveNativeDone = (cbId, okJson, err) => {
         const c = this._cbs[cbId]
         if (!c) return
-        delete this._cbs[cbId]
-        err ? c.rej(new Error(err)) : c.res(JSON.parse(okJson))
+        if (err) c.rej(new Error(err))
+        else {
+          try { c.res(JSON.parse(okJson)) } catch (e) { c.rej(e) }
+        }
       }
-      const json = JSON.stringify(payload)
-      if (window.DriveShell?.store) window.DriveShell.store(json, id)
-      else window.webkit.messageHandlers.store.postMessage({ json, id })
+      signal?.addEventListener("abort", abort, { once: true })
+      if (signal?.aborted) abort()
+      else try { send(payload) } catch (e) { finish(() => rej(e)) }
     })
   },
   // The pump (Bun `/o/`, the hosted worker) carries a request body up to Cloudflare's 100 MB: a bigger object
@@ -597,16 +650,22 @@ export const drive = {
       const bin = r.body ? this.b64dec(r.body) : new Uint8Array()
       return { ok: r.status >= 200 && r.status < 300, status: r.status, arrayBuffer: async () => bin.buffer, entries: r.entries }
     }
-    const url = await this.url(method, path)
-    const size = body instanceof Blob ? body.size : body?.byteLength ?? 0
-    if (method !== "PUT" || size <= this.PART || !url.includes("?m=PUT&")) return fetch(url, { method, body })
-    const of = Math.ceil(size / this.PART)
-    let r
-    for (let n = 1; n <= of; n++) {
-      r = await fetch(`${url}&part=${n}&of=${of}&size=${size}&psize=${this.PART}`, { method, body: body.slice((n - 1) * this.PART, n * this.PART) })
-      if (!r.ok) return r
+    const send = async () => {
+      const url = await this.url(method, path)
+      const size = body instanceof Blob ? body.size : body?.byteLength ?? 0
+      if (method !== "PUT" || size <= this.PART || !url.includes("?m=PUT&")) return fetch(url, { method, body })
+      const of = Math.ceil(size / this.PART)
+      let r
+      for (let n = 1; n <= of; n++) {
+        r = await fetch(`${url}&part=${n}&of=${of}&size=${size}&psize=${this.PART}`, { method, body: body.slice((n - 1) * this.PART, n * this.PART) })
+        if (!r.ok) return r
+      }
+      return r
     }
-    return r
+    const r = await send()
+    if (r.status !== 403) return r
+    this._capDrop(method, path)
+    return send()
   },
   async ls(prefix = "/", after = "") {
     if (this.nativeStore()) {
@@ -995,26 +1054,67 @@ export const drive = {
     }
     return concat(...parts).slice(from - first * this.CHUNK, to - first * this.CHUNK)
   },
-  async cipherRead(path, a, b) {
+  async cipherRead(path, a, b, { signal } = {}) {
+    signal?.throwIfAborted()
     const mount = this.mounts[path.split("/")[2]]
-    if (mount) return mount.cipherRead(path, a, b)
-    if (this.nativeStore()) return (await this.rawGet(path)).slice(a, b)
+    if (mount) return mount.cipherRead(path, a, b, { signal })
+    if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || a < 0 || b < a) throw new RangeError("Invalid byte range")
+    if (a === b) return new Uint8Array(0)
     let last
     for (let i = 0; i < 4; i++) {
-      const r = await fetch(await this.url("GET", path), { headers: { range: `bytes=${a}-${b - 1}` } })
-      if (r.status === 503 || r.status === 429) {
-        last = Object.assign(new Error("Storage busy"), { status: r.status })
-        await new Promise((ok) => setTimeout(ok, 400 * (i + 1)))
-        continue
+      signal?.throwIfAborted()
+      let status, contentRange, bytes, response
+      if (this.nativeStore()) {
+        const dav = this.storeInfo
+        const r = await this.storeBridge({
+          method: "GET", path: path.replace(/^\//, ""), url: dav.url, user: dav.user, pass: dav.pass,
+          range: { from: a, to: b },
+        }, { signal })
+        status = r.status
+        contentRange = r.contentRange
+        if (status === 206) bytes = r.body ? this.b64dec(r.body) : new Uint8Array(0)
+      } else {
+        response = await fetch(await this.url("GET", path), { headers: { range: `bytes=${a}-${b - 1}` }, signal })
+        status = response.status
+        contentRange = response.headers.get("content-range")
       }
-      if (!r.ok) throw Object.assign(new Error(`GET ${path}: ${r.status}`), { status: r.status })
-      return new Uint8Array(await r.arrayBuffer())
+      if (status !== 206) {
+        await response?.body?.cancel()
+        signal?.throwIfAborted()
+        if (status === 403) {
+          this._capDrop("GET", path)
+          last = Object.assign(new Error("cap expired"), { status })
+          continue
+        }
+        if (status === 503 || status === 429) {
+          last = Object.assign(new Error("Storage busy"), { status })
+          if (i < 3) await rangeDelay(400 * (i + 1), signal)
+          continue
+        }
+        throw Object.assign(new Error(status === 200 ? `GET ${path}: storage ignored byte range` : `GET ${path}: ${status}`), { status })
+      }
+      const span = contentRange?.match(/^bytes (\d+)-(\d+)\/(?:\d+|\*)$/i)
+      // Some S3 CORS policies hide Content-Range. When visible, it must describe precisely these bytes.
+      if (contentRange && (!span || Number(span[1]) !== a || Number(span[2]) !== b - 1)) {
+        await response?.body?.cancel()
+        throw new Error(`GET ${path}: unexpected Content-Range ${contentRange}`)
+      }
+      bytes ??= new Uint8Array(await response.arrayBuffer())
+      signal?.throwIfAborted()
+      if (bytes.length !== b - a) throw new Error(`GET ${path}: incomplete byte range (${bytes.length}/${b - a})`)
+      return bytes
     }
     throw last
   },
-  async plainRange(path, from, to, { size, k } = {}) {
-    const raw = k ? b64u.dec(k) : await this.headerKey(path)
-    return this.decryptRange(raw, this.sealedLen(size), from, to, (a, b) => this.cipherRead(path, a, b))
+  async plainRange(path, from, to, { size, k, signal } = {}) {
+    signal?.throwIfAborted()
+    const mount = this.mounts[path.split("/")[2]]
+    if (mount) return mount.plainRange(path, from, to, { size, k, signal })
+    const raw = k ? b64u.dec(k) : await this.headerKey(path, { signal })
+    signal?.throwIfAborted()
+    const bytes = await this.decryptRange(raw, this.sealedLen(size), from, to, (a, b) => this.cipherRead(path, a, b, { signal }))
+    signal?.throwIfAborted()
+    return bytes
   },
   // Sealed body → plaintext, one 64 KiB frame at a time. Last frame is told by `size`, not end-of-stream.
   decryptStream(body, fileKeyRaw, size) {
@@ -1050,27 +1150,6 @@ export const drive = {
         if (fill) ctl.enqueue(await dec(buf.subarray(0, fill), true))
       },
     }))
-  },
-  async plainBlob(path, { size, k, type = "", onProgress, signal } = {}) {
-    const mount = this.mounts[path.split("/")[2]]
-    if (mount) return mount.plainBlob(path, { size, k, type, onProgress, signal })
-    if (this.nativeStore() || size == null) {
-      const bytes = await this.get(path)
-      onProgress?.(bytes.length, bytes.length)
-      return new Blob([bytes], { type })
-    }
-    const WIN = 2 << 20
-    const parts = []
-    let got = 0
-    while (got < size) {
-      if (signal?.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" })
-      const chunk = await this.plainRange(path, got, Math.min(size, got + WIN), { size, k })
-      if (!chunk.length) break
-      parts.push(chunk)
-      got += chunk.length
-      onProgress?.(got, size)
-    }
-    return new Blob(parts, { type })
   },
   // Raw file key out of a DRV1 head (first 64 bytes suffice).
   async unwrapKey(buf, wrap = this.mk) {
@@ -1122,12 +1201,15 @@ export const drive = {
     const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"])
     return new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: k, iterations: 200_000 }, base, 256))
   },
-  // File key without the download: Range GET of the 64-byte head (bridge stores have no Range).
-  async headerKey(path) {
-    if (this.nativeStore()) return this.unwrapKey(await this.rawGet(path))
-    const r = await fetch(await this.url("GET", path), { headers: { range: "bytes=0-63" } })
-    if (!r.ok) throw Object.assign(new Error(`GET ${path}: ${r.status}`), { status: r.status })
-    return this.unwrapKey(new Uint8Array(await r.arrayBuffer()))
+  // File key without the download: Range GET of the 64-byte head, or the share manifest's raw key.
+  async headerKey(path, { signal } = {}) {
+    signal?.throwIfAborted()
+    const mount = this.mounts[path.split("/")[2]]
+    if (mount) return mount.headerKey(path, { signal })
+    if (this.link) return this.linkKey(path)
+    const raw = await this.unwrapKey(await this.cipherRead(path, 0, 64, { signal }))
+    signal?.throwIfAborted()
+    return raw
   },
   // Rewrite the manifest and the ACL for the share's current id set (paths relative to the
   // share root). Keys come from the entry (journaled at upload), else /.keys (compacted),
@@ -1211,7 +1293,7 @@ export const drive = {
   // Each mount is a reader drive on the link's origin.
   mounts: {}, // id → reader drive; get() routes mounted ids there
   async mountShare(host, sid, key, password = "") {
-    const r = Object.assign(Object.create(this), { token: null, mk: null, origin: host, link: null, mounts: {}, _signQ: null })
+    const r = Object.assign(Object.create(this), { token: null, mk: null, storeInfo: null, origin: host, link: null, mounts: {}, _signQ: null, _caps: null, _pauseUntil: 0 })
     await r.openShare(sid, key, password)
     return r
   },

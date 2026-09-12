@@ -108,6 +108,19 @@ function samplesOf(buf, stbl) {
 
 function hex2(n) { return n.toString(16).padStart(2, "0") }
 
+function aacObjectType(buf, stsd) {
+  const esds = find(buf, "esds", stsd.o, stsd.o + stsd.size)
+  if (!esds) return 2
+  const bytes = buf.subarray(esds.o + esds.hdr + 4, esds.o + esds.size)
+  for (let i = 0; i + 2 < bytes.length; i++) {
+    if (bytes[i] !== 5) continue // DecoderSpecificInfo
+    let j = i + 1, n = 0
+    for (;;) { n = (n << 7) | (bytes[j] & 0x7f); if (!(bytes[j++] & 0x80) || j >= bytes.length) break }
+    if (j < bytes.length) return bytes[j] >> 3
+  }
+  return 2
+}
+
 function codecOf(buf, stsd) {
   if (!stsd) return null
   const [a, z] = payload(buf, stsd)
@@ -127,6 +140,7 @@ function codecOf(buf, stsd) {
     const prefix = entry.type === "hev1" ? "hev1" : "hvc1"
     return { codec: `${prefix}.${space}.${idc}.${tier ? "H" : "L"}${level}.B0`, description: buf.slice(p, hvcC.o + hvcC.size) }
   }
+  if (entry.type === "mp4a" || entry.type === "enca") return { codec: `mp4a.40.${aacObjectType(buf, stsd)}` }
   return { codec: entry.type }
 }
 export function videoTrack(buf) {
@@ -158,4 +172,211 @@ export function pickThumbs(track, n) {
   const sync = track.sync.length ? track.sync : track.samples.map((s) => s.i)
   const idx = n <= 1 ? [sync[0]] : Array.from({ length: n }, (_, i) => sync[Math.round(i * (sync.length - 1) / (n - 1))])
   return [...new Set(idx)].map((i) => track.samples[i]).filter(Boolean)
+}
+
+function full(buf, b) { return b.o + b.hdr + 4 } // after version+flags
+
+function stts(buf, stbl, n) {
+  const b = find(buf, "stts", ...payload(buf, stbl))
+  const out = Array(n).fill(1)
+  if (!b) return out
+  const p = full(buf, b), count = u32(buf, p)
+  let i = 0
+  for (let e = 0; e < count && i < n; e++) {
+    const c = u32(buf, p + 4 + e * 8), d = u32(buf, p + 8 + e * 8)
+    for (let k = 0; k < c && i < n; k++) out[i++] = d
+  }
+  return out
+}
+
+function ctts(buf, stbl, n) {
+  const b = find(buf, "ctts", ...payload(buf, stbl))
+  const out = Array(n).fill(0)
+  if (!b) return out
+  const ver = buf[b.o + b.hdr], p = full(buf, b), count = u32(buf, p)
+  let i = 0
+  for (let e = 0; e < count && i < n; e++) {
+    const c = u32(buf, p + 4 + e * 8)
+    const d = ver === 1 ? i32(buf, p + 8 + e * 8) : u32(buf, p + 8 + e * 8)
+    for (let k = 0; k < c && i < n; k++) out[i++] = d
+  }
+  return out
+}
+
+const i32 = (b, o) => (b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]
+
+function mdhd(buf, mdia) {
+  const b = find(buf, "mdhd", ...payload(buf, mdia))
+  if (!b) return { timescale: 1, duration: 0 }
+  const ver = buf[b.o + b.hdr], p = full(buf, b)
+  if (ver === 1) return { timescale: u32(buf, p + 16), duration: u32(buf, p + 20) * 0x100000000 + u32(buf, p + 24) }
+  return { timescale: u32(buf, p + 8), duration: u32(buf, p + 12) }
+}
+
+function tkhdId(buf, trak) {
+  const b = find(buf, "tkhd", ...payload(buf, trak))
+  if (!b) return 1
+  const ver = buf[b.o + b.hdr], p = full(buf, b)
+  return u32(buf, p + (ver === 1 ? 16 : 8))
+}
+
+function timedSamples(buf, stbl) {
+  const samples = samplesOf(buf, stbl)
+  const durs = stts(buf, stbl, samples.length)
+  const offs = ctts(buf, stbl, samples.length)
+  const sync = stss(buf, stbl)
+  const keys = sync ? new Set(sync) : null
+  let dts = 0
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i]
+    s.dur = durs[i]
+    s.dts = dts
+    s.cts = dts + offs[i]
+    s.sync = keys ? keys.has(i) : true
+    dts += durs[i]
+  }
+  return samples
+}
+
+// Every audio and video track with a sample table. Offsets stay file-absolute.
+export function movie(buf) {
+  let src = buf
+  let moov = fourcc(buf, 4) === "moov" ? boxes(buf)[0] : find(buf, "moov")
+  if (!moov) {
+    const slice = extractMoov(buf)
+    if (!slice) return null
+    src = slice
+    moov = boxes(slice)[0]
+  }
+  if (!moov) return null
+  const tracks = []
+  for (const trak of boxes(src, moov.o + moov.hdr, moov.o + moov.size).filter((b) => b.type === "trak")) {
+    const mdia = find(src, "mdia", trak.o, trak.o + trak.size)
+    if (!mdia) continue
+    const hdlr = find(src, "hdlr", mdia.o, mdia.o + mdia.size)
+    const kind = hdlr ? fourcc(src, hdlr.o + hdlr.hdr + 8) : ""
+    const type = kind === "vide" ? "video" : kind === "soun" ? "audio" : null
+    if (!type) continue
+    const stbl = find(src, "stbl", mdia.o, mdia.o + mdia.size)
+    if (!stbl) continue
+    const samples = timedSamples(src, stbl)
+    if (!samples.length) continue
+    const stsd = find(src, "stsd", stbl.o, stbl.o + stbl.size)
+    const codec = codecOf(src, stsd)
+    const media = mdhd(src, mdia)
+    tracks.push({
+      id: tkhdId(src, trak),
+      type,
+      timescale: media.timescale,
+      duration: media.duration || (samples.at(-1).dts + samples.at(-1).dur),
+      codec: codec?.codec,
+      description: codec?.description,
+      samples,
+      stsd,
+      trak,
+      mdia,
+      src,
+    })
+  }
+  if (!tracks.length) return null
+  const duration = Math.max(...tracks.map((t) => t.duration / t.timescale))
+  return { duration, tracks, src }
+}
+
+const enc = new TextEncoder()
+function u32b(n) { return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255] }
+function u16b(n) { return [(n >>> 8) & 255, n & 255] }
+export function concat(parts) {
+  const list = parts.flatMap((p) => (p instanceof Uint8Array ? [p] : [Uint8Array.from(p)]))
+  const n = list.reduce((s, p) => s + p.length, 0)
+  const out = new Uint8Array(n)
+  let o = 0
+  for (const p of list) { out.set(p, o); o += p.length }
+  return out
+}
+function box(type, data) {
+  const payload = data instanceof Uint8Array ? data : concat(data)
+  const out = new Uint8Array(8 + payload.length)
+  out.set(u32b(out.length), 0)
+  out.set(enc.encode(type), 4)
+  out.set(payload, 8)
+  return out
+}
+function fullBox(type, flags, data) {
+  return box(type, concat([new Uint8Array([0, (flags >> 16) & 255, (flags >> 8) & 255, flags & 255]), data]))
+}
+function fullBoxVer(type, ver, flags, data) {
+  return box(type, concat([new Uint8Array([ver, (flags >> 16) & 255, (flags >> 8) & 255, flags & 255]), data]))
+}
+
+function emptyTable(type, extra = []) {
+  return fullBox(type, 0, concat([u32b(0), extra]))
+}
+
+
+function slice(buf, b) { return b ? buf.subarray(b.o, b.o + b.size) : null }
+
+function minfOf(track) {
+  const stsd = slice(track.src, track.stsd) || emptyTable("stsd")
+  const stbl = box("stbl", concat([stsd, emptyTable("stts"), emptyTable("stsc"), fullBox("stsz", 0, concat([u32b(0), u32b(0)])), emptyTable("stco")]))
+  const kind = track.type === "video" ? box("vmhd", concat([new Uint8Array([0, 0, 0, 1]), new Uint8Array(8)])) : box("smhd", concat([new Uint8Array(4), new Uint8Array(4)]))
+  const dref = fullBox("dref", 0, concat([u32b(1), box("url ", new Uint8Array([0, 0, 0, 1]))]))
+  return box("minf", concat([kind, box("dinf", dref), stbl]))
+}
+
+function mdiaOf(track) {
+  const src = track.src, mdia = track.mdia
+  const mdhdBox = slice(src, find(src, "mdhd", mdia.o, mdia.o + mdia.size)) || fullBox("mdhd", 0, concat([u32b(0), u32b(0), u32b(track.timescale), u32b(0), u16b(0x55c4), u16b(0)]))
+  const hdlr = slice(src, find(src, "hdlr", mdia.o, mdia.o + mdia.size)) || fullBox("hdlr", 0, concat([u32b(0), enc.encode(track.type === "video" ? "vide" : "soun"), new Uint8Array(12)]))
+  return box("mdia", concat([mdhdBox, hdlr, minfOf(track)]))
+}
+
+function tkhdOf(track) {
+  const src = track.src, trak = track.trak
+  const tkhd = slice(src, find(src, "tkhd", trak.o, trak.o + trak.size))
+  if (tkhd) return tkhd
+  const matrix = concat([u32b(0x10000), u32b(0), u32b(0), u32b(0), u32b(0x10000), u32b(0), u32b(0), u32b(0), u32b(0x40000000)])
+  return fullBox("tkhd", 3, concat([u32b(0), u32b(0), u32b(track.id), u32b(0), u32b(0), new Uint8Array(8), u16b(0), u16b(0), u16b(track.type === "audio" ? 0x0100 : 0), u16b(0), matrix, u32b(0), u32b(0)]))
+}
+
+export function initSegment(tracks) {
+  const next = Math.max(...tracks.map((t) => t.id)) + 1
+  const matrix = concat([u32b(0x10000), u32b(0), u32b(0), u32b(0), u32b(0x10000), u32b(0), u32b(0), u32b(0), u32b(0x40000000)])
+  const mvhd = fullBox("mvhd", 0, concat([u32b(0), u32b(0), u32b(1000), u32b(0), u32b(0x10000), u16b(0x0100), u16b(0), new Uint8Array(8), matrix, new Uint8Array(24), u32b(next)]))
+  const traks = tracks.map((t) => box("trak", concat([tkhdOf(t), mdiaOf(t)])))
+  const trex = tracks.map((t) => fullBox("trex", 0, concat([u32b(t.id), u32b(1), u32b(0), u32b(0), u32b(0)])))
+  const moov = box("moov", concat([mvhd, ...traks, box("mvex", concat(trex))]))
+  const ftyp = box("ftyp", concat([enc.encode("isom"), u32b(0), enc.encode("isom"), enc.encode("iso5"), enc.encode("iso6"), enc.encode("mp41")]))
+  return concat([ftyp, moov])
+}
+
+export function mediaSegment(track, samples, payload, seq) {
+  const flags = 0x000001 | 0x000100 | 0x000200 | 0x000400 | 0x000800 // offset, duration, size, flags, cto
+  const trunBody = [u32b(samples.length), u32b(0)] // data_offset patched after moof size is known
+  for (const s of samples) {
+    trunBody.push(u32b(s.dur), u32b(s.size), u32b(s.sync ? 0x02000000 : 0x01010000), u32b(s.cts - s.dts))
+  }
+  const tfhd = fullBox("tfhd", 0x020000, u32b(track.id))
+  const dts = samples[0].dts
+  const tfdt = fullBoxVer("tfdt", 1, 0, concat([u32b(Math.floor(dts / 0x100000000)), u32b(dts >>> 0)]))
+  const trun = fullBoxVer("trun", 1, flags, concat(trunBody))
+  const traf = box("traf", concat([tfhd, tfdt, trun]))
+  const mfhd = fullBox("mfhd", 0, u32b(seq))
+  const moof = box("moof", concat([mfhd, traf]))
+  const dataOffset = moof.length + 8
+  moof[moof.length - trun.length + 16] = (dataOffset >>> 24) & 255
+  moof[moof.length - trun.length + 17] = (dataOffset >>> 16) & 255
+  moof[moof.length - trun.length + 18] = (dataOffset >>> 8) & 255
+  moof[moof.length - trun.length + 19] = dataOffset & 255
+  return concat([moof, box("mdat", payload)])
+}
+
+export function sampleAt(track, time) {
+  const ticks = time * track.timescale
+  let at = 0
+  for (const s of track.samples) {
+    if (s.cts > ticks) break
+    if (track.type !== "video" || s.sync) at = s.i
+  }
+  return at
 }
