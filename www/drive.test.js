@@ -334,3 +334,50 @@ test("share: reader follows a prefix share until revoke", async () => {
     drive.lock()
   }
 })
+
+test("url reuses a cap until e=, sign ignores abort", async () => {
+  const real = globalThis.fetch
+  const calls = []
+  drive.origin = ""
+  drive.token = "t"
+  drive._caps = null
+  globalThis.fetch = async (url) => {
+    calls.push(String(url))
+    const e = Date.now() + 300_000
+    return new Response(JSON.stringify({ url: `/o/x?m=GET&e=${e}&s=1` }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  try {
+    const a = new AbortController()
+    const u1 = await drive.url("GET", "/t/a")
+    const u2 = await drive.url("GET", "/t/a", { signal: a.signal })
+    a.abort()
+    const u3 = await drive.url("GET", "/t/a")
+    expect(u1).toBe(u2)
+    expect(u2).toBe(u3)
+    expect(calls.filter((u) => u.includes("/sign")).length).toBe(1)
+    await drive.url("GET", "/t/b")
+    expect(calls.filter((u) => u.includes("/sign")).length).toBe(2)
+  } finally {
+    globalThis.fetch = real
+    drive.lock()
+  }
+})
+
+test("authorizer 500 pauses further api calls", async () => {
+  const real = globalThis.fetch
+  let n = 0
+  drive.origin = ""
+  drive.token = "t"
+  globalThis.fetch = async () => {
+    n++
+    return new Response(JSON.stringify({ error: "no" }), { status: 500, headers: { "content-type": "application/json" } })
+  }
+  try {
+    await expect(drive.api("/ls")).rejects.toMatchObject({ status: 500 })
+    await expect(drive.api("/ls")).rejects.toMatchObject({ status: 503 })
+    expect(n).toBe(1)
+  } finally {
+    globalThis.fetch = real
+    drive.lock()
+  }
+})

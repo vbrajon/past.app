@@ -2,7 +2,7 @@
 // registry, takes core's state and services from its exports. Delete this file's <script> in index.html and the
 // page boots without a Photos app.
 import { drive } from "../drive.js"
-import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, dispatch, esc, flushMeta, framed, genThumb, genVideoThumb, listThumbs, loadThumb, phOf, phUrl, register, render, searchBar, stageMeta, state, thumbBytes, thumbCache, thumbOnlyBytes, tint, warmThumbs, wide } from "../app.js"
+import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, dispatch, esc, flushMeta, framed, genThumb, genVideoThumb, listThumbs, loadThumb, phOf, phUrl, register, render, searchBar, stageMeta, state, thumbBytes, thumbCache, thumbOnlyBytes, tint, wide } from "../app.js"
 
 
 function photoMonths(entries) {
@@ -109,9 +109,23 @@ function fillPhotoWindow() {
 
 function paintPhotos(main) {
   const ph = photos()
+  const previous = main.querySelector("#scroller")
+  let scrollTop = previous?.scrollTop || 0
+  let anchor = null
+  if (scrollTop) {
+    const top = previous.getBoundingClientRect().top
+    // Keep a surviving visible photo in place, even when newer rows arrive above it.
+    for (const tile of previous.querySelectorAll(".th")) {
+      const rect = tile.getBoundingClientRect()
+      const photo = ph.byId.get(tile.dataset.id)
+      if (rect.bottom > top && photo) {
+        anchor = { photo, offset: rect.top - top }
+        break
+      }
+    }
+  }
   const y0 = ph.years[0] || ""
-  lastScroll = 0
-  document.querySelector(".root")?.classList.remove("away")
+  if (!previous) document.querySelector(".root")?.classList.remove("away")
   main.innerHTML = `<div class="photos">
     <div class="view" id="scroller">${ph.months.map((mo) => `<div data-label="${esc(mo.label)}" data-n="${mo.items.length}">
       <div class="mosaic p"></div>
@@ -141,14 +155,24 @@ function paintPhotos(main) {
     if (e.pointerType === "mouse") rest()
     else setTimeout(rest, 700)
   })
-  requestAnimationFrame(() => { fillPhotoWindow(); onPhotoScroll(scroller) })
+  // Size every month before restoring: empty virtual sections cannot hold scrollTop.
+  if (previous) {
+    const cols = photoCols()
+    const tile = (scroller.clientWidth - 2 * (cols - 1)) / cols
+    let y = parseFloat(getComputedStyle(scroller).paddingTop)
+    for (const section of scroller.children) {
+      const month = ph.monthByLabel.get(section.dataset.label)
+      const height = monthHeight(month.items.length, tile, cols)
+      section.style.height = height + "px"
+      const index = anchor ? month.items.indexOf(anchor.photo) : -1
+      if (index !== -1) scrollTop = y + Math.floor(index / cols) * (tile + 2) - anchor.offset
+      y += height
+    }
+    scroller.scrollTop = scrollTop
+  }
+  lastScroll = scroller.scrollTop
+  onPhotoScroll(scroller)
   performance.mark("photos:grid")
-  listThumbs().then(() => warmThumbs()).then(() => backfillThumbs()).catch(() => {})
-  setTimeout(() => app.kick?.(), 8000)
-  // Desktop: the full text stack takes ~3.5 s to warm (tokenizer parse, 172 MB
-  // session, shader compile) — opening the gallery is intent enough to start.
-  // Shells and phone browsers stay lazy (RAM) and warm at search-bar open instead.
-  if (seek?.enabled() && !seek.lean()) setTimeout(() => seek.warmText?.(), 1500)
 }
 
 function railLabel(year, ph) {
@@ -297,7 +321,7 @@ function sweep() {
   }
 }
 function enqueueThumb(el, p) {
-  if (!p || p.url || p._q) return
+  if (!p || p.url || p._q || (p._until > Date.now()) || drive._pauseUntil > Date.now()) return
   p._q = true
   thumbQ.push([el, p])
   pumpThumbs()
@@ -306,40 +330,43 @@ function pumpThumbs() {
   while (thumbActive < 8 && thumbQ.length) {
     const [el, p] = thumbQ.shift()
     thumbActive++
-    loadThumb(el, p).catch(() => { p._q = false }).finally(() => { thumbActive--; pumpThumbs() })
+    loadThumb(el, p).catch((e) => {
+      p._q = false
+      if (e?.status === 429 || e?.status === 500 || e?.status === 503) p._until = Date.now() + 30_000
+    }).finally(() => { thumbActive--; pumpThumbs() })
   }
 }
 setInterval(() => (pendingThumbs.size) && sweep(), 500)
 
 // Idle backfill: one /ls of t/ names the missing thumbs; regenerate them one at a
 // time (each PUT is permanent for every device — the 404 storm shrinks to zero).
-let backfillBusy = false
 async function backfillThumbs() {
-  if (backfillBusy || !drive.mk || document.hidden) return
+  if (backfillBusy || thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) return
+  if (drive._pauseUntil > Date.now()) return
   backfillBusy = true
   try {
     const have = await listThumbs()
+    if (thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) return
     const missing = [...photos().byId.values()].filter((p) => (p.image || p.video) && !have.has(p.o) && !p._noThumb)
     let minted = 0
     for (const p of missing) {
-      if (!drive.mk || document.hidden) return
-      while (document.querySelector(".lightbox")) {
-        await new Promise((r) => setTimeout(r, 1000))
-        if (!drive.mk || document.hidden) return
-      }
+      if (thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) break
       try {
         const bytes = p.video ? await genVideoThumb(p) : await genThumb(p)
         if (!bytes) { p._noThumb = true; continue }
         have.add(p.o)
         const cache = await thumbCache()
         cache?.put(`/t/${p.o}`, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
-        if (++minted % 32 === 0) kickSeek()
-      } catch { p._noThumb = true }
+        if (++minted % 32 === 0 && !document.querySelector(".lightbox")) kickSeek()
+      } catch (e) {
+        if (e?.status === 429 || e?.status === 500 || e?.status === 503) break
+        p._noThumb = true
+      }
       await new Promise((r) => setTimeout(r, 200))
     }
-    if (minted) kickSeek()
+    if (minted && !document.querySelector(".lightbox")) kickSeek()
     for (const p of [...photos().byId.values()].filter((x) => (x.image || x.video) && !x.ph && have.has(x.o))) {
-      if (!drive.mk || document.hidden) return
+      if (thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) break
       try {
         const bmp = await createImageBitmap(new Blob([await thumbBytes(p)]))
         stageMeta(p.id, { ph: phOf(bmp) })
@@ -412,7 +439,7 @@ function schedulePhotoSeek() {
     try {
       const ids = await seek.search(q, 60)
       if (!ids || state.app !== "photos" || (state.pq || "").trim() !== q) return
-      photoSeek = { q, ids: ids.filter((id) => findPhoto(id)?.image) }
+      photoSeek = { q, ids: ids.filter((id) => findPhoto(id)) }
       paintSeekPane()
     } catch (e) {
       if (state.app !== "photos" || (state.pq || "").trim() !== q) return
@@ -466,46 +493,15 @@ function paintSeekPane() {
   sweepSoon()
 }
 
-// Same-time neighbours: cheap filmstrip when a video has no seek vector. No model, no decode.
+// One similarity ranking per viewer target, after the optional index has loaded.
 let lookOff = false
-let lookTimer = 0
-let lookTick = 0
-function nearbyIds(id, k = 24) {
-  const me = findPhoto(id)
-  if (!me) return []
-  const t = me.t || me.mtime || 0
-  return [...photos().byId.values()].filter((p) => p.id !== id)
-    .sort((a, b) => Math.abs((a.t || a.mtime || 0) - t) - Math.abs((b.t || b.mtime || 0) - t))
-    .slice(0, k).map((p) => p.id)
-}
-function lookIds(id) {
-  const near = nearbyIds(id, 48)
-  const sim = seek?.enabled() ? seek.similar(id, 48).filter((x) => findPhoto(x)) : []
-  return [...new Set([...sim, ...near])].filter((x) => x !== id)
-}
-function paintLook(overlay, id, ids) {
-  ids = [...new Set(ids)].filter((x) => x !== id && findPhoto(x))
-  if (!ids.length || !overlay.isConnected) return
+const lookRequests = new WeakMap()
+function paintLook(overlay, id, ids, status = "No similar photos or videos") {
+  ids = ids.filter((x) => x !== id && findPhoto(x))
   overlay.querySelector(".look")?.remove()
-  overlay.insertAdjacentHTML("beforeend", `<div class="look${lookOff ? " off" : ""}"><button class="grab" type="button" aria-label="Similar"></button><div class="similar">${ids.map((x) => tileHTML(findPhoto(x))).join("")}</div></div>`)
+  overlay.insertAdjacentHTML("beforeend", `<div class="look${lookOff ? " off" : ""}"><button class="grab" type="button" aria-label="Similar"></button><div class="similar">${ids.length ? ids.map((x) => tileHTML(findPhoto(x))).join("") : `<div class="similar-status" role="status">${esc(status)}</div>`}</div></div>`)
   bindLook(overlay)
   sweepSoon()
-}
-function startLook(overlay, id) {
-  lookTick = 0
-  const paint = () => {
-    const ids = lookIds(id)
-    const n = 24
-    const shown = ids.length <= n ? ids : [...ids, ...ids].slice((lookTick * 8) % ids.length, (lookTick * 8) % ids.length + n)
-    paintLook(overlay, id, shown)
-  }
-  paint()
-  clearInterval(lookTimer)
-  lookTimer = setInterval(() => {
-    if (!overlay.isConnected) { clearInterval(lookTimer); return }
-    lookTick++
-    paint()
-  }, 8000)
 }
 function bindLook(overlay) {
   const grab = overlay.querySelector(".look .grab")
@@ -581,11 +577,26 @@ const app = {
     photoSeek = { q: "", ids: [] }
     dispatch({ type: "pq", value: null })
   },
-  lightbox(overlay, id) {
-    startLook(overlay, id)
+  async lightbox(overlay, id, video, signal) {
+    const request = {}
+    lookRequests.set(overlay, request)
+    const current = () => !signal?.aborted && overlay.isConnected && overlay.dataset.id === id && lookRequests.get(overlay) === request
+    if (!current()) return
+    paintLook(overlay, id, [], "Loading similar…")
+    try {
+      const index = await seekReady
+      if (!current()) return
+      if (!index) { paintLook(overlay, id, [], "Similar unavailable"); return }
+      await index.load()
+      if (!current()) return
+      if (!index.count()) { paintLook(overlay, id, [], "Nothing indexed yet"); return }
+      if (!index.has(id)) { paintLook(overlay, id, [], "Not indexed yet"); return }
+      paintLook(overlay, id, index.similar(id, 24))
+    } catch {
+      if (current()) paintLook(overlay, id, [], "Could not load similar")
+    }
   },
 }
-register("photos", app)
 
 // --- seek: on-device semantic photo search (encrypted index, SigLIP2 in the browser or the shell) ---
 // Loads seek.js and decorates the app. Delete this block or the file: the search pane keeps
@@ -593,7 +604,7 @@ register("photos", app)
 
 // Dynamic import ON PURPOSE: seek.js is a deletable layer — a static import
 // would crash this app when the file is removed; this one just degrades.
-import("./seek.js").then((m) => {
+const seekReady = import("./seek.js").then((m) => {
   seek = m.seek
   seek.onchange = () => {
     if (state.palette) render() // the palette's commands follow the index (Enable, Index N now)
@@ -606,16 +617,11 @@ import("./seek.js").then((m) => {
     : !seek.enabled() ? [{ name: "Enable photo search", act: "seek-on" }]
     : drive.nativeKind() === "ios" && seekPending() ? [{ name: `Index ${seekPending()} photos now`, act: "seek-index-now" }] : []
   app.flags = () => ({ seek: seek.enabled() }) // publishDisk: the shells' background tasks honour the opt-in
-  app.lightbox = (overlay, id) => {
-    startLook(overlay, id)
-    if (!seek.enabled()) return
-    seek.load().then(() => {
-      if (overlay.isConnected && overlay.dataset.id === id) startLook(overlay, id)
-    }).catch(() => {})
-  }
   if (state.pq) seekOn() // a ?q= scene painted before this module loaded
   setInterval(kickSeek, 300_000) // pick up freshly minted thumbs; no-op while busy or hidden
-}).catch(() => {})
+  return seek
+}).catch(() => null)
+register("photos", app)
 // The iOS and Mac shells index natively (ios/Drive/Index.swift): the iPhone on the charger, the Mac while idle; the palette can start it now.
 // Progress is polled from the shell; the chunks it writes fold in through the usual sync kicks.
 function seekPending() {
@@ -653,7 +659,7 @@ function paintSeekBadge() {
 }
 function kickSeek() {
   if (!drive.mk) return // sync self-gates: it adopts account-wide opt-in from existing chunks
-  seek.sync([...photos().byId.values()].filter((p) => p.image), (id) => thumbOnlyBytes(findPhoto(id))).catch(() => {})
+  seek.sync([...photos().byId.values()].filter((p) => p.image || p.video), (id) => thumbOnlyBytes(findPhoto(id))).catch(() => {})
 }
 // Search asked for (palette command, ?q= scene): flag on, downloads start (`sync` orders them), pending query runs.
 function seekOn() {

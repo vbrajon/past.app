@@ -1,5 +1,6 @@
 import { BASE, drive } from "./drive.js"
 import { pickThumbs, videoTrack } from "./mp4.js"
+import { playBlob, playStream, videoType } from "./video.js"
 
 export const IMAGE = /\.(jpe?g|png|gif|webp|heic|heif|tiff?|bmp)$/i
 export const VIDEO = /\.(mov|mp4|m4v|avi)$/i
@@ -28,10 +29,17 @@ const healthReady = fetch(`${BASE}/health`).then((r) => r.json()).then((h) => {
 // bool (consumed), input(e), escape(), extra() → after every shell paint,
 // commands() → palette entries, warm() → the palette is about to open,
 // sheet(s) → html for its own sheet kinds, find(id) → photo record, tick() → after each sync tick,
-// flags() → page-side state the shells honour (publishDisk, with the journal version the File Provider pulls from), lightbox(overlay, id, video) → adds to the viewer.
+// flags() → page-side state the shells honour (publishDisk, with the journal version the File Provider pulls from), lightbox(overlay, id, video, signal) → adds to the viewer; `signal` aborts when it closes.
 const apps = {}
 // A module the page loads after this one (a hosting layer's, never named here) registers the same way.
 const urlApp = () => (location.pathname.slice(BASE.length).replace(/\/$/, "") || "/").slice(1)
+// The URL names the open app from the first paint on — a refresh of /photos never paints Files on
+// the way. A segment no module claims is kept (its module may still be loading) until § boot
+// reports every one of them in; `pending` is what the shell paints meanwhile.
+const routeApp = () => {
+  const name = urlApp()
+  return !name || name === "drive" || name.startsWith("s/") ? "files" : name
+}
 function syncUrl() {
   const have = urlApp(), at = !have || have === "files" || have === "drive" ? "" : have
   const want = state.app === "files" ? "" : state.app
@@ -40,9 +48,16 @@ function syncUrl() {
 }
 export function register(name, app) {
   apps[name] = app
-  // Modules register after § boot ran: the URL's app (…/photos) takes the screen now, whatever painted meanwhile.
-  if (name === urlApp()) state.app = name
   if (state.app === name) painted.app = ""
+  render()
+}
+// Every module script has run: a URL naming no app is a dead address, and Files answers it.
+function settleApps() {
+  appsSettled = true
+  if (state.app === "files" || apps[state.app]) { render(); return }
+  state.app = "files"
+  state.path = "/"
+  history.replaceState(null, "", `${BASE}/` + location.search + location.hash)
   render()
 }
 const flags = () => Object.assign({ version: driveVersion }, ...Object.values(apps).map((a) => a.flags?.()))
@@ -53,7 +68,7 @@ export const state = {
   code: bootCode || "",
   canPasskey: false,
   creds: HEALTH.creds ?? 0,
-  app: "files", // the URL's app, resolved as its module registers
+  app: routeApp(), // the URL names it; its module registers under that name
   path: "/",
   sel: "", // selected file id — wide Files preview pane
   palette: false,
@@ -70,7 +85,7 @@ let unlocking = false
 let nativeMiss = false
 const $app = document.getElementById("app")
 export const painted = { shell: "", app: "", path: "", sel: "", pal: null, query: "", entries: null }
-window.addEventListener("drive-lock", () => dispatch({ type: "session", session: "locked" }))
+window.addEventListener("drive-lock", () => { closePhoto(); dispatch({ type: "session", session: "locked" }) }) // an open video keeps reading otherwise
 matchMedia("(min-width: 768px)").addEventListener("change", () => { painted.app = ""; render() }) // phone ↔ wide: columns appear or fold
 
 export function wide() {
@@ -284,12 +299,15 @@ function paintShell() {
 
   paintChrome($app.querySelector(".hdr"))
   const main = $app.querySelector("#main")
-  if (painted.app !== state.app || (state.app === "files" && (painted.path !== state.path || painted.sel !== state.sel)) || painted.entries !== state.entries) {
-    painted.app = state.app
+  const paint = apps[state.app]?.paint ?? (state.app === "files" ? paintFiles : null)
+  if (painted.app !== state.app || !paint || (state.app === "files" && (painted.path !== state.path || painted.sel !== state.sel)) || painted.entries !== state.entries) {
+    painted.app = paint ? state.app : ""
     painted.path = state.path
     painted.sel = state.sel
     painted.entries = state.entries
-    ;(apps[state.app]?.paint ?? paintFiles)(main)
+    // No module under this name yet: its script is still loading (settleApps decides when it never comes).
+    if (paint) paint(main)
+    else main.innerHTML = `<div class="view" role="status"></div>`
   }
   paintPalette($app.querySelector("#overlay"))
   paintSheet($app.querySelector("#sheet"))
@@ -848,19 +866,6 @@ export async function thumbOnlyBytes(p) {
   cache?.put(key, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
   return bytes
 }
-// Existing t/ into the device cache: one /ls, signs batched 256, four GETs in flight.
-export async function warmThumbs() {
-  const have = [...await listThumbs()]
-  const cache = await thumbCache()
-  let i = 0
-  await Promise.all(Array.from({ length: Math.min(4, have.length) }, async () => {
-    while (i < have.length) {
-      const o = have[i++]
-      if (cache && await cache.match(`/t/${o}`).catch(() => null)) continue
-      await thumbOnlyBytes({ o }).catch(() => {})
-    }
-  }))
-}
 export async function thumbBytes(p) {
   const got = await thumbOnlyBytes(p)
   if (got) return got
@@ -888,15 +893,15 @@ async function scaleBlob(bmp, max, quality) {
   return canvas.convertToBlob({ type: "image/jpeg", quality })
 }
 const videoIdx = new Map()
-async function videoIndex(p) {
+async function videoIndex(p, signal) {
   if (videoIdx.has(p.o)) return videoIdx.get(p.o)
   if (p.size == null) return null
   const path = `/o/${p.o}`
   const headN = Math.min(p.size, 512 << 10)
-  const head = await drive.plainRange(path, 0, headN, { size: p.size, k: p.k })
+  const head = await drive.plainRange(path, 0, headN, { size: p.size, k: p.k, signal })
   let track = videoTrack(head)
   if (!track && p.size > headN) {
-    const tail = await drive.plainRange(path, Math.max(0, p.size - (2 << 20)), p.size, { size: p.size, k: p.k })
+    const tail = await drive.plainRange(path, Math.max(0, p.size - (2 << 20)), p.size, { size: p.size, k: p.k, signal })
     track = videoTrack(tail)
   }
   const idx = track ? { track, path } : null
@@ -915,12 +920,12 @@ async function decodeSample(codec, data) {
       const frame = await new Promise((res, rej) => {
         let done = false
         const dec = new VideoDecoder({
-          output: (f) => { if (!done) { done = true; res(f) } else f.close() },
+          output: (f) => { if (done) { f.close(); return } done = true; dec.close(); res(f) },
           error: (e) => { if (!done) { done = true; rej(e) } },
         })
         dec.configure(config)
         dec.decode(new EncodedVideoChunk({ type: "key", timestamp: 0, data }))
-        dec.flush().then(() => { if (!done) { done = true; res(null) } }).catch(rej)
+        dec.flush().then(() => { if (!done) { done = true; dec.close(); res(null) } }).catch(rej)
       })
       if (frame) return frame
     } catch {}
@@ -968,19 +973,23 @@ async function genVideoThumbNow(p) {
     return bytes
   } catch { return null }
 }
-async function videoStoryboard(p, n) {
+// The timeline strip: one keyframe per slot, read where it sits in the file. Runs beside
+// playback, so it yields between frames and stops the moment the viewer closes.
+async function videoStoryboard(p, n, signal, onSlot) {
   try {
-    const idx = await videoIndex(p)
-    if (!idx) return []
-    const urls = []
-    for (const s of pickThumbs(idx.track, n)) {
-      const data = await drive.plainRange(idx.path, s.off, s.off + s.size, { size: p.size, k: p.k })
+    const idx = await videoIndex(p, signal)
+    if (!idx) return
+    const slots = pickThumbs(idx.track, n)
+    for (let i = 0; i < slots.length; i++) {
+      if (signal?.aborted) return
+      const s = slots[i]
+      const data = await drive.plainRange(idx.path, s.off, s.off + s.size, { size: p.size, k: p.k, signal })
       const frame = await decodeSample(idx.track.codec, data)
       if (!frame) continue
-      urls.push(URL.createObjectURL(new Blob([await frameToJpeg(frame, 160)], { type: "image/jpeg" })))
+      if (signal?.aborted) { frame.close(); return }
+      onSlot(i, URL.createObjectURL(new Blob([await frameToJpeg(frame, 160)], { type: "image/jpeg" })))
     }
-    return urls
-  } catch { return [] }
+  } catch {}
 }
 // One JPEG from a frame the player already decoded — fallback when WebCodecs cannot.
 async function capturePoster(el, p) {
@@ -1001,27 +1010,21 @@ function why(e) {
   if (/DRV1/.test(s)) return "Couldn't open this video"
   return s || "Couldn't open"
 }
-function videoType(name) {
-  if (/\.mov$/i.test(name)) return "video/quicktime"
-  if (/\.m4v$/i.test(name)) return "video/x-m4v"
-  if (/\.avi$/i.test(name)) return "video/x-msvideo"
-  return "video/mp4"
-}
 const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`
-function paintScrub(bar, urls) {
-  if (!bar) return
-  const n = urls.length || (wide() ? 16 : 8)
-  const scrub = bar.querySelector(".scrub")
-  if (!scrub) return
-  if (!urls.length && scrub.children.length) return
+// The strip is laid out empty at once; each keyframe drops into its slot as it is decoded.
+function paintScrub(bar, n) {
+  const scrub = bar?.querySelector(".scrub")
+  if (!scrub) return null
   scrub.innerHTML = Array.from({ length: n }, (_, i) => `<button type="button" class="slot" data-i="${i}"></button>`).join("")
-  urls.forEach((url, i) => {
+  return (i, url) => {
+    const slot = scrub.children[i]
+    if (!slot || slot.dataset.on) return
     const img = document.createElement("img")
     img.src = url
     img.alt = ""
-    scrub.children[i].append(img)
-    scrub.children[i].dataset.on = "1"
-  })
+    slot.append(img)
+    slot.dataset.on = "1"
+  }
 }
 function bindScrubVideo(overlay, v) {
   const bar = overlay.querySelector(".playbar")
@@ -1045,41 +1048,19 @@ function bindScrubVideo(overlay, v) {
     v.currentTime = ((Number(slot.dataset.i) + 0.5) / scrub.children.length) * v.duration
   })
 }
+// Playback starts on the first fragments and keeps reading behind the picture; a seek reads
+// where it lands. Only a codec MSE refuses falls back to the whole object (playStream says so).
 async function playVideo(overlay, id, e, name, warm, signal) {
   const p = { id, o: e.o, size: e.size, k: e.k, name }
   const live = () => overlay.isConnected && overlay.dataset.id === id && !signal?.aborted
   const bar = overlay.querySelector(".playbar")
-  paintScrub(bar, [])
-  videoStoryboard(p, wide() ? 16 : 8).then((urls) => { if (live()) paintScrub(bar, urls) })
-  if (!warm?.url) {
-    genVideoThumb(p).then(() => {
-      if (!p.url || !live()) return
-      const box = overlay.querySelector(".media")
-      if (!box || box.querySelector(".warm") || box.querySelector("video.on")) return
-      const img = document.createElement("img")
-      img.className = "warm"
-      img.alt = ""
-      img.src = p.url
-      box.prepend(img)
-    })
-  }
   const load = overlay.querySelector(".playbar .load")
-  const blob = await drive.plainBlob(`/o/${e.o}`, {
-    size: e.size,
-    k: e.k,
-    type: videoType(name),
-    signal,
-    onProgress: (got, n) => {
-      if (!live()) throw Object.assign(new Error("aborted"), { name: "AbortError" })
-      if (load && n) load.style.width = `${Math.min(100, (got / n) * 100)}%`
-    },
-  })
-  if (!live()) return
+  const slots = wide() ? 16 : 8
+  const fill = paintScrub(bar, slots)
   const v = document.createElement("video")
   v.playsInline = true
   v.setAttribute("playsinline", "")
-  if (warm?.url || p.url) v.poster = warm?.url || p.url
-  v.src = URL.createObjectURL(blob)
+  if (warm?.url) v.poster = warm.url
   v.onerror = () => { if (live()) alert(why(v.error)) }
   v.onloadeddata = () => {
     if (!live()) return
@@ -1087,13 +1068,31 @@ async function playVideo(overlay, id, e, name, warm, signal) {
     v.play().catch(() => {})
     bindScrubVideo(overlay, v)
     if (!warm?.url && !p.url) capturePoster(v, p)
-    if (load) load.style.width = "0"
   }
   v.addEventListener("click", (ev) => {
     ev.stopPropagation()
     if (v.paused) v.play().catch(() => {}); else v.pause()
   })
   overlay.querySelector(".media")?.append(v)
+  const progress = (got, n) => { if (load && n) load.style.width = `${Math.min(100, (got / n) * 100)}%` }
+  const opts = { path: `/o/${e.o}`, size: e.size, k: e.k, signal, onProgress: progress }
+  try {
+    try {
+      await playStream(v, opts)
+    } catch (err) {
+      if (!err?.fallback) throw err
+      if (!live()) return
+      // Not an MSE codec: the whole object, with the poster and the progress bar standing in.
+      await playBlob(v, { ...opts, type: videoType(name) })
+    }
+    if (!live()) return
+    if (load) load.style.width = "0"
+    // Keyframes for the strip only once the picture is up: playback reads first.
+    if (fill) void videoStoryboard(p, slots, signal, (i, url) => { if (live()) fill(i, url) })
+  } catch (err) {
+    if (err?.name === "AbortError" || !live()) return
+    alert(why(err))
+  }
 }
 
 // --- sync: poll the journal so every device converges; the app backs up photos and synced folders ---
@@ -1228,22 +1227,69 @@ async function saveIndex(entries, version) {
 
 // Journal carries the object keys (k, tk): a later share needs no head read. `h` = sha-256 of
 // the bytes: the identity behind every dedup (upload, import), computed once here if not given.
+// Thumbs (and search) land before the original: the grid is usable while /o/ is still going up.
+// k absent means the object is not there yet — open, share and free-up wait.
+function land(rec) {
+  const entries = { ...owned }
+  applyRec(entries, rec)
+  adopt(entries)
+}
+async function localThumb(bytes, path) {
+  let bmp
+  if (IMAGE.test(path)) bmp = await createImageBitmap(new Blob([bytes]))
+  else if (VIDEO.test(path)) {
+    const track = videoTrack(bytes)
+    const s = track && pickThumbs(track, 1)[0]
+    if (s && s.off + s.size <= bytes.length) {
+      const frame = await decodeSample(track.codec, bytes.subarray(s.off, s.off + s.size))
+      if (frame) {
+        const jpeg = await frameToJpeg(frame, 384)
+        bmp = await createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }))
+        const ph = phOf(bmp)
+        bmp.close()
+        return { ph, bytes: jpeg }
+      }
+    }
+    bmp = await videoBitmap(bytes)
+  } else return
+  const ph = phOf(bmp)
+  const t = await scaleBlob(bmp, 384, 0.7)
+  bmp.close()
+  return { ph, bytes: new Uint8Array(await t.arrayBuffer()) }
+}
+function videoBitmap(bytes) {
+  const v = document.createElement("video")
+  v.muted = true
+  v.playsInline = true
+  const url = URL.createObjectURL(new Blob([bytes]))
+  v.src = url
+  return new Promise((res, rej) => {
+    const done = (err, bmp) => { URL.revokeObjectURL(url); err ? rej(err) : res(bmp) }
+    const t = setTimeout(() => done(new Error("video")), 4000)
+    v.onloadeddata = () => createImageBitmap(v).then((bmp) => { clearTimeout(t); done(null, bmp) }, (e) => { clearTimeout(t); done(e) })
+    v.onerror = () => { clearTimeout(t); done(v.error || new Error("video")) }
+  })
+}
 async function saveObject(bytes, path, mtime, h = drive.hash(bytes)) {
   const id = drive.randId()
-  const k = await drive.put(`/o/${id}`, bytes)
   let ph, tk
-  if (IMAGE.test(path)) {
-    // Thumb + placeholder at upload: kills the later 404 → full-download fallback.
+  if (IMAGE.test(path) || VIDEO.test(path)) {
     try {
-      const bmp = await createImageBitmap(new Blob([bytes]))
-      ph = phOf(bmp)
-      const t = await scaleBlob(bmp, 384, 0.7)
-      bmp.close()
-      tk = await drive.put(`/t/${id}`, new Uint8Array(await t.arrayBuffer()))
-    } catch { ph = undefined } // undecodable here (HEIC…): thumb stays lazy
+      const got = await localThumb(bytes, path)
+      if (got) {
+        ph = got.ph
+        tk = await drive.put(`/t/${id}`, got.bytes)
+        rememberThumb(id)
+      }
+    } catch {} // undecodable here (HEIC…): thumb stays lazy
   }
-  const rec = { op: "put", id, o: id, path, size: bytes.length, h, mtime, k, ...(ph ? { ph, tk } : {}) }
+  const rec = { op: "put", id, o: id, path, size: bytes.length, h, mtime, ...(ph ? { ph, tk } : {}) }
   await drive.journal(rec)
+  land(rec)
+  if (tk) apps.photos?.kick?.()
+  rec.k = await drive.put(`/o/${id}`, bytes)
+  await drive.journal({ op: "meta", m: { [id]: { k: rec.k } } })
+  land({ op: "meta", m: { [id]: { k: rec.k } } })
   return rec
 }
 
@@ -1264,8 +1310,28 @@ function nativeReader(fileId) {
 
 async function saveStream(fileId, size, path, mtime) {
   const id = drive.randId()
-  const rec = { op: "put", id, o: id, path, size, mtime, ...(await drive.putReader(`/o/${id}`, size, nativeReader(fileId))) }
+  const read = nativeReader(fileId)
+  let ph, tk
+  if (IMAGE.test(path) || VIDEO.test(path)) {
+    try {
+      const head = await read(0, Math.min(size, 2 << 20))
+      const got = await localThumb(head, path)
+      if (got) {
+        ph = got.ph
+        tk = await drive.put(`/t/${id}`, got.bytes)
+        rememberThumb(id)
+      }
+    } catch {}
+  }
+  const rec = { op: "put", id, o: id, path, size, mtime, ...(ph ? { ph, tk } : {}) }
   await drive.journal(rec)
+  land(rec)
+  if (tk) apps.photos?.kick?.()
+  const sealed = await drive.putReader(`/o/${id}`, size, nativeReader(fileId))
+  rec.k = sealed.k
+  rec.h = sealed.h
+  await drive.journal({ op: "meta", m: { [id]: { k: sealed.k, h: sealed.h } } })
+  land({ op: "meta", m: { [id]: { k: sealed.k, h: sealed.h } } })
   return rec
 }
 
@@ -1644,10 +1710,7 @@ function paintFiles(main) {
       : panes[0]}
   </div></div>`
   const el = main.querySelector("#files-split")
-  if (split && el) {
-    el.querySelectorAll(".pane").forEach((p, i) => { if (prev[i]) p.scrollTop = prev[i] })
-    el.scrollLeft = el.scrollWidth
-  }
+  if (prev.length) requestAnimationFrame(() => [...el.querySelectorAll(".pane")].forEach((p, i) => { p.scrollTop = prev[i] || 0 }))
   if (sel) fillPreview(el, sel)
 }
 
@@ -1655,6 +1718,15 @@ function paintFiles(main) {
 // warm thumb URL when it is present). A header (Back, name, date) and, below, the look-alikes from the seek
 // index in a carousel, four in view — tapping one opens it in place. A video never mounts an empty
 let photoCtl
+// Leaving the viewer: reads, decodes and the player stop here, not when their turn comes.
+function closePhoto() {
+  photoCtl?.abort()
+  photoCtl = null
+  for (const box of document.querySelectorAll(".lightbox.photo")) {
+    box.querySelectorAll("video").forEach((v) => { v.pause(); v.removeAttribute("src"); v.load() })
+    box.remove()
+  }
+}
 async function openPhoto(id, overlay) {
   const e = state.entries[id]
   const name = (e?.path || "").split("/").pop() || ""
@@ -1687,13 +1759,13 @@ async function openPhoto(id, overlay) {
       ${video ? playbar : ""}`
     overlay.addEventListener("click", (ev) => {
       const t = ev.target.closest("[data-act]")
-      if (t?.dataset.act === "close" || ev.target.classList.contains("media")) { photoCtl?.abort(); overlay.remove() }
+      if (t?.dataset.act === "close" || ev.target.classList.contains("media")) closePhoto()
       else if (t?.dataset.act === "photo") openPhoto(t.dataset.id, overlay)
     })
     document.body.appendChild(overlay)
   }
   overlay.dataset.id = id
-  for (const a of Object.values(apps)) a.lightbox?.(overlay, id, video)
+  for (const a of Object.values(apps)) a.lightbox?.(overlay, id, video, signal)
   if (video && !warm?.url) {
     thumbOnlyBytes({ id, o: e.o }).then((bytes) => {
       if (!bytes || !overlay.isConnected || overlay.dataset.id !== id || overlay.querySelector("video.on")) return
@@ -1707,6 +1779,7 @@ async function openPhoto(id, overlay) {
     }).catch(() => {})
   }
   try {
+    if (!e.k) return
     if (video) { await playVideo(overlay, id, e, name, warm, signal); return }
     const bytes = await drive.get(`/o/${objOf(id)}`)
     if (!overlay.isConnected || overlay.dataset.id !== id) return
@@ -1909,7 +1982,8 @@ window.addEventListener("keydown", (e) => {
     if (state.session === "unlocked") { if (!state.palette) for (const a of Object.values(apps)) a.warm?.(); dispatch({ type: "palette", open: !state.palette }) }
   }
   if (e.key !== "Escape") return
-  if (state.palette) dispatch({ type: "palette", open: false })
+  if (document.querySelector(".lightbox.photo")) closePhoto()
+  else if (state.palette) dispatch({ type: "palette", open: false })
   else if (state.sheet) dispatch({ type: "sheet", sheet: null })
   else apps[state.app]?.escape?.()
 })
@@ -1947,37 +2021,45 @@ function paintScene(q) {
   history.replaceState(null, "", state.app === "files" ? `${BASE}/` : `${BASE}/${state.app}`)
 }
 const linkSid = location.pathname.slice(BASE.length).match(/^\/s\/([0-9a-f]{32})$/)?.[1]
-if (linkSid) {
-  try { await bootLink(linkSid) }
-  catch (e) {
-    if (e.status === 401) state.session = "code" // password-protected link: ask, keep the fragment key
-    else state.lockErr = e.status === 404 || e.status === 410 ? "This link is no longer valid" : e.message || String(e)
+// NOT awaited at the top level: an optional app imports this module, so awaiting the session here
+// would hold every registration until the drive is open — and /photos would paint Files until then.
+async function start() {
+  if (linkSid) {
+    try { await bootLink(linkSid) }
+    catch (e) {
+      if (e.status === 401) state.session = "code" // password-protected link: ask, keep the fragment key
+      else state.lockErr = e.status === 404 || e.status === 410 ? "This link is no longer valid" : e.message || String(e)
+      render()
+    }
+  } else if (bootCode) {
+    try {
+      await drive.recover(bootCode)
+      stripCodeParam()
+      await finishUnlock()
+      if (deckQ.has("scene")) paintScene(deckQ) // a ?code= link is a demo or a deck: never offer a passkey there
+    } catch (e) {
+      stripCodeParam()
+      state.session = "code"
+      state.lockErr = e.message || String(e)
+    }
     render()
+  } else if (deckQ.get("scene") === "lock") {
+    render() // the deck's lock frame: no session restore, no auto-unlock
+  } else if (await drive.restore()) {
+    state.session = "unlocked"
+    state.busy = "Loading…"
+    render()
+    try { await boot() } catch {} // offline/expired: cached paint stands, 401 locks via drive-lock
+    state.busy = ""
+    render()
+  } else {
+    render()
+    // Shells ask their session; a browser that enrolled a passkey here asks it right away (no gesture needed since
+    // Safari 17.4; an older Safari refuses silently and the Unlock button stands). A framed app never prompts.
+    if (drive.hasFiles() || (drive.credId() && !framed)) queueMicrotask(() => { void doUnlock(true) })
   }
-} else if (bootCode) {
-  try {
-    await drive.recover(bootCode)
-    stripCodeParam()
-    await finishUnlock()
-    if (deckQ.has("scene")) paintScene(deckQ) // a ?code= link is a demo or a deck: never offer a passkey there
-  } catch (e) {
-    stripCodeParam()
-    state.session = "code"
-    state.lockErr = e.message || String(e)
-  }
-  render()
-} else if (deckQ.get("scene") === "lock") {
-  render() // the deck's lock frame: no session restore, no auto-unlock
-} else if (await drive.restore()) {
-  state.session = "unlocked"
-  state.busy = "Loading…"
-  render()
-  try { await boot() } catch {} // offline/expired: cached paint stands, 401 locks via drive-lock
-  state.busy = ""
-  render()
-} else {
-  render()
-  // Shells ask their session; a browser that enrolled a passkey here asks it right away (no gesture needed since
-  // Safari 17.4; an older Safari refuses silently and the Unlock button stands). A framed app never prompts.
-  if (drive.hasFiles() || (drive.credId() && !framed)) queueMicrotask(() => { void doUnlock(true) })
 }
+render() // the URL's app, locked or not, before the session answers
+void start()
+if (document.readyState === "loading") addEventListener("DOMContentLoaded", settleApps, { once: true })
+else queueMicrotask(settleApps)

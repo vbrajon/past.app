@@ -289,6 +289,7 @@ button, input { font: inherit; color: inherit; }
 .lightbox .similar::-webkit-scrollbar { display: none; }
 .lightbox .similar .th { flex: 0 0 calc((100% - 6px) / 4); scroll-snap-align: start; cursor: pointer; }
 @media (min-width: 768px) { .lightbox .similar .th { flex-basis: calc((100% - 14px) / 8); } }
+.lightbox .similar-status { flex: 1; padding: 18px 12px; font-size: 12px; color: rgba(243,241,236,.6); text-align: center; }
 
 /* § import: tick rows in the Takeout sheet, full-window dropzone while dragging files */
 .sheet label.row { cursor: pointer; }
