@@ -2,7 +2,7 @@
 // registry, takes core's state and services from its exports. Delete this file's <script> in index.html and the
 // page boots without a Photos app.
 import { drive } from "../drive.js"
-import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, dispatch, esc, flushMeta, framed, genThumb, genVideoThumb, listThumbs, loadThumb, phOf, phUrl, register, render, searchBar, stageMeta, state, thumbBytes, thumbCache, thumbOnlyBytes, tint, wide } from "../app.js"
+import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, dispatch, esc, flushMeta, framed, genThumb, genVideoThumb, listThumbs, loadThumb, phUrl, register, render, searchBar, state, thumbCache, thumbOnlyBytes, tint, warmThumbs, wide } from "../app.js"
 
 
 function photoMonths(entries) {
@@ -173,6 +173,7 @@ function paintPhotos(main) {
   lastScroll = scroller.scrollTop
   onPhotoScroll(scroller)
   performance.mark("photos:grid")
+  listThumbs().then(() => warmThumbs([...ph.byId.values()])).then(() => backfillThumbs()).catch(() => {})
 }
 
 function railLabel(year, ph) {
@@ -314,17 +315,17 @@ function sweep() {
   for (const img of [...pendingThumbs]) {
     if (!img.isConnected) { pendingThumbs.delete(img); continue }
     const r = img.getBoundingClientRect()
-    if (r.bottom > -600 && r.top < innerHeight + 600) {
-      pendingThumbs.delete(img)
-      enqueueThumb(img, img._p)
-    }
+    // A tile dropped while the store asked for air stays pending: the 500 ms sweep retries it.
+    if (r.bottom > -600 && r.top < innerHeight + 600 && enqueueThumb(img, img._p)) pendingThumbs.delete(img)
   }
 }
 function enqueueThumb(el, p) {
-  if (!p || p.url || p._q || (p._until > Date.now()) || drive._pauseUntil > Date.now()) return
+  if (!p || p.url || p._q) return true
+  if (p._until > Date.now() || drive._pauseUntil > Date.now()) return false
   p._q = true
   thumbQ.push([el, p])
   pumpThumbs()
+  return true
 }
 function pumpThumbs() {
   while (thumbActive < 8 && thumbQ.length) {
@@ -332,7 +333,10 @@ function pumpThumbs() {
     thumbActive++
     loadThumb(el, p).catch((e) => {
       p._q = false
-      if (e?.status === 429 || e?.status === 500 || e?.status === 503) p._until = Date.now() + 30_000
+      if (e?.status === 429 || e?.status === 500 || e?.status === 503) {
+        p._until = Date.now() + 30_000
+        if (el.isConnected && !el.getAttribute("src")) pendingThumbs.add(el) // the sweep picks it up once the store breathes again
+      }
     }).finally(() => { thumbActive--; pumpThumbs() })
   }
 }
@@ -365,15 +369,7 @@ async function backfillThumbs() {
       await new Promise((r) => setTimeout(r, 200))
     }
     if (minted && !document.querySelector(".lightbox")) kickSeek()
-    for (const p of [...photos().byId.values()].filter((x) => (x.image || x.video) && !x.ph && have.has(x.o))) {
-      if (thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) break
-      try {
-        const bmp = await createImageBitmap(new Blob([await thumbBytes(p)]))
-        stageMeta(p.id, { ph: phOf(bmp) })
-        bmp.close()
-      } catch {}
-      await new Promise((r) => setTimeout(r, 250))
-    }
+    await warmThumbs([...photos().byId.values()])
     await flushMeta()
   } catch {} finally { backfillBusy = false }
 }
