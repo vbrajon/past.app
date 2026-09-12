@@ -514,6 +514,7 @@ async function boot() {
     drive.compact({ entries: owned, tomb: tombstones, shares, trash, maintAt }, res.version).then(() => { maintAt = new Date().toISOString().slice(0, 10) }, () => {})
   }
   if (Object.values(shares).some((s) => s.op === "follow")) await mountFollows()
+  warmAtRest() // every path into a drive ends here: a restored session warms like a fresh unlock
 }
 
 // Share link reader: the fragment key opens the manifest; the app paints it read-only.
@@ -866,17 +867,26 @@ export async function thumbOnlyBytes(p) {
   cache?.put(key, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
   return bytes
 }
-// Existing t/ into the device cache: one /ls, signatures minted 256 at a time (one POST /sign
-// per slice, not one per thumb), four GETs in flight, and the 8 px blur staged for every photo
-// or video still missing one — the grid then paints instantly, offline included.
-// A busy authorizer (429/503) stops the pass where it is; the next Photos open resumes it.
+// Every thumb of the drive into the device cache at unlock — Files, Photos or nothing on screen.
+// One /ls, signatures minted a slice at a time (one POST /sign per slice, not one per thumb),
+// four GETs in flight, and the 8 px blur staged for every photo or video still missing one.
+// A busy authorizer (429/503) stops the pass where it is; the next call resumes it.
+// Then, and only then, the search tower: the model download never races the grid for bandwidth.
+function warmAtRest() {
+  const media = []
+  for (const [id, e] of Object.entries(state.entries)) {
+    const name = (e.path || "").split("/").pop() || ""
+    if (!e.trash && (IMAGE.test(name) || VIDEO.test(name))) media.push({ id, o: e.o, ph: e.ph })
+  }
+  warmThumbs(media).then(() => { apps.photos?.kick?.(); apps.photos?.warm?.() })
+}
 let warming = null
 export function warmThumbs(list) {
   warming ??= warmAll(list).catch(() => {}).finally(() => { warming = null })
   return warming
 }
 const warmed = new Set()
-const SLICE = 256 // drive.sign() flushes a full queue of this size in one round trip
+const SLICE = 512 // POST /sign takes 1..512 items (authz.ts): a 500-photo drive signs in one round trip
 async function warmAll(list) {
   const have = await listThumbs()
   const cache = await thumbCache()
