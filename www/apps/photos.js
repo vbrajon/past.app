@@ -173,7 +173,7 @@ function paintPhotos(main) {
   lastScroll = scroller.scrollTop
   onPhotoScroll(scroller)
   performance.mark("photos:grid")
-  listThumbs().then(() => warmThumbs([...ph.byId.values()])).then(() => backfillThumbs()).catch(() => {})
+  backfillThumbs() // the warm pass runs at unlock (app.js); this only mints what t/ still lacks
 }
 
 function railLabel(year, ph) {
@@ -608,7 +608,7 @@ const seekReady = import("./seek.js").then((m) => {
     paintSeekBadge()
   }
   app.kick = kickSeek
-  app.warm = () => { if (seek.enabled()) seek.warmText?.() } // the text tower, before the first keystroke
+  app.warm = () => { if (seek.enabled() && !seek.lean()) seek.warmText?.() } // the text tower; a lean device (phone, shell) keeps its RAM until the search bar opens
   app.commands = () => !photos().total ? []
     : !seek.enabled() ? [{ name: "Enable photo search", act: "seek-on" }]
     : drive.nativeKind() === "ios" && seekPending() ? [{ name: `Index ${seekPending()} photos now`, act: "seek-index-now" }] : []

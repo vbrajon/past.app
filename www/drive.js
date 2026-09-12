@@ -484,7 +484,9 @@ export const drive = {
     }
     this.save()
   },
-  // Coalesce concurrent sign() calls into one POST /sign (a screenful of thumbs = 1 RTT).
+  // Coalesce concurrent sign() calls into one POST /sign (a whole gallery = 1 RTT, 1 Durable
+  // Object request). 512 is what the authorizer accepts per call; a cap lives CAP_MS (5 min),
+  // so minting further ahead than a slice can be consumed would only mint expired URLs.
   // AbortSignal must not ride the sign request: canceling a video would abort unrelated thumbs.
   // The cap is reused until `e=` (5 min): a range read does not re-mint.
   sign(method, path) {
@@ -493,7 +495,7 @@ export const drive = {
       q.items.push({ method, path })
       q.jobs.push({ resolve, reject })
       if (q.items.length === 1) setTimeout(() => this._signFlush(), 0)
-      else if (q.items.length >= 256) this._signFlush()
+      else if (q.items.length >= 512) this._signFlush()
     })
   },
   async _signOne(method, path) { return (await this.api(`/sign?method=${method}&path=${encodeURIComponent(path)}`)).url },
