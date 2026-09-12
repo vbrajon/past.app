@@ -872,6 +872,9 @@ export async function thumbOnlyBytes(p) {
 // A busy authorizer (429/503) stops the pass where it is; the next call resumes it.
 // Then, and only then, the search tower: the model download never races the grid for bandwidth.
 function warmAtRest() {
+  // Best-effort persistence: without it a browser evicts this origin's caches under pressure
+  // (WebKit after a week unused), and the whole library is downloaded again for nothing.
+  navigator.storage?.persist?.().catch(() => {})
   const media = []
   for (const [id, e] of Object.entries(state.entries)) {
     const name = (e.path || "").split("/").pop() || ""
