@@ -1417,13 +1417,14 @@ async function saveObject(bytes, path, mtime, h = drive.hash(bytes)) {
       }
     } catch {} // undecodable here (HEIC…): thumb stays lazy
   }
-  const rec = { op: "put", id, o: id, path, size: bytes.length, h, mtime, ...(ph ? { ph, tk } : {}) }
+  // The bytes first, the record second — one record, complete, and never an entry naming an object
+  // that does not exist. An upload cut short leaves sealed bytes nobody names, which maintenance
+  // reaps; the reverse left a grey tile in the gallery forever. Same order as the iOS shell.
+  const k = await drive.put(`/o/${id}`, bytes)
+  const rec = { op: "put", id, o: id, path, size: bytes.length, h, mtime, k, ...(ph ? { ph, tk } : {}) }
   await drive.journal(rec)
   land(rec)
   if (tk) apps.photos?.kick?.()
-  rec.k = await drive.put(`/o/${id}`, bytes)
-  await drive.journal({ op: "meta", m: { [id]: { k: rec.k } } })
-  land({ op: "meta", m: { [id]: { k: rec.k } } })
   return rec
 }
 
@@ -1457,15 +1458,11 @@ async function saveStream(fileId, size, path, mtime) {
       }
     } catch {}
   }
-  const rec = { op: "put", id, o: id, path, size, mtime, ...(ph ? { ph, tk } : {}) }
+  const sealed = await drive.putReader(`/o/${id}`, size, nativeReader(fileId))
+  const rec = { op: "put", id, o: id, path, size, mtime, k: sealed.k, h: sealed.h, ...(ph ? { ph, tk } : {}) }
   await drive.journal(rec)
   land(rec)
   if (tk) apps.photos?.kick?.()
-  const sealed = await drive.putReader(`/o/${id}`, size, nativeReader(fileId))
-  rec.k = sealed.k
-  rec.h = sealed.h
-  await drive.journal({ op: "meta", m: { [id]: { k: sealed.k, h: sealed.h } } })
-  land({ op: "meta", m: { [id]: { k: sealed.k, h: sealed.h } } })
   return rec
 }
 
