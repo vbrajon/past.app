@@ -1157,6 +1157,9 @@ function bindScrubVideo(overlay, v) {
     e.stopPropagation()
     v.currentTime = ((Number(slot.dataset.i) + 0.5) / scrub.children.length) * v.duration
     if (v.paused) v.play().catch(() => {}) // a picked frame is a picked moment: the film runs from there, even after it ended
+    // A section named is a subject named: whoever paints look-alikes re-ranks on this frame.
+    const img = slot.querySelector("img")
+    if (img?.src) overlay.dispatchEvent(new CustomEvent("frame", { detail: { src: img.src, at: Number(slot.dataset.i) } }))
   })
 }
 // Playback starts on the first fragments and keeps reading behind the picture; a seek reads

@@ -628,7 +628,20 @@ const app = {
       await index.load()
       if (!current()) return
       if (!index.count()) { paintLook(overlay, id, [], "Nothing indexed yet"); return }
-      if (!index.has(id)) { paintLook(overlay, id, [], "Not indexed yet"); return }
+      // A video is one entry but many subjects: picking a section of the filmstrip re-ranks on
+      // that frame. It needs no entry of its own in the index — only the frame's pixels.
+      if (video) {
+        overlay.addEventListener("frame", async (ev) => {
+          if (!current() || !ev.detail?.src) return
+          paintLook(overlay, id, [], "Loading similar…")
+          try {
+            const bytes = new Uint8Array(await (await fetch(ev.detail.src)).arrayBuffer())
+            const ids = await index.like(bytes, 24)
+            if (current()) paintLook(overlay, id, ids)
+          } catch { if (current()) paintLook(overlay, id, index.has(id) ? index.similar(id, 24) : []) }
+        })
+      }
+      if (!index.has(id)) { paintLook(overlay, id, [], video ? "Pick a moment in the filmstrip" : "Not indexed yet"); return }
       paintLook(overlay, id, index.similar(id, 24))
     } catch {
       if (current()) paintLook(overlay, id, [], "Could not load similar")
