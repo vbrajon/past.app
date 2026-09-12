@@ -2,7 +2,7 @@
 
 Files, end-to-end encrypted, synced.
 
-Pitch: Your files, safe, syncronized on every device. Camera roll uploads, folder back-up, free-up, on native file picker. Unlock with Touch or Face ID. Open-source and self-hostable.
+Pitch: Your files, safe, synced on every device. Camera roll uploads, folder back-up, free-up, on native file picker. Unlock with Touch or Face ID. Open-source and self-hostable.
 
 Features: Storage, Encryption, Sync, Mount, Apps
 
@@ -44,12 +44,13 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - --- SITE ---
 - [x] **SITE-01** - Landing page, pricing, demo
 - [x] **SITE-02** - Ideas, votes
+- [ ] **SITE-03** - Company, Legal, Terms
 
 ## Decisions
 
 - **AUTH** - No provider recovery; lost keys mean lost access.
 - **DATA** - Journal is truth; index is a cache.
-- **SYNC** - Verify uploads before deleting local files.
+- **SYNC** - Thumbs and search first; originals later. Free-up verifies before deleting.
 - **SYNC** - Client-side import, one planner, original metadata kept.
 - **FIND** - Models run on devices, never on the server.
 - **LINK** - Revocation cannot erase copies already downloaded.
