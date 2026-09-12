@@ -363,6 +363,34 @@ test("url reuses a cap until e=, sign ignores abort", async () => {
   }
 })
 
+// The economics of the hosted drive: every /sign is one Durable Object request, so a screenful
+// — or a whole gallery — must cost one round trip, not one per object.
+test("concurrent signs share one POST /sign, 512 per call", async () => {
+  const real = globalThis.fetch
+  const posts = []
+  drive.origin = ""
+  drive.token = "t"
+  drive._caps = null
+  globalThis.fetch = async (url, init) => {
+    const e = Date.now() + 300_000
+    if (init?.method === "POST") {
+      const items = JSON.parse(String(init.body)).items
+      posts.push(items.length)
+      return Response.json({ urls: items.map((it) => `/o/${it.path.slice(1)}?m=GET&e=${e}&s=1`) })
+    }
+    posts.push(1)
+    return Response.json({ url: `/o/one?m=GET&e=${e}&s=1` })
+  }
+  try {
+    const urls = await Promise.all(Array.from({ length: 600 }, (_, i) => drive.url("GET", `/t/${i}`)))
+    expect(posts).toEqual([512, 88])
+    expect(new Set(urls).size).toBe(600) // one cap per object, no reuse across paths
+  } finally {
+    globalThis.fetch = real
+    drive.lock()
+  }
+})
+
 test("authorizer 500 pauses further api calls", async () => {
   const real = globalThis.fetch
   let n = 0
