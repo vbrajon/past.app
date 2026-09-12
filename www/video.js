@@ -19,7 +19,7 @@ export function videoType(name) {
 }
 
 const Source = typeof ManagedMediaSource !== "undefined" ? ManagedMediaSource : typeof MediaSource !== "undefined" ? MediaSource : null
-const mimeOf = (track) => `video/mp4; codecs="${track.codec}"`
+const mimeOf = (track) => `${track.type === "audio" ? "audio" : "video"}/mp4; codecs="${track.codec}"`
 const playableTracks = (info) => {
   const tracks = info.tracks.filter((t) => (t.type === "video" || t.type === "audio") && t.codec)
   return tracks.length && tracks.every((t) => Source.isTypeSupported(mimeOf(t))) ? tracks : null
@@ -157,12 +157,18 @@ export function playStream(video, { path, size, k, signal, onProgress }) {
         tracks = info && playableTracks(info)
         if (!tracks) return fail(Object.assign(new Error("unsupported codec"), { fallback: true }))
         if (info.duration) ms.duration = info.duration
-        for (const track of tracks) {
+        // Every SourceBuffer first: Chromium refuses addSourceBuffer once the demuxer saw an init
+        // segment, so appending the video init before adding the audio buffer loses the sound track
+        // — and with it the whole playback.
+        const pairs = tracks.map((track) => {
           const sb = ms.addSourceBuffer(mimeOf(track))
           const b = { sb, queue: [], next: 0, seq: 1 }
           buffers.set(track.id, b)
           sb.addEventListener("updateend", () => { flush(b); evict(b); close(); pump() })
           sb.addEventListener("error", () => fail(new Error("Couldn't buffer this video")))
+          return [track, b]
+        })
+        for (const [track, b] of pairs) {
           b.queue.push(initSegment([track]))
           flush(b)
         }

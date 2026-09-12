@@ -108,10 +108,26 @@ function samplesOf(buf, stbl) {
 
 function hex2(n) { return n.toString(16).padStart(2, "0") }
 
-function aacObjectType(buf, stsd) {
-  const esds = find(buf, "esds", stsd.o, stsd.o + stsd.size)
+// A phone writes QuickTime sound entries: version 1, with the esds tucked inside a `wave` atom.
+// Chromium's MP4 parser only reads the ISO shape, so the remux rebuilds the entry from these.
+function soundOf(buf, stsd) {
+  const [a, z] = payload(buf, stsd)
+  const entry = boxes(buf, a + 8, z)[0]
+  if (!entry || (entry.type !== "mp4a" && entry.type !== "enca")) return null
+  const ver = u16(buf, entry.o + 16)
+  const at = entry.o + 36 + (ver === 1 ? 16 : ver === 2 ? 36 : 0)
+  let esds = null
+  for (const k of boxes(buf, at, entry.o + entry.size)) {
+    if (k.type === "esds") esds = k
+    else if (k.type === "wave") esds = boxes(buf, k.o + k.hdr, k.o + k.size).find((x) => x.type === "esds") ?? esds
+  }
+  return { channels: u16(buf, entry.o + 24), bits: u16(buf, entry.o + 26), rate: u16(buf, entry.o + 32), esds: esds && buf.slice(esds.o, esds.o + esds.size) }
+}
+
+// AudioSpecificConfig, first byte: the AAC object type the codec string names.
+function aacObjectType(esds) {
   if (!esds) return 2
-  const bytes = buf.subarray(esds.o + esds.hdr + 4, esds.o + esds.size)
+  const bytes = esds.subarray(12)
   for (let i = 0; i + 2 < bytes.length; i++) {
     if (bytes[i] !== 5) continue // DecoderSpecificInfo
     let j = i + 1, n = 0
@@ -134,13 +150,24 @@ function codecOf(buf, stsd) {
     return { codec: `avc1.${hex2(buf[p + 1])}${hex2(buf[p + 2])}${hex2(buf[p + 3])}`, description: buf.slice(p, avcC.o + avcC.size) }
   }
   if (hvcC) {
+    // ISO 14496-15 Annex E: profile space, profile idc, compatibility flags (bit-reversed hex),
+    // tier + level, then the constraint bytes without their trailing zeros. "hvc1.1.6.L120.B0",
+    // never "hvc1.0.1.…": a malformed string is rejected by VideoDecoder and by MSE alike.
     const p = hvcC.o + hvcC.hdr
     const x = buf[p + 1]
-    const space = x >> 6, tier = (x >> 5) & 1, idc = x & 0x1f, level = buf[p + 12]
+    const space = ["", "A", "B", "C"][x >> 6]
+    const tier = (x >> 5) & 1 ? "H" : "L"
+    let compat = 0
+    for (let i = 0; i < 32; i++) compat = ((compat << 1) | ((u32(buf, p + 2) >>> i) & 1)) >>> 0
+    const cons = []
+    for (let i = 11; i >= 6; i--) if (cons.length || buf[p + i]) cons.unshift(hex2(buf[p + i]).toUpperCase())
     const prefix = entry.type === "hev1" ? "hev1" : "hvc1"
-    return { codec: `${prefix}.${space}.${idc}.${tier ? "H" : "L"}${level}.B0`, description: buf.slice(p, hvcC.o + hvcC.size) }
+    return { codec: [`${prefix}.${space}${x & 0x1f}`, compat.toString(16), `${tier}${buf[p + 12]}`, ...cons].join("."), description: buf.slice(p, hvcC.o + hvcC.size) }
   }
-  if (entry.type === "mp4a" || entry.type === "enca") return { codec: `mp4a.40.${aacObjectType(buf, stsd)}` }
+  if (entry.type === "mp4a" || entry.type === "enca") {
+    const sound = soundOf(buf, stsd)
+    return { codec: `mp4a.40.${aacObjectType(sound?.esds)}`, sound }
+  }
   return { codec: entry.type }
 }
 export function videoTrack(buf) {
@@ -271,6 +298,7 @@ export function movie(buf) {
       duration: media.duration || (samples.at(-1).dts + samples.at(-1).dur),
       codec: codec?.codec,
       description: codec?.description,
+      sound: codec?.sound,
       samples,
       stsd,
       trak,
@@ -316,8 +344,22 @@ function emptyTable(type, extra = []) {
 
 function slice(buf, b) { return b ? buf.subarray(b.o, b.o + b.size) : null }
 
+// An ISO `mp4a` entry from the source values: version 0, esds as a direct child, whatever
+// shape the file used. Video entries are copied — avc1/hvc1 read the same in both dialects.
+function soundStsd(sound) {
+  const entry = box("mp4a", concat([
+    new Uint8Array(6), u16b(1), // reserved, data_reference_index
+    new Uint8Array(8), // version, revision, vendor
+    u16b(sound.channels || 2), u16b(sound.bits || 16),
+    u16b(0), u16b(0), // pre_defined, reserved
+    u32b((sound.rate || 44100) * 65536),
+    sound.esds,
+  ]))
+  return fullBox("stsd", 0, concat([u32b(1), entry]))
+}
+
 function minfOf(track) {
-  const stsd = slice(track.src, track.stsd) || emptyTable("stsd")
+  const stsd = (track.type === "audio" && track.sound?.esds && soundStsd(track.sound)) || slice(track.src, track.stsd) || emptyTable("stsd")
   const stbl = box("stbl", concat([stsd, emptyTable("stts"), emptyTable("stsc"), fullBox("stsz", 0, concat([u32b(0), u32b(0)])), emptyTable("stco")]))
   const kind = track.type === "video" ? box("vmhd", concat([new Uint8Array([0, 0, 0, 1]), new Uint8Array(8)])) : box("smhd", concat([new Uint8Array(4), new Uint8Array(4)]))
   const dref = fullBox("dref", 0, concat([u32b(1), box("url ", new Uint8Array([0, 0, 0, 1]))]))

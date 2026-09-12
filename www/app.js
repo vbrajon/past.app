@@ -866,6 +866,41 @@ export async function thumbOnlyBytes(p) {
   cache?.put(key, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
   return bytes
 }
+// Existing t/ into the device cache: one /ls, four GETs in flight, and the 8 px blur staged for
+// every photo or video still missing one — the grid then paints instantly, offline included.
+// A busy authorizer (429/503) stops the pass where it is; the next Photos open resumes it.
+let warming = null
+export function warmThumbs(list) {
+  warming ??= warmAll(list).catch(() => {}).finally(() => { warming = null })
+  return warming
+}
+const warmed = new Set()
+async function warmAll(list) {
+  const have = await listThumbs()
+  const want = list.filter((p) => have.has(p.o) && !warmed.has(p.o))
+  const cache = await thumbCache()
+  let i = 0
+  await Promise.all(Array.from({ length: Math.min(4, want.length) }, async () => {
+    while (i < want.length && !(drive._pauseUntil > Date.now())) {
+      const p = want[i++]
+      try {
+        const hit = cache && await cache.match(`/t/${p.o}`).catch(() => null)
+        const bytes = hit ? (p.ph ? null : new Uint8Array(await hit.arrayBuffer())) : await thumbOnlyBytes(p)
+        if (bytes) await stagePh(p, bytes)
+        warmed.add(p.o)
+      } catch {}
+    }
+  }))
+}
+// The blur placeholder from thumb bytes already in hand: one 8 px decode, journalled in batch.
+async function stagePh(p, bytes) {
+  if (!p?.id || p.ph) return
+  try {
+    const bmp = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }))
+    stageMeta(p.id, { ph: phOf(bmp) })
+    bmp.close()
+  } catch {}
+}
 export async function thumbBytes(p) {
   const got = await thumbOnlyBytes(p)
   if (got) return got
@@ -884,6 +919,7 @@ export async function loadThumb(el, p) {
     el.onload = () => el.classList.add("on")
     el.src = p.url
   }
+  stagePh(p, bytes) // an entry imported without one (Takeout, an older mint) gets its blur here
   if (!firstThumbAt) { firstThumbAt = true; performance.mark("photos:first-thumb") }
 }
 async function scaleBlob(bmp, max, quality) {
@@ -944,11 +980,7 @@ async function storeThumb(p, bytes) {
   const cache = await thumbCache()
   cache?.put(`/t/${p.o}`, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
   if (drive.mk) drive.put(`/t/${p.o}`, bytes).then((tk) => stageMeta(p.id, { tk }), () => {})
-  try {
-    const bmp = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }))
-    stageMeta(p.id, { ph: phOf(bmp) })
-    bmp.close()
-  } catch {}
+  await stagePh(p, bytes)
   p.url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
   const rec = apps.photos?.find?.(p.id)
   if (rec) rec.url = p.url
