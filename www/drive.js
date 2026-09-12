@@ -865,9 +865,11 @@ export const drive = {
     }
     return out
   },
-  // Records after `version`, in order (bounded parallel GETs).
+  // Records after `version`, in order (bounded parallel GETs). The whole delta is signed in
+  // one POST /sign before the first GET: a boot with 40 records cost 40 round trips otherwise.
   async journalSince(version) {
     const keys = (await this.ls("/j", version ? `/j/${version}` : "")).map((o) => o.path.slice(3)).filter((k) => k > version).sort()
+    await Promise.all(keys.map((k) => this.url("GET", `/j/${k}`).catch(() => {})))
     const out = []
     await each(keys, async (k, i) => { out[i] = [k, json.dec(await this.get(`/j/${k}`))] })
     return out
