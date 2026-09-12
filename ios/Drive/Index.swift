@@ -24,7 +24,7 @@ enum Index {
     static let vpp = 5
     static let flushVectors = 32 // photos per s/ chunk (seek.js FLUSH_N)
     static let flushText = 64
-    static let image = try! NSRegularExpression(pattern: "\\.(jpe?g|png|gif|webp|heic|heif|tiff?|bmp)$", options: .caseInsensitive)
+    static let image = try! NSRegularExpression(pattern: "\\.(jpe?g|png|gif|webp|heic|heif|tiff?|bmp|mov|mp4|m4v|avi)$", options: .caseInsensitive)
     private static let log = Logger(subsystem: "com.vbrajon.drive", category: "index")
     private static let lock = NSLock()
     private(set) static var state: [String: Any] = [:] // { indexed, pending, ocrPending, running, note } for the page

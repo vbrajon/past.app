@@ -5,7 +5,7 @@ import Photos
 /// The page's bridges that read the same on iOS and macOS. Each answers a callback id with a JSON string
 /// or an error; the shell's coordinator owns the `emit` back into the WKWebView.
 ///   webauthn: {kind: "create"|"get", json: <WebAuthn options JSON>, id} → ASAuthorization (native passkeys, PRF included).
-///   store:    {json: <{method,path,url,user,pass,body?}>, id} → direct WebDAV (STORE=webdav), bytes off the authorizer.
+///   store:    {json: <{method,path,url,user,pass,body?,range?} | {method:"CANCEL"}>, id} → WebDAV; GET may send Range; CANCEL aborts that id.
 ///   photos:   {op: photosList|photosRead|photosExport|photosDelete, payload, id} → PhotoKit; the page encrypts/uploads/journals.
 final class PasskeyBridge: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
     var emit: (String, String?, String?) -> Void = { _, _, _ in }
@@ -92,10 +92,23 @@ private extension Data {
 }
 
 enum StoreBridge {
+    private static let lock = NSLock()
+    private static var tasks: [String: URLSessionDataTask] = [:]
+    private static var cancelled: Set<String> = []
+
     static func op(json: String, cbId: String, emit: @escaping (String, String?, String?) -> Void) {
         guard let obj = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
-              let method = obj["method"] as? String,
-              let path = obj["path"] as? String,
+              let method = obj["method"] as? String
+        else { return emit(cbId, nil, "store: payload") }
+        if method == "CANCEL" {
+            lock.lock()
+            let task = tasks.removeValue(forKey: cbId)
+            if task == nil { cancelled.insert(cbId) }
+            lock.unlock()
+            task?.cancel()
+            return
+        }
+        guard let path = obj["path"] as? String,
               let base = obj["url"] as? String,
               let user = obj["user"] as? String,
               let pass = obj["pass"] as? String
@@ -108,6 +121,7 @@ enum StoreBridge {
         req.timeoutInterval = 3600 // upload timer only resets on received data; default 60 s kills slow PUTs
         let token = Data("\(user):\(pass)".utf8).base64EncodedString()
         req.setValue("Basic \(token)", forHTTPHeaderField: "Authorization")
+        var ranged = false
         if method == "LIST" {
             req.setValue("infinity", forHTTPHeaderField: "Depth")
             req.setValue("application/xml", forHTTPHeaderField: "Content-Type")
@@ -115,16 +129,46 @@ enum StoreBridge {
         } else if method == "PUT", let b64 = obj["body"] as? String, let data = Data(base64Encoded: b64) {
             req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
             req.httpBody = data
+        } else if method == "GET", let range = obj["range"] as? [String: Any],
+                  let from = range["from"] as? NSNumber, let to = range["to"] as? NSNumber {
+            let a = from.int64Value, b = to.int64Value
+            if a >= 0, a < b {
+                req.setValue("bytes=\(a)-\(b - 1)", forHTTPHeaderField: "Range")
+                ranged = true
+            }
         }
-        URLSession.shared.dataTask(with: req) { data, resp, err in
-            if let err { return emit(cbId, nil, err.localizedDescription) }
+        let task = URLSession.shared.dataTask(with: req) { data, resp, err in
+            lock.lock()
+            let live = tasks.removeValue(forKey: cbId) != nil
+            cancelled.remove(cbId)
+            lock.unlock()
+            guard live else { return }
+            if let err {
+                let nerr = err as NSError
+                if nerr.domain == NSURLErrorDomain && nerr.code == NSURLErrorCancelled { return }
+                return emit(cbId, nil, err.localizedDescription)
+            }
             let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
             var out: [String: Any] = ["status": status]
-            if method == "GET", let data { out["body"] = data.base64EncodedString() }
+            if method == "GET", let data, !ranged || status == 206 {
+                out["body"] = data.base64EncodedString()
+            }
+            if method == "GET", let cr = (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Range") {
+                out["contentRange"] = cr
+            }
             if method == "LIST", let data, let xml = String(data: data, encoding: .utf8) { out["entries"] = parsePropfind(xml, base: base) }
             let payload = (try? JSONSerialization.data(withJSONObject: out)).flatMap { String(data: $0, encoding: .utf8) } ?? "{\"status\":\(status)}"
             emit(cbId, payload, nil)
-        }.resume()
+        }
+        lock.lock()
+        if cancelled.remove(cbId) != nil {
+            lock.unlock()
+            task.cancel()
+            return
+        }
+        tasks[cbId] = task
+        lock.unlock()
+        task.resume()
     }
 
     private static func parsePropfind(_ xml: String, base: String) -> [[String: Any]] {

@@ -49,6 +49,8 @@ class ExplorerActivity : Activity() {
 
 
     inner class Bridge {
+        private val storeConns = java.util.concurrent.ConcurrentHashMap<String, java.net.HttpURLConnection>()
+        private val storeCancel = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         private val credMan by lazy { CredentialManager.create(this@ExplorerActivity) }
 
         fun done(cbId: String, ok: String?, err: String?) = runOnUiThread {
@@ -155,58 +157,89 @@ class ExplorerActivity : Activity() {
         }
 
         @JavascriptInterface
-        fun store(payload: String, cbId: String) = Thread {
-            try {
-                val o = JSONObject(payload)
-                val method = o.getString("method")
-                val path = o.getString("path").trimStart('/')
-                val base = o.getString("url").trimEnd('/')
-                val segs = if (path.isEmpty()) "" else path.split("/").joinToString("/") { android.net.Uri.encode(it) }
-                val url = java.net.URL(if (segs.isEmpty()) base else "$base/$segs")
-                val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
-                    connectTimeout = 30_000
-                    readTimeout = 120_000
-                    setRequestProperty("Authorization", "Basic " + android.util.Base64.encodeToString(
-                        "${o.getString("user")}:${o.getString("pass")}".toByteArray(), android.util.Base64.NO_WRAP))
-                    instanceFollowRedirects = false
-                    if (method == "LIST") {
-                        try { requestMethod = "PROPFIND" }
-                        catch (_: Exception) {
-                            val f = java.net.HttpURLConnection::class.java.getDeclaredField("method")
-                            f.isAccessible = true
-                            f.set(this, "PROPFIND")
-                        }
-                        setRequestProperty("Depth", "infinity")
-                        setRequestProperty("Content-Type", "application/xml")
-                        doOutput = true
-                    } else {
-                        requestMethod = method
-                        if (method == "PUT") {
+        fun store(payload: String, cbId: String) {
+            val o = JSONObject(payload)
+            if (o.optString("method") == "CANCEL") {
+                storeCancel.add(cbId)
+                storeConns.remove(cbId)?.disconnect()
+                return
+            }
+            Thread {
+                var conn: java.net.HttpURLConnection? = null
+                try {
+                    val method = o.getString("method")
+                    val path = o.getString("path").trimStart('/')
+                    val base = o.getString("url").trimEnd('/')
+                    val segs = if (path.isEmpty()) "" else path.split("/").joinToString("/") { android.net.Uri.encode(it) }
+                    val url = java.net.URL(if (segs.isEmpty()) base else "$base/$segs")
+                    if (cbId in storeCancel) return@Thread
+                    val http = (url.openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 30_000
+                        readTimeout = 120_000
+                        setRequestProperty("Authorization", "Basic " + android.util.Base64.encodeToString(
+                            "${o.getString("user")}:${o.getString("pass")}".toByteArray(), android.util.Base64.NO_WRAP))
+                        instanceFollowRedirects = false
+                        if (method == "LIST") {
+                            try { requestMethod = "PROPFIND" }
+                            catch (_: Exception) {
+                                val f = java.net.HttpURLConnection::class.java.getDeclaredField("method")
+                                f.isAccessible = true
+                                f.set(this, "PROPFIND")
+                            }
+                            setRequestProperty("Depth", "infinity")
+                            setRequestProperty("Content-Type", "application/xml")
                             doOutput = true
-                            setRequestProperty("Content-Type", "application/octet-stream")
+                        } else {
+                            requestMethod = method
+                            if (method == "PUT") {
+                                doOutput = true
+                                setRequestProperty("Content-Type", "application/octet-stream")
+                            } else if (method == "GET") {
+                                val range = o.optJSONObject("range")
+                                if (range != null) {
+                                    val from = range.getLong("from")
+                                    val to = range.getLong("to")
+                                    if (from < to) setRequestProperty("Range", "bytes=$from-${to - 1}")
+                                }
+                            }
                         }
                     }
+                    conn = http
+                    storeConns[cbId] = http
+                    if (cbId in storeCancel) return@Thread
+                    if (method == "LIST") {
+                        http.outputStream.use { it.write("<?xml version=\"1.0\"?><propfind xmlns=\"DAV:\"><prop><getcontentlength/><getlastmodified/><resourcetype/></prop></propfind>".toByteArray()) }
+                    } else if (method == "PUT" && o.has("body") && !o.isNull("body")) {
+                        val bytes = android.util.Base64.decode(o.getString("body"), android.util.Base64.DEFAULT)
+                        http.outputStream.use { it.write(bytes) }
+                    }
+                    val status = http.responseCode
+                    if (cbId in storeCancel) return@Thread
+                    val result = JSONObject().put("status", status)
+                    val ranged = method == "GET" && o.optJSONObject("range") != null
+                    if (method == "GET") {
+                        http.getHeaderField("Content-Range")?.let { result.put("contentRange", it) }
+                        if ((!ranged && status in 200..299) || status == 206) {
+                            val bytes = http.inputStream.use { it.readBytes() }
+                            result.put("body", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+                        }
+                    }
+                    if (method == "LIST" && status in 200..299) {
+                        val xml = http.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+                        result.put("entries", parsePropfind(xml, base))
+                    }
+                    if (cbId in storeCancel) return@Thread
+                    done(cbId, result.toString(), null)
+                } catch (e: Exception) {
+                    if (cbId in storeCancel) return@Thread
+                    done(cbId, null, e.message ?: "store failed")
+                } finally {
+                    storeConns.remove(cbId)
+                    storeCancel.remove(cbId)
+                    try { conn?.disconnect() } catch (_: Exception) {}
                 }
-                if (method == "LIST") {
-                    conn.outputStream.use { it.write("<?xml version=\"1.0\"?><propfind xmlns=\"DAV:\"><prop><getcontentlength/><getlastmodified/><resourcetype/></prop></propfind>".toByteArray()) }
-                } else if (method == "PUT" && o.has("body") && !o.isNull("body")) {
-                    val bytes = android.util.Base64.decode(o.getString("body"), android.util.Base64.DEFAULT)
-                    conn.outputStream.use { it.write(bytes) }
-                }
-                val status = conn.responseCode
-                val result = JSONObject().put("status", status)
-                if (method == "GET" && status in 200..299) {
-                    val bytes = conn.inputStream.use { it.readBytes() }
-                    result.put("body", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
-                }
-                if (method == "LIST" && status in 200..299) {
-                    val xml = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
-                    result.put("entries", parsePropfind(xml, base))
-                }
-                conn.disconnect()
-                done(cbId, result.toString(), null)
-            } catch (e: Exception) { done(cbId, null, e.message ?: "store failed") }
-        }.start()
+            }.start()
+        }
 
         private fun parsePropfind(xml: String, base: String): org.json.JSONArray {
             val root = try { java.net.URL(base).path.trim('/') } catch (_: Exception) { "" }
