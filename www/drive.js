@@ -200,7 +200,7 @@ export const drive = {
     try { sessionStorage.setItem(K("driveSession"), JSON.stringify({ token: this.token, mk: this.mk ? b64u.enc(this.mk) : null })) } catch {}
     this.cacheMk().catch(() => {})
   },
-  lock() { this.token = this.mk = this.storeInfo = this._keys = null; this._viaNative = false; this._caps = null; this._pauseUntil = 0; this._pauseMs = 0; try { sessionStorage.removeItem(K("driveSession")) } catch {} },
+  lock() { this.token = this.mk = this.storeInfo = this._keys = this._hk = null; this._viaNative = false; this._caps = null; this._pauseUntil = 0; this._pauseMs = 0; try { sessionStorage.removeItem(K("driveSession")) } catch {} },
   // Revoked: this device's credential is gone. Nothing cached here may outlive it —
   // MK cache, index, thumbs, vectors, and the shell's Keychain device code.
   async forget() {
@@ -1206,12 +1206,16 @@ export const drive = {
     return new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: k, iterations: 200_000 }, base, 256))
   },
   // File key without the download: Range GET of the 64-byte head, or the share manifest's raw key.
+  // A key never changes, and a video stream asks per fragment: the first head read answers for the rest of the session.
+  _hk: null, // path → Promise<raw key>; dropped at lock()
   async headerKey(path, { signal } = {}) {
     signal?.throwIfAborted()
     const mount = this.mounts[path.split("/")[2]]
     if (mount) return mount.headerKey(path, { signal })
     if (this.link) return this.linkKey(path)
-    const raw = await this.unwrapKey(await this.cipherRead(path, 0, 64, { signal }))
+    const hk = (this._hk ??= new Map())
+    if (!hk.has(path)) hk.set(path, (async () => this.unwrapKey(await this.cipherRead(path, 0, 64, { signal })))().catch((err) => { hk.delete(path); throw err }))
+    const raw = await hk.get(path)
     signal?.throwIfAborted()
     return raw
   },

@@ -10,6 +10,7 @@ const HEAD = 2 << 20 // moov almost always sits in the first or last 2 MB of a p
 const AHEAD = 30 // seconds buffered ahead before the reader waits
 const BEHIND = 90 // seconds kept behind the playhead
 const SAMPLES = 60 // samples per fragment handed to the SourceBuffer
+const LEAD = 12 // the fragment a start or a seek lands on: a quarter second of 4K beats two seconds of it
 
 export function videoType(name) {
   if (/\.mov$/i.test(name)) return "video/quicktime"
@@ -21,8 +22,10 @@ export function videoType(name) {
 const Source = typeof ManagedMediaSource !== "undefined" ? ManagedMediaSource : typeof MediaSource !== "undefined" ? MediaSource : null
 const mimeOf = (track) => `${track.type === "audio" ? "audio" : "video"}/mp4; codecs="${track.codec}"`
 const playableTracks = (info) => {
-  const tracks = info.tracks.filter((t) => (t.type === "video" || t.type === "audio") && t.codec)
-  return tracks.length && tracks.every((t) => Source.isTypeSupported(mimeOf(t))) ? tracks : null
+  const tracks = info.tracks.filter((t) => (t.type === "video" || t.type === "audio") && t.codec && Source.isTypeSupported(mimeOf(t)))
+  // A Live Photo's clip carries LPCM sound no MediaSource takes: play the picture rather than
+  // download the whole file for a soundtrack the browser cannot decode there either.
+  return tracks.some((t) => t.type === "video") ? tracks : null
 }
 
 async function loadMovie(path, size, k, signal) {
@@ -47,10 +50,13 @@ export function playStream(video, { path, size, k, signal, onProgress }) {
     let stopped = false
     let ended = false
     let got = 0
+    let seekGen = 0 // bumped by every seek: the read in flight belongs to the position we just left
+    let reader = new AbortController() // the reads of this position, dropped on the next seek
 
     const stop = () => {
       if (stopped) return
       stopped = true
+      reader.abort()
       signal?.removeEventListener("abort", stop)
       video.removeEventListener("seeking", onSeek)
       video.removeEventListener("timeupdate", onTime)
@@ -64,7 +70,9 @@ export function playStream(video, { path, size, k, signal, onProgress }) {
       if (!done) reject(e)
     }
     const hungry = () => {
-      if (ms.readyState !== "open" || stopped || ended) return false
+      // "ended" is not the end of the road: an append after endOfStream reopens the source, which
+      // is exactly what a seek out of the buffered ranges needs.
+      if (ms.readyState === "closed" || stopped || ended) return false
       if ("streaming" in ms && !ms.streaming && started) return false
       for (const b of buffers.values()) if (b.queue.length > 1) return false
       return buffered() < video.currentTime + AHEAD
@@ -88,14 +96,20 @@ export function playStream(video, { path, size, k, signal, onProgress }) {
     }
 
     async function fragment(track, b) {
-      const samples = track.samples.slice(b.next, b.next + SAMPLES)
+      const samples = track.samples.slice(b.next, b.next + (b.lead ? LEAD : SAMPLES))
       if (!samples.length) return null
       const from = Math.min(...samples.map((s) => s.off))
       const to = Math.max(...samples.map((s) => s.off + s.size))
-      const bytes = await drive.plainRange(path, from, to, { size, k, signal })
-      if (stopped) return null
+      const mine = seekGen
+      let bytes
+      // A seek drops this read: its bytes are the picture the viewer just left, and appending them
+      // would move b.next past the samples the new position needs.
+      try { bytes = await drive.plainRange(path, from, to, { size, k, signal: reader.signal }) }
+      catch (e) { if (mine !== seekGen) return null; throw e }
+      if (stopped || mine !== seekGen) return null
       const payload = concat(samples.map((s) => bytes.subarray(s.off - from, s.off - from + s.size)))
       b.next += samples.length
+      b.lead = false
       got = Math.max(got, to)
       onProgress?.(got, size)
       return mediaSegment(track, samples, payload, b.seq++)
@@ -106,6 +120,7 @@ export function playStream(video, { path, size, k, signal, onProgress }) {
       reading = true
       try {
         while (hungry()) {
+          const mine = seekGen
           let any = false
           for (const track of tracks) {
             const b = buffers.get(track.id)
@@ -118,6 +133,7 @@ export function playStream(video, { path, size, k, signal, onProgress }) {
             flush(b)
             if (!started) { started = true; resolve() }
           }
+          if (mine !== seekGen) continue // a seek landed mid-round: read again, at the new position
           if (!any) { finish(); break }
         }
       } catch (e) {
@@ -139,7 +155,7 @@ export function playStream(video, { path, size, k, signal, onProgress }) {
       try { ms.endOfStream() } catch {}
     }
     function flush(b) {
-      if (b.sb.updating || !b.queue.length || ms.readyState !== "open") return
+      if (b.sb.updating || !b.queue.length || ms.readyState === "closed") return
       try { b.sb.appendBuffer(b.queue.shift()) } catch (e) { fail(e) }
     }
     function evict(b) {
@@ -162,7 +178,7 @@ export function playStream(video, { path, size, k, signal, onProgress }) {
         // — and with it the whole playback.
         const pairs = tracks.map((track) => {
           const sb = ms.addSourceBuffer(mimeOf(track))
-          const b = { sb, queue: [], next: 0, seq: 1 }
+          const b = { sb, queue: [], next: 0, seq: 1, lead: true }
           buffers.set(track.id, b)
           sb.addEventListener("updateend", () => { flush(b); evict(b); close(); pump() })
           sb.addEventListener("error", () => fail(new Error("Couldn't buffer this video")))
@@ -179,11 +195,15 @@ export function playStream(video, { path, size, k, signal, onProgress }) {
     }
     const onSeek = () => {
       if (stopped || inBuffer(video.currentTime)) return
+      seekGen++
+      reader.abort() // whatever is downloading is for the old playhead: stop paying for it
+      reader = new AbortController()
       for (const track of tracks) {
         const b = buffers.get(track.id)
         if (!b) continue
         b.queue = []
         b.next = sampleAt(track, video.currentTime)
+        b.lead = true
         try { if (b.sb.updating) b.sb.abort() } catch {}
       }
       ended = false

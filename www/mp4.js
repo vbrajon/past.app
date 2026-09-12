@@ -217,15 +217,18 @@ function stts(buf, stbl, n) {
   return out
 }
 
+// Composition offsets. Version 0 calls them unsigned, and a phone writes negative ones in it
+// anyway: read signed always — no real offset comes near 2^31 ticks, so this can only fix a
+// reading. Unsigned turns a −40 into 4.29e9, which sends every seek back to the first sample.
 function ctts(buf, stbl, n) {
   const b = find(buf, "ctts", ...payload(buf, stbl))
   const out = Array(n).fill(0)
   if (!b) return out
-  const ver = buf[b.o + b.hdr], p = full(buf, b), count = u32(buf, p)
+  const p = full(buf, b), count = u32(buf, p)
   let i = 0
   for (let e = 0; e < count && i < n; e++) {
     const c = u32(buf, p + 4 + e * 8)
-    const d = ver === 1 ? i32(buf, p + 8 + e * 8) : u32(buf, p + 8 + e * 8)
+    const d = i32(buf, p + 8 + e * 8)
     for (let k = 0; k < c && i < n; k++) out[i++] = d
   }
   return out
@@ -346,7 +349,7 @@ function emptyTable(type, extra = []) {
 function slice(buf, b) { return b ? buf.subarray(b.o, b.o + b.size) : null }
 
 // An ISO `mp4a` entry from the source values: version 0, esds as a direct child, whatever
-// shape the file used. Video entries are copied — avc1/hvc1 read the same in both dialects.
+// shape the file used.
 function soundStsd(sound) {
   const entry = box("mp4a", concat([
     new Uint8Array(6), u16b(1), // reserved, data_reference_index
@@ -359,8 +362,21 @@ function soundStsd(sound) {
   return fullBox("stsd", 0, concat([u32b(1), entry]))
 }
 
+// A phone's visual sample entry ends with QuickTime's 4-byte terminator atom, and Chromium's
+// parser reads a sample entry's children to its last byte: that remainder fails the whole
+// append. The entry is re-emitted from the boxes that do parse (hvcC/avcC, colr, clap…).
+function videoStsd(track) {
+  const src = track.src
+  const [a, z] = payload(src, track.stsd)
+  const entry = boxes(src, a + 8, z)[0]
+  if (!entry) return null
+  const head = src.subarray(entry.o + entry.hdr, entry.o + entry.hdr + 78) // VisualSampleEntry: reserved, dimensions, resolution, compressorname, depth
+  const kids = boxes(src, entry.o + entry.hdr + 78, entry.o + entry.size).map((k) => src.subarray(k.o, k.o + k.size))
+  return fullBox("stsd", 0, concat([u32b(1), box(entry.type, concat([head, ...kids]))]))
+}
+
 function minfOf(track) {
-  const stsd = (track.type === "audio" && track.sound?.esds && soundStsd(track.sound)) || slice(track.src, track.stsd) || emptyTable("stsd")
+  const stsd = (track.type === "audio" ? track.sound?.esds && soundStsd(track.sound) : videoStsd(track)) || slice(track.src, track.stsd) || emptyTable("stsd")
   const stbl = box("stbl", concat([stsd, emptyTable("stts"), emptyTable("stsc"), fullBox("stsz", 0, concat([u32b(0), u32b(0)])), emptyTable("stco")]))
   const kind = track.type === "video" ? box("vmhd", concat([new Uint8Array([0, 0, 0, 1]), new Uint8Array(8)])) : box("smhd", concat([new Uint8Array(4), new Uint8Array(4)]))
   const dref = fullBox("dref", 0, concat([u32b(1), box("url ", new Uint8Array([0, 0, 0, 1]))]))
@@ -414,11 +430,14 @@ export function mediaSegment(track, samples, payload, seq) {
   return concat([moof, box("mdat", payload)])
 }
 
+// Where playback can start for a time: the last sync sample shown at or before it (any sample,
+// for audio). Composition order dips back and forth around B-frames, so the scan never stops
+// at the first sample that overshoots.
 export function sampleAt(track, time) {
   const ticks = time * track.timescale
   let at = 0
   for (const s of track.samples) {
-    if (s.cts > ticks) break
+    if (s.cts > ticks) continue
     if (track.type !== "video" || s.sync) at = s.i
   }
   return at

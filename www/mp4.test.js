@@ -165,3 +165,46 @@ test("an hvcC yields the codec string VideoDecoder and MSE accept", () => {
   const moov = box("moov", box("trak", concat([fullBox("tkhd", concat([u32(0), u32(0), u32(1), u32(0), u32(600), new Uint8Array(44)])), mdia])))
   expect(movie(moov).tracks[0].codec).toBe("hvc1.1.6.L120.B0")
 })
+
+test("an Apple sample entry's trailing terminator atom is left out of the init segment", () => {
+  const hvcC = box("hvcC", new Uint8Array([1, 0x01, 0x60, 0, 0, 0, 0xb0, 0, 0, 0, 0, 0, 120, 0, 0, 0, 0xff, 0xf9, 0]))
+  const colr = box("colr", concat([enc.encode("nclc"), new Uint8Array([0, 1, 0, 1, 0, 1])]))
+  const entry = box("hvc1", concat([new Uint8Array(78), hvcC, colr, new Uint8Array(4)])) // what a phone writes: 4 zero bytes after the last child
+  const stsd = fullBox("stsd", concat([u32(1), entry]))
+  const stts = fullBox("stts", concat([u32(1), u32(1), u32(1)]))
+  const stsc = fullBox("stsc", concat([u32(1), u32(1), u32(1), u32(1)]))
+  const stsz = fullBox("stsz", concat([u32(0), u32(1), u32(10)]))
+  const stco = fullBox("stco", concat([u32(1), u32(500)]))
+  const hdlr = fullBox("hdlr", concat([u32(0), enc.encode("vide"), new Uint8Array(12)]))
+  const mdhd = fullBox("mdhd", concat([u32(0), u32(0), u32(600), u32(600), new Uint8Array([0x55, 0xc4, 0, 0])]))
+  const mdia = box("mdia", concat([mdhd, hdlr, box("minf", box("stbl", concat([stsd, stts, stsc, stsz, stco])))]))
+  const moov = box("moov", box("trak", concat([fullBox("tkhd", concat([u32(0), u32(0), u32(1), u32(0), u32(600), new Uint8Array(44)])), mdia])))
+  const init = initSegment([movie(moov).tracks[0]])
+  let b = boxes(init)[1] // moov
+  for (const type of ["trak", "mdia", "minf", "stbl", "stsd"]) b = kid(init, b, type)
+  const out = boxes(init, b.o + 16, b.o + b.size)[0] // after version/flags and entry_count
+  expect(out.type).toBe("hvc1")
+  const kids = boxes(init, out.o + out.hdr + 78, out.o + out.size)
+  expect(kids.map((x) => x.type)).toEqual(["hvcC", "colr"])
+  expect(out.size).toBe(8 + 78 + kids.reduce((n, x) => n + x.size, 0)) // nothing left for Chromium's parser to choke on
+})
+
+// A phone writes negative composition offsets in a version-0 ctts. Read unsigned, sample 2 lands
+// at 7159 seconds and a seek finds no keyframe past the first one — the whole file replays.
+test("a negative composition offset in a version-0 ctts still names the keyframe a seek lands on", () => {
+  const stsd = fullBox("stsd", concat([u32(1), box("avc1", new Uint8Array(78))]))
+  const stts = fullBox("stts", concat([u32(1), u32(3), u32(20)]))
+  const ctts = fullBox("ctts", concat([u32(3), u32(1), u32(0), u32(1), u32(-40), u32(1), u32(0)]))
+  const stsc = fullBox("stsc", concat([u32(1), u32(1), u32(3), u32(1)]))
+  const stsz = fullBox("stsz", concat([u32(0), u32(3), u32(10), u32(20), u32(30)]))
+  const stco = fullBox("stco", concat([u32(1), u32(1000)]))
+  const stss = fullBox("stss", concat([u32(2), u32(1), u32(3)])) // samples 1 and 3: 0 and 2 here
+  const stbl = box("stbl", concat([stsd, stts, ctts, stsc, stsz, stco, stss]))
+  const mdhd = fullBox("mdhd", concat([u32(0), u32(0), u32(600), u32(60), new Uint8Array([0x55, 0xc4, 0, 0])]))
+  const hdlr = fullBox("hdlr", concat([u32(0), enc.encode("vide"), new Uint8Array(12)]))
+  const mdia = box("mdia", concat([mdhd, hdlr, box("minf", stbl)]))
+  const moov = box("moov", box("trak", concat([fullBox("tkhd", concat([u32(0), u32(0), u32(1), u32(0), u32(60), new Uint8Array(44)])), mdia])))
+  const track = movie(moov).tracks[0]
+  expect(track.samples.map((s) => s.cts)).toEqual([0, -20, 40])
+  expect(sampleAt(track, 0.1)).toBe(2)
+})
