@@ -344,6 +344,7 @@ setInterval(() => (pendingThumbs.size) && sweep(), 500)
 
 // Idle backfill: one /ls of t/ names the missing thumbs; regenerate them one at a
 // time (each PUT is permanent for every device — the 404 storm shrinks to zero).
+let backfillBusy = false
 async function backfillThumbs() {
   if (backfillBusy || thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) return
   if (drive._pauseUntil > Date.now()) return
