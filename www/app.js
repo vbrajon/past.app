@@ -880,7 +880,13 @@ function warmAtRest() {
     const name = (e.path || "").split("/").pop() || ""
     if (!e.trash && (IMAGE.test(name) || VIDEO.test(name))) media.push({ id, o: e.o, ph: e.ph })
   }
-  warmThumbs(media).then(() => { apps.photos?.kick?.(); apps.photos?.warm?.() })
+  // A busy store (429/503) leaves the pass unfinished: come back for the rest rather than
+  // waiting for the next unlock. The search tower starts only once nothing is left to warm.
+  const pass = () => warmThumbs(media).then((left) => {
+    if (left) setTimeout(pass, 60_000)
+    else { apps.photos?.kick?.(); apps.photos?.warm?.() }
+  })
+  pass()
 }
 let warming = null
 export function warmThumbs(list) {
@@ -915,6 +921,7 @@ async function warmAll(list) {
       }
     }))
   }
+  return cold.filter((p) => !warmed.has(p.o)).length
 }
 // The blur placeholder from thumb bytes already in hand: one 8 px decode, journalled in batch.
 async function stagePh(p, bytes) {

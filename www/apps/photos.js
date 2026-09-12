@@ -342,9 +342,16 @@ function pumpThumbs() {
 }
 setInterval(() => (pendingThumbs.size) && sweep(), 500)
 
+// The header says what is left to mint: a repaint per thumb would rebuild the grid, so the
+// subtitle is written in place. Nothing to mint, nothing shown.
+function showMint() {
+  const el = document.querySelector(".root .hdr .ttl .place")
+  if (el && state.app === "photos") el.textContent = app.place()
+}
 // Idle backfill: one /ls of t/ names the missing thumbs; regenerate them one at a
 // time (each PUT is permanent for every device — the 404 storm shrinks to zero).
 let backfillBusy = false
+let toMint = 0 // photos and videos with no t/ yet — the header says it while it drains
 async function backfillThumbs() {
   if (backfillBusy || thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) return
   if (drive._pauseUntil > Date.now()) return
@@ -353,6 +360,8 @@ async function backfillThumbs() {
     const have = await listThumbs()
     if (thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) return
     const missing = [...photos().byId.values()].filter((p) => (p.image || p.video) && !have.has(p.o) && !p._noThumb)
+    toMint = missing.length
+    showMint()
     let minted = 0
     for (const p of missing) {
       if (thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) break
@@ -367,6 +376,8 @@ async function backfillThumbs() {
         if (e?.status === 429 || e?.status === 500 || e?.status === 503) break
         p._noThumb = true
       }
+      toMint--
+      showMint()
       await new Promise((r) => setTimeout(r, 200))
     }
     if (minted && !document.querySelector(".lightbox")) kickSeek()
@@ -536,7 +547,9 @@ const app = {
   find: findPhoto,
   place() {
     const n = photos().total
-    return n ? `${n.toLocaleString()} photo${n === 1 ? "" : "s"}` : ""
+    if (!n) return ""
+    const left = toMint > 0 ? ` · ${toMint.toLocaleString()} without a thumbnail` : ""
+    return `${n.toLocaleString()} photo${n === 1 ? "" : "s"}${left}`
   },
   chrome(hdr) { // closed: the shell header. Open: the field covers it
     if (state.pq == null) return false
