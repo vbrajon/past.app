@@ -866,8 +866,9 @@ export async function thumbOnlyBytes(p) {
   cache?.put(key, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
   return bytes
 }
-// Existing t/ into the device cache: one /ls, four GETs in flight, and the 8 px blur staged for
-// every photo or video still missing one — the grid then paints instantly, offline included.
+// Existing t/ into the device cache: one /ls, signatures minted 256 at a time (one POST /sign
+// per slice, not one per thumb), four GETs in flight, and the 8 px blur staged for every photo
+// or video still missing one — the grid then paints instantly, offline included.
 // A busy authorizer (429/503) stops the pass where it is; the next Photos open resumes it.
 let warming = null
 export function warmThumbs(list) {
@@ -875,22 +876,33 @@ export function warmThumbs(list) {
   return warming
 }
 const warmed = new Set()
+const SLICE = 256 // drive.sign() flushes a full queue of this size in one round trip
 async function warmAll(list) {
   const have = await listThumbs()
-  const want = list.filter((p) => have.has(p.o) && !warmed.has(p.o))
   const cache = await thumbCache()
-  let i = 0
-  await Promise.all(Array.from({ length: Math.min(4, want.length) }, async () => {
-    while (i < want.length && !(drive._pauseUntil > Date.now())) {
-      const p = want[i++]
-      try {
-        const hit = cache && await cache.match(`/t/${p.o}`).catch(() => null)
-        const bytes = hit ? (p.ph ? null : new Uint8Array(await hit.arrayBuffer())) : await thumbOnlyBytes(p)
-        if (bytes) await stagePh(p, bytes)
-        warmed.add(p.o)
-      } catch {}
-    }
-  }))
+  const cold = []
+  for (const p of list) {
+    if (!have.has(p.o) || warmed.has(p.o)) continue
+    const hit = cache && await cache.match(`/t/${p.o}`).catch(() => null)
+    if (!hit) { cold.push(p); continue }
+    warmed.add(p.o)
+    if (!p.ph) await stagePh(p, new Uint8Array(await hit.arrayBuffer()))
+  }
+  for (let at = 0; at < cold.length && !(drive._pauseUntil > Date.now()); at += SLICE) {
+    const slice = cold.slice(at, at + SLICE)
+    await Promise.all(slice.map((p) => drive.url("GET", `/t/${p.o}`).catch(() => {}))) // fills the cap cache in one go
+    let i = 0
+    await Promise.all(Array.from({ length: Math.min(4, slice.length) }, async () => {
+      while (i < slice.length && !(drive._pauseUntil > Date.now())) {
+        const p = slice[i++]
+        try {
+          const bytes = await thumbOnlyBytes(p)
+          if (bytes) await stagePh(p, bytes)
+          warmed.add(p.o)
+        } catch {}
+      }
+    }))
+  }
 }
 // The blur placeholder from thumb bytes already in hand: one 8 px decode, journalled in batch.
 async function stagePh(p, bytes) {
