@@ -24,7 +24,7 @@ const HOME = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "pa
 const SESSION = join(HOME, "session.json")
 
 function usage(): never {
-  console.error("usage: past login <origin> <code> | ls [path] | get <path> [dest] | export <dir> | mount [dir] | logout | serve")
+  console.error("usage: past login <origin> <code> | ls [path] | get <path> [dest] | export <dir> | mount [dir] | fsck [--fix] | logout | serve")
   process.exit(2)
 }
 
@@ -379,6 +379,38 @@ switch (cmd) {
     }
     for (const f of [...folders].sort()) console.log(`${"".padStart(10)}  ${f}/`)
     for (const e of list) console.log(`${pretty(e.size).padStart(10)}  ${e.path.slice(at.length + 1)}`)
+    break
+  }
+  // An entry whose object is missing: an upload cut short before the page wrote its bytes and its
+  // record in that order (fixed since). Nothing in the app can see it, and a listing of o/ is no
+  // help either — a WebDAV store walks it Depth 1, folder by folder, and the multipart `.p/` dirs
+  // turn that into thousands of round trips. So ask each object for its first byte instead:
+  // signatures minted 512 at a time, 16 probes in flight.
+  case "fsck": {
+    const st = await open()
+    const all = Object.entries(st.entries)
+    const ghosts: [string, Entry][] = []
+    let done = 0
+    for (let at = 0; at < all.length; at += 512) {
+      const slice = all.slice(at, at + 512)
+      const urls = await Promise.all(slice.map(([, e]) => drive.url("GET", `/o/${e.o}`)))
+      let i = 0
+      await Promise.all(Array.from({ length: 16 }, async () => {
+        while (i < slice.length) {
+          const n = i++
+          const r = await fetch(urls[n], { headers: { range: "bytes=0-0" } }).catch(() => null)
+          if (r?.status === 404) ghosts.push(slice[n])
+          done++
+          if (done % 250 === 0) process.stderr.write(`\r ${done}/${all.length} objects probed  `)
+        }
+      }))
+    }
+    process.stderr.write("\r")
+    console.log(`${all.length} entries, ${ghosts.length} with no bytes`)
+    for (const [, e] of ghosts) console.log(`${pretty(e.size).padStart(10)}  ${e.path}`)
+    if (!ghosts.length || !args.includes("--fix")) { if (ghosts.length) console.log("\npast fsck --fix moves them to the trash (restorable for 30 days)"); break }
+    await drive.journal({ op: "rm", ids: ghosts.map(([id]) => id) })
+    console.log(`\n${ghosts.length} entries moved to the trash`)
     break
   }
   case "get": {

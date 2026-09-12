@@ -693,6 +693,16 @@ export const seek = {
     return topk(similarScores(at, idx.rows, idx.scales, VECS), k, at).map((i) => idx.ids[i])
   },
 
+  // Look-alikes of one picture rather than of one entry: a video frame is a subject of its own,
+  // and a clip that changes scene has as many subjects as sections. The bytes go through the same
+  // vision tower as an indexed photo, so the vectors live in one space and compare as usual.
+  async like(bytes, k = 12) {
+    await this.load()
+    if (!idx.ids.length) return []
+    const vec = await embed({ op: "image", bytes: bytes.buffer }, [bytes.buffer])
+    return topk(floatScoresMulti([vec.subarray(0, DIM)], idx.rows, idx.scales, VECS), k).map((i) => idx.ids[i])
+  },
+
   // Latency probe: ms spent per stage of the last search path.
   async bench(q) {
     await this.load()
