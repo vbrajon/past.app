@@ -81,4 +81,26 @@ test("sync mirrors by object id, renames on mv, removes only its own files; back
   expect((await past("get", "big.bin", join(work, "back.bin"))).exit).toBe(0)
   expect(Buffer.compare(readFileSync(join(work, "back.bin")), big)).toBe(0)
   expect(existsSync(join(work, ".back.bin.part"))).toBe(false)
+
+  // Trash, newest first: backup's superseded a.txt, the removed hello.txt, the replaced same.txt; restore by path.
+  expect((await past("trash")).out.split("\n").map((l) => l.replace(/\s+\(.*\)$/, "").trim())).toEqual(["3 B  /laptop/a.txt", "11 B  /moved/hello.txt", "11 B  /moved/same.txt"])
+  expect((await past("restore", "moved/hello.txt")).exit).toBe(0)
+  expect((await past("ls", "moved")).out.trim()).toBe("11 B  hello.txt")
+  expect((await past("trash", "--empty")).out).toBe("2 files gone for good")
+  expect((await past("trash")).out).toBe("the trash is empty")
+
+  // A folder link a reader opens with the URL alone; a password link refuses without it; unshare kills the link.
+  const url = (await past("share", "laptop")).out
+  const m = url.match(/^(.*)\/s\/([0-9a-f]{32})#(.+)$/)!
+  expect(m[1]).toBe(origin)
+  const reader = await drive.mountShare(m[1], m[2], m[3])
+  expect(Object.values(reader.link.files).map((f: { path: string }) => f.path).sort()).toEqual(["/a.txt", "/deep/b.txt"])
+  expect(new TextDecoder().decode(await reader.get(`/o/${Object.values(reader.link.files)[0].o}`))).toMatch(/^(aaaa!|bbbb)$/)
+  const pw = (await past("share", "laptop/a.txt", "hunter2")).out.match(/\/s\/([0-9a-f]{32})#(.+)$/)!
+  await expect(drive.mountShare(origin, pw[1], pw[2])).rejects.toThrow("password required")
+  expect(Object.values((await drive.mountShare(origin, pw[1], pw[2], "hunter2")).link.files).map((f: { path: string }) => f.path)).toEqual(["/a.txt"])
+  expect((await past("shares")).out.split("\n").map((l) => l.split("  ").slice(0, 3).join("  "))).toEqual([`${m[2]}  /laptop  ${url}`, `${pw[1]}  1 file  (password)`])
+  expect((await past("unshare", m[2])).out).toBe(`${m[2]} revoked`)
+  await expect(drive.mountShare(m[1], m[2], m[3])).rejects.toThrow()
+  expect((await past("shares")).out).not.toContain(m[2])
 })

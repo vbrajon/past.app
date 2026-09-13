@@ -9,6 +9,9 @@
 //   past sync <dir>              a local mirror of the drive, decrypted; run again for the changes. What Leaving promises
 //   past backup <dir> [prefix]   a local folder into the drive; run again for the new and changed files
 //   past mount [dir]             the drive as a local WebDAV volume: Finder, Explorer, Nautilus. macOS mounts it at dir (a temp dir, removed on Ctrl-C)
+//   past trash [--empty]         what waits in the trash (30 days); --empty deletes it for good
+//   past restore <path>          a trashed file back, by its path
+//   past share <path> [password] a link to a file or a folder; `shares` lists them, `unshare <sid>` revokes one
 //   past logout                  forget the code (revoke it from Devices too)
 //   past serve                   the authorizer + the page on this machine: STORE=fs|s3|webdav, DRIVE_ROOT, PORT, ORIGINS, TLS_CERT/TLS_KEY
 // The code is a recovery code tied to the passkey that minted it: full access, like an ssh key. Tokens last an hour;
@@ -23,7 +26,8 @@ import { createAuthz, PAGE } from "../server/authz"
 import { openStore } from "../server/store"
 
 type Entry = { o: string; path: string; size: number; mtime: number; k?: string }
-type State = { entries: Record<string, Entry>; tomb: Record<string, number>; shares: Record<string, unknown>; trash: Record<string, unknown>; maintAt: string; version: string }
+type Share = { op: string; sid: string; key: string; src: { prefix?: string; ids?: string[] }; pw?: boolean; exp?: number }
+type State = { entries: Record<string, Entry>; tomb: Record<string, number>; shares: Record<string, Share>; trash: Record<string, Entry & { at: number }>; maintAt: string; version: string }
 const HOME = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "past")
 const SESSION = join(HOME, "session.json")
 // The page's breaker holds every call after a failed one until `online` or a backoff lapses; a command has no later.
@@ -31,7 +35,7 @@ const SESSION = join(HOME, "session.json")
 drive.paused = () => false
 
 function usage(): never {
-  console.error("usage: past login <origin> <code> | ls [path] | get <path> [dest] | put <file> [path] | rm <path> | mv <from> <to> | sync <dir> | backup <dir> [prefix] | mount [dir] | fsck [--fix] | logout | serve")
+  console.error("usage: past login <origin> <code> | ls [path] | get <path> [dest] | put <file> [path] | rm <path> | mv <from> <to> | sync <dir> | backup <dir> [prefix] | mount [dir]\n       past trash [--empty] | restore <path> | share <path> [password] | shares | unshare <sid> | fsck [--fix] | logout | serve")
   process.exit(2)
 }
 
@@ -143,9 +147,16 @@ async function save(e: Entry, dest: string) {
   if (e.mtime) utimesSync(dest, new Date(), new Date(e.mtime))
 }
 
+// n workers over a list. An item that fails gets one more try after a pause (a dropped connection, a 503 on a busy
+// box); a second failure stops the command — the next run resumes from what landed.
 async function parallel<T>(list: T[], n: number, fn: (x: T) => Promise<void>) {
   const q = [...list]
-  await Promise.all(Array.from({ length: n }, async () => { for (let x = q.shift(); x !== undefined; x = q.shift()) await fn(x) }))
+  await Promise.all(Array.from({ length: n }, async () => {
+    for (let x = q.shift(); x !== undefined; x = q.shift()) {
+      try { await fn(x) }
+      catch (e) { console.error(`\n${e instanceof Error ? e.message : e}: retrying in 3 s`); await Bun.sleep(3000); await fn(x) }
+    }
+  }))
 }
 
 // Seal a stream to a temp file, PUT it as a fresh object: the `put` record to journal. Sealing before the upload
@@ -539,6 +550,51 @@ switch (cmd) {
       process.stderr.write(`\r${n} files · ${pretty(bytes)} of ${pretty(total)}   `)
     })
     console.error(`${n ? "\n" : ""}${n} backed up to ${prefix}, ${same} already there`)
+    break
+  }
+  case "trash": {
+    const st = await open()
+    const items = Object.entries(st.trash).sort(([, a], [, b]) => b.at - a.at)
+    if (!items.length) { console.log("the trash is empty"); break }
+    if (args.includes("--empty")) { await drive.purge(st, items.map(([id]) => id)); console.log(`${items.length} ${items.length === 1 ? "file" : "files"} gone for good`); break }
+    for (const [, t] of items) console.log(`${pretty(t.size).padStart(10)}  ${t.path}  (${new Date(t.at).toISOString().slice(0, 16).replace("T", " ")})`)
+    break
+  }
+  // Restore = a put with the trashed id and fields, like the page: a live file at that path yields to the trash.
+  case "restore": {
+    const path = drivePath(args[0] ?? usage())
+    const st = await open()
+    const hit = Object.entries(st.trash).filter(([, t]) => t.path === path).sort(([, a], [, b]) => b.at - a.at)[0]
+    if (!hit) { console.error(`not in the trash: ${path}`); process.exit(1) }
+    const [id, { at: _at, ...t }] = hit
+    await drive.journal({ op: "put", id, ...t })
+    console.log(`${pretty(t.size).padStart(10)}  ${path}`)
+    break
+  }
+  // A link to a file or a folder: the reader needs the URL (its key rides the fragment) and, if set, the password.
+  case "share": {
+    const path = drivePath(args[0] ?? usage())
+    const st = await open()
+    const file = Object.entries(st.entries).find(([, e]) => e.path === path)
+    const src = file ? { ids: [file[0]] } : Object.values(st.entries).some((e) => e.path.startsWith(path + "/")) ? { prefix: path } : null
+    if (!src) { console.error(`no such file or folder: ${path}`); process.exit(1) }
+    const rec = await drive.share(src, { password: args[1] ?? "" }, st.entries)
+    console.log(`${drive.origin}/s/${rec.sid}#${rec.key}`)
+    break
+  }
+  case "shares": {
+    const st = await open()
+    const list = Object.values(st.shares).filter((s) => s.op === "share")
+    if (!list.length) { console.log("no links"); break }
+    for (const s of list) console.log(`${s.sid}  ${s.src.prefix ?? `${s.src.ids?.length ?? 0} file${s.src.ids?.length === 1 ? "" : "s"}`}${s.pw ? "  (password)" : ""}${s.exp ? `  until ${new Date(s.exp).toISOString().slice(0, 10)}` : ""}  ${drive.origin}/s/${s.sid}#${s.key}`)
+    break
+  }
+  case "unshare": {
+    const sid = args[0] ?? usage()
+    const st = await open()
+    if (st.shares[sid]?.op !== "share") { console.error(`no such link: ${sid}`); process.exit(1) }
+    await drive.unshare(sid)
+    console.log(`${sid} revoked`)
     break
   }
   case "mount": await mount(args[0]); break
