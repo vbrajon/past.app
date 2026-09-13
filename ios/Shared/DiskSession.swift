@@ -17,14 +17,10 @@ enum DiskSession {
     private static let storeSecretKeys = ["user", "pass"]
     private static let log = Logger(subsystem: "com.vbrajon.drive", category: "session")
 
-    // iOS: the app group, shared with the File Provider extension. macOS: the app's own support dir until it has one.
+    // The app group, shared with the File Provider extension.
     static var dir: URL {
-        #if os(macOS)
-        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Past")
-        #else
-        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        #endif
     }
 
     static var file: URL { dir.appendingPathComponent("disk-session.json") }
@@ -88,15 +84,10 @@ enum DiskSession {
     }
 
     private static func query() -> [String: Any] {
-        var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                kSecAttrService as String: "com.vbrajon.drive.session",
-                                kSecAttrAccount as String: "secrets"]
-        #if os(iOS)
-        q[kSecAttrAccessGroup as String] = group // the File Provider extension reads it too
-        #else
-        q[kSecUseDataProtectionKeychain as String] = true
-        #endif
-        return q
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "com.vbrajon.drive.session",
+         kSecAttrAccount as String: "secrets",
+         kSecAttrAccessGroup as String: group] // the File Provider extension reads it too
     }
 
     // The extension wrote the journal (Files rename, delete, new file): the app, if open, refreshes now

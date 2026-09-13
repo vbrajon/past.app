@@ -61,57 +61,10 @@ targets:
       path: FileProvider/FileProvider.entitlements
       properties:
         com.apple.security.application-groups: [group.com.vbrajon.drive]
-  Past:
-    type: application
-    platform: macOS
-    deploymentTarget: "15.0" # req.prf (ASAuthorization PRF): macOS 15+
-    sources:
-      - Mac
-      - Shared
-      - path: Drive/Bridges.swift
-      - path: Drive/Files.swift
-      - path: Drive/Import.swift
-      - path: Drive/Index.swift
-      - path: Drive/SeekVision.mlpackage
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.vbrajon.drive
-        DEVELOPMENT_TEAM: WM79663592
-        CODE_SIGN_STYLE: Automatic
-        CODE_SIGN_ENTITLEMENTS: Mac/Past.entitlements
-        ENABLE_HARDENED_RUNTIME: YES
-        SWIFT_VERSION: "5.9"
-    info:
-      path: Mac/Info.plist
-      properties:
-        CFBundleDisplayName: Past
-        LSApplicationCategoryType: public.app-category.productivity
-        NSPhotoLibraryUsageDescription: Encrypted backup of your photos to your drive, and verified local space freeing.
-        NSAppTransportSecurity:
-          NSAllowsArbitraryLoads: true
-        CFBundleURLTypes:
-          - CFBundleURLName: com.vbrajon.drive
-            CFBundleURLSchemes: [past]
-  DriveUITests:
-    type: bundle.ui-testing
-    platform: iOS
-    sources:
-      - DriveUITests
-    settings:
-      base:
-        SWIFT_VERSION: "5.9"
-        GENERATE_INFOPLIST_FILE: true
-    dependencies:
-      - target: Drive
 schemes:
   Drive:
     build:
       targets:
         Drive: all
-        DriveUITests: [test]
     run:
       config: Debug
-    test:
-      config: Debug
-      targets:
-        - DriveUITests

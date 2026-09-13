@@ -496,7 +496,6 @@ export const drive = {
   },
   hasFiles() { return typeof window !== "undefined" && !!(window.DriveShell?.filesOp || window.webkit?.messageHandlers?.files) },
   hasPhotos() { return typeof window !== "undefined" && !!(window.DriveShell?.photosList || window.webkit?.messageHandlers?.photos) },
-  hasLinks() { return typeof window !== "undefined" && !!window.DriveShellLinks }, // the Mac shell fetches Takeout links itself
   photosCall(op, payload) {
     return new Promise((res, rej) => {
       const id = String(++this._cbSeq)

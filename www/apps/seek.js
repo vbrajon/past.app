@@ -860,7 +860,7 @@ export const seek = {
       // natively instead (ios/Drive/Index.swift, on the charger); elsewhere a desktop session embeds. Either
       // way the delta above brings the chunks here.
       if (!this.builds()) {
-        const by = drive.nativeKind() === "ios" ? "in the background" : "on desktop" // the iOS and Mac shells index natively
+        const by = drive.nativeKind() === "ios" ? "in the background" : "on desktop" // the iOS shell indexes natively
         this.state = todo.length ? `${idx.ids.length} indexed · ${todo.length} pending ${by}` : (idx.ids.length ? `${idx.ids.length} indexed` : "")
         this.onchange?.()
         return

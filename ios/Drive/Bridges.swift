@@ -2,7 +2,7 @@ import AuthenticationServices
 import Foundation
 import Photos
 
-/// The page's bridges that read the same on iOS and macOS. Each answers a callback id with a JSON string
+/// The page's bridges. Each answers a callback id with a JSON string
 /// or an error; the shell's coordinator owns the `emit` back into the WKWebView.
 ///   webauthn: {kind: "create"|"get", json: <WebAuthn options JSON>, id} → ASAuthorization (native passkeys, PRF included).
 ///   store:    {json: <{method,path,url,user,pass,body?,range?} | {method:"CANCEL"}>, id} → WebDAV; GET may send Range; CANCEL aborts that id.
