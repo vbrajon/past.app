@@ -4,8 +4,9 @@
 // this device's drive. Every other host under the apex is an alias:
 // `drive.<APEX>/<h>` → `/<h>`, `photos.<APEX>/<h>` → `/<h>/photos`.
 // `fleet.<APEX>` is the operator surface (fleet.ts).
-import { cors, createObjects, PAGE, wellKnown, type Objects } from "../server/authz"
+import { checkPath, cors, createObjects, listing, PAGE, wellKnown, type Objects } from "../server/authz"
 import { webdavStore } from "../server/webdav"
+import type { BlobStore } from "../server/store"
 import { Authz, handleOf, type Env } from "./account"
 import { fleet } from "./fleet"
 import members from "./members.js"
@@ -19,6 +20,7 @@ const SHARE_PAGE = /^\/s\/[0-9a-f]{32}$/
 const HOUSEHOLD = /^\/(members|invite|billing)(\/|$)/ // owner routes the worker answers (Stripe, Hetzner), not the DO
 const REFRESH_MS = 10_000
 const METER_CRON = "0 6 1 * *" // wrangler.jsonc triggers: this one meters, the daily one reaps
+const VOUCH_MS = 60_000
 
 // Data plane, one entry per handle per isolate, resolved by a single DO call: the
 // account's placement and the key that verifies its caps. A cap failing the MAC means
@@ -26,7 +28,7 @@ const METER_CRON = "0 6 1 * *" // wrangler.jsonc triggers: this one meters, the 
 // entry is REFRESH_MS old — so a burst of forged caps cannot turn the worker into a DO
 // request pump. `at` is the entry's creation time and its identity: a caller passing
 // the plane it saw only triggers a new RPC if nobody replaced that entry yet.
-type Plane = { objects: Objects; at: number }
+type Plane = { objects: Objects; store: BlobStore; at: number }
 const planes = new Map<string, { at: number; plane: Promise<Plane | null> }>()
 function plane(env: Env, handle: string, stale?: Plane): Promise<Plane | null> {
   const cur = planes.get(handle)
@@ -36,7 +38,7 @@ function plane(env: Env, handle: string, stale?: Plane): Promise<Plane | null> {
     (r) => {
       if (!r) { if (planes.get(handle)?.plane === p) planes.delete(handle); return null }
       const store = webdavStore({ url: r.placement.url, user: r.placement.user, pass: r.placement.pass, info: { kind: "fs" }, parallel: Infinity })
-      return { objects: createObjects(store, Buffer.from(r.capKey, "base64url")), at }
+      return { objects: createObjects(store, Buffer.from(r.capKey, "base64url")), store, at }
     },
     (e) => { if (planes.get(handle)?.plane === p) planes.delete(handle); throw e },
   )
@@ -55,6 +57,44 @@ async function objectFetch(env: Env, req: Request, handle: string, inner: URL): 
     res = await p.objects.fetch(req, inner)
   }
   return cors(res)
+}
+
+// The two API calls that repeat without bound: `/sign`, one cap per object in a gallery, and
+// `/ls`, which every visible tab asks for every 15 s to converge the journal. One Durable Object
+// request each was the whole daily budget. The worker holds the placement and the cap key
+// already (`plane`), so it answers both itself and asks the DO only to vouch for the bearer:
+// once per token per isolate per VOUCH_MS. Writes, `Share` tokens and bearers this isolate has
+// not seen still go to the DO, so the read-only gate on an ended subscription, share scopes and
+// revocation all keep their word within a minute.
+const vouched = new Map<string, number>()
+type SignItem = { method?: string; path?: string }
+async function readOnlySigns(req: Request, url: URL): Promise<SignItem[] | null> {
+  const items: SignItem[] | null = req.method === "GET"
+    ? [{ method: url.searchParams.get("method") ?? "GET", path: url.searchParams.get("path") ?? "" }]
+    : req.method === "POST"
+      ? ((await req.json().catch(() => null) as { items?: SignItem[] } | null)?.items ?? null)
+      : null
+  if (!Array.isArray(items) || !items.length || items.length > 512) return null
+  return items.every((it) => (it?.method ?? "GET") === "GET") ? items : null
+}
+async function readOnlyApi(env: Env, fwd: Request, inner: URL, handle: string, rest: string): Promise<Response> {
+  const token = /^Bearer (.+)$/.exec(fwd.headers.get("authorization") ?? "")?.[1]
+  const signs = rest === "/sign" ? await readOnlySigns(fwd.clone(), inner) : null
+  const mine = token && (signs || (rest === "/ls" && fwd.method === "GET"))
+  const seat = `${handle}\n${token}`
+  if (mine && (vouched.get(seat) ?? 0) > Date.now()) {
+    const p = await plane(env, handle)
+    if (p) {
+      try {
+        if (!signs) return Response.json(await listing(p.store, inner.searchParams.get("prefix") ?? "/", inner.searchParams.get("after")))
+        const urls = signs.map((it) => p.objects.mint("GET", checkPath(it.path ?? null).slice(1)))
+        return Response.json(fwd.method === "GET" ? { url: urls[0] } : { urls })
+      } catch { vouched.delete(seat) } // a bad path, a busy box: let the DO word the answer
+    }
+  }
+  const res = await env.AUTHZ.get(env.AUTHZ.idFromName(handle)).fetch(fwd)
+  if (mine && res.ok) vouched.set(seat, Date.now() + VOUCH_MS)
+  return res
 }
 
 // The one app page, with its <base> pointing at the account, plus the members module — the
@@ -141,6 +181,7 @@ export default {
     }
     const fwd = new Request(inner, req)
     fwd.headers.set("x-handle", handle)
+    if (rest === "/sign" || rest === "/ls") return readOnlyApi(env, fwd, inner, handle, rest)
     return env.AUTHZ.get(env.AUTHZ.idFromName(handle)).fetch(fwd)
   },
   // Daily: households whose subscription ended a fortnight ago go. First of the month: terabytes beyond the first, per household, to Stripe.
