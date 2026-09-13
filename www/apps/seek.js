@@ -57,38 +57,44 @@ export function floatScores(q, rows, scales, vpp = 1) {
 }
 
 // Several query vectors, one pass over the rows: per-photo max across
-// queries x views. One memory sweep instead of one per variant.
-export function floatScoresMulti(qs, rows, scales, vpp = 1) {
+// queries x views. One memory sweep instead of one per variant. `views` caps how
+// many of a photo's views count — a whole picture as query needs the global one only.
+export function floatScoresMulti(qs, rows, scales, vpp = 1, views = vpp) {
   const n = (rows.length / vpp) | 0
   const out = new Float32Array(n).fill(-Infinity)
-  for (let r = 0; r < rows.length; r++) {
-    const row = rows[r]
-    const g = (r / vpp) | 0
-    for (let v = 0; v < qs.length; v++) {
-      const q = qs[v]
-      let d = 0
-      for (let j = 0; j < DIM; j++) d += q[j] * row[j]
-      const s = d * scales[r]
-      if (s > out[g]) out[g] = s
+  for (let g = 0; g < n; g++) {
+    for (let v = 0; v < views; v++) {
+      const r = g * vpp + v
+      const row = rows[r]
+      for (let i = 0; i < qs.length; i++) {
+        const q = qs[i]
+        let d = 0
+        for (let j = 0; j < DIM; j++) d += q[j] * row[j]
+        const s = d * scales[r]
+        if (s > out[g]) out[g] = s
+      }
     }
   }
   return out
 }
 
-// Photo-to-photo on the GLOBAL view (row 0 of each group): whole-image
-// likeness, not shared corners. int8·int8 dot, no model needed.
-export function similarScores(at, rows, scales, vpp = 1) {
+// One picture against the GLOBAL view of each photo (row 0 of a group): whole-image likeness,
+// not shared corners. int8·int8 dot, no model needed — the query row is one of the stored ones,
+// a photo's own or a video moment's.
+export function likeScores(q, qs, rows, scales, vpp = 1) {
   const n = (rows.length / vpp) | 0
-  const a = rows[at * vpp]
-  const sa = scales[at * vpp]
   const out = new Float32Array(n)
   for (let p = 0; p < n; p++) {
     const row = rows[p * vpp]
     let d = 0
-    for (let j = 0; j < DIM; j++) d += a[j] * row[j]
-    out[p] = d * sa * scales[p * vpp]
+    for (let j = 0; j < DIM; j++) d += q[j] * row[j]
+    out[p] = d * qs * scales[p * vpp]
   }
   return out
+}
+
+export function similarScores(at, rows, scales, vpp = 1) {
+  return likeScores(rows[at * vpp], scales[at * vpp], rows, scales, vpp)
 }
 
 export function topk(scores, k, skip = -1) {
@@ -111,14 +117,15 @@ export function packIndex({ version = "", ids, rows, scales }) {
 }
 
 // null on any mismatch: a foreign model's, quantization's, fidelity's or view-count's
-// vectors are not merged, just re-embedded (regenerable cache doctrine).
-export function unpackIndex(bytes) {
+// vectors are not merged, just re-embedded (regenerable cache doctrine). `vpp` says which
+// shape is expected: VECS for photos, one view for the moments of a film.
+export function unpackIndex(bytes, vpp = VECS) {
   let j
   try { j = JSON.parse(new TextDecoder().decode(bytes)) } catch { return null }
-  if (j?.model !== MODEL || j?.dim !== DIM || j?.quant !== QUANT || j?.vis !== VIS || j?.vpp !== VECS || !Array.isArray(j.ids)) return null
+  if (j?.model !== MODEL || j?.dim !== DIM || j?.quant !== QUANT || j?.vis !== VIS || j?.vpp !== vpp || !Array.isArray(j.ids)) return null
   const flat = drive.b64dec(j.bits || "")
   const sc = drive.b64dec(j.scales || "")
-  const nRows = j.ids.length * VECS
+  const nRows = j.ids.length * vpp
   if (flat.length !== nRows * DIM || sc.length !== nRows * 4) return null
   const scales = new Float32Array(sc.buffer, sc.byteOffset, nRows)
   return {
@@ -554,6 +561,56 @@ async function loadDelta() {
   }
 }
 
+// ---- the moments of a film: one vector per strip cell, keyed "<entry>#<cell>" ----
+// These vectors are queries, never candidates: a moment is something to rank FROM, not a
+// picture to land on. One global view each (768 bytes, no crops), their own chunks (f/) and
+// folded copy (/.seek-frames), loaded the first time a film is opened — a library of photos
+// never pays for them. Same tower, same space as the photos they are ranked against.
+let fidx = { ids: [], rows: [], scales: [], pos: new Map(), version: "" }
+let framesP = null
+let framesBusy = false
+
+function adoptFrame(id, row, scale) {
+  const at = fidx.pos.get(id)
+  if (at != null) { fidx.rows[at] = row; fidx.scales[at] = scale; return }
+  fidx.pos.set(id, fidx.ids.length)
+  fidx.ids.push(id)
+  fidx.rows.push(row)
+  fidx.scales.push(scale)
+}
+
+async function loadFrames() {
+  const cache = await localIndex()
+  const hit = cache && await cache.match("/.seek-frames").catch(() => null)
+  try {
+    const got = unpackIndex(await gunzip(new Uint8Array(hit ? await hit.arrayBuffer() : await drive.get("/.seek-frames"))), 1)
+    if (got) { got.ids.forEach((id, i) => adoptFrame(id, got.rows[i], got.scales[i])); fidx.version = got.version }
+  } catch {}
+  await loadFrameDelta()
+  await saveFrames()
+}
+
+async function saveFrames() {
+  if (!fidx.ids.length) return
+  const cache = await localIndex()
+  cache?.put("/.seek-frames", new Response(await gzip(packIndex({ version: fidx.version, ids: fidx.ids, rows: fidx.rows, scales: fidx.scales })))).catch(() => {})
+}
+
+async function loadFrameDelta() {
+  let keys = []
+  try { keys = (await drive.ls("/f")).map((o) => o.path.slice(3)).filter((k) => k > fidx.version).sort() } catch {}
+  for (const k of keys) {
+    try {
+      const got = unpackIndex(await gunzip(await drive.get(`/f/${k}`)), 1)
+      got?.ids.forEach((id, i) => adoptFrame(id, got.rows[i], got.scales[i]))
+    } catch {}
+    fidx.version = k
+  }
+  if (keys.length >= COMPACT_N) {
+    drive.put("/.seek-frames", await gzip(packIndex({ version: fidx.version, ids: fidx.ids, rows: fidx.rows, scales: fidx.scales }))).catch(() => {})
+  }
+}
+
 async function loadOcr() {
   try {
     const got = unpackText(await gunzip(await drive.get("/.seek-ocr")))
@@ -696,11 +753,72 @@ export const seek = {
   // Look-alikes of one picture rather than of one entry: a video frame is a subject of its own,
   // and a clip that changes scene has as many subjects as sections. The bytes go through the same
   // vision tower as an indexed photo, so the vectors live in one space and compare as usual.
+  // Global view against global view, like photo-to-photo: whole-image likeness, and a fifth of
+  // the scan — this one runs while a video plays, next to the reads that feed it.
   async like(bytes, k = 12) {
     await this.load()
     if (!idx.ids.length) return []
     const vec = await embed({ op: "image", bytes: bytes.buffer }, [bytes.buffer])
-    return topk(floatScoresMulti([vec.subarray(0, DIM)], idx.rows, idx.scales, VECS), k).map((i) => idx.ids[i])
+    return topk(floatScoresMulti([vec.subarray(0, DIM)], idx.rows, idx.scales, VECS, 1), k).map((i) => idx.ids[i])
+  },
+
+  // The moments of the films, once per device. Loaded only when a film is opened or indexed.
+  frames() { return (framesP ??= loadFrames()) },
+
+  // Look-alikes of one moment of a film, from the vector embedded when its strip was minted:
+  // a scan, no forward pass, nothing to download. null when that moment was never indexed —
+  // the caller can still embed the picture on screen.
+  frameLike(id, i, k = 12) {
+    const at = fidx.pos.get(`${id}#${i}`)
+    if (at == null || !idx.ids.length) return null
+    return topk(likeScores(fidx.rows[at], fidx.scales[at], idx.rows, idx.scales, VECS), k).map((x) => idx.ids[x])
+  },
+
+  hasFrames(id) { return fidx.pos.has(`${id}#0`) },
+
+  // Embed the strip cells of every film that has none. Same pass rhythm as the photo backfill:
+  // desktop only, while the tab is up front, one film at a time — minting a strip decodes
+  // keyframes, and that is the expensive half.
+  async syncFrames(list, getCells) {
+    if (!drive.mk || framesBusy || this.lean() || !this.enabled()) return
+    framesBusy = true
+    try {
+      await this.load()
+      await this.frames()
+      if (!idx.ids.length) return
+      let staged = []
+      const flush = async () => {
+        if (!staged.length) return
+        const chunk = staged
+        staged = []
+        const key = `${Date.now()}-${drive.randId().slice(0, 6)}`
+        await drive.put(`/f/${key}`, await gzip(packIndex({ ids: chunk.map((c) => c.id), rows: chunk.map((c) => c.row), scales: chunk.map((c) => c.s) })))
+        fidx.version = fidx.version > key ? fidx.version : key
+      }
+      let errs = 0
+      let done = 0
+      const todo = list.filter((p) => !fidx.pos.has(`${p.id}#0`))
+      for (const p of todo) {
+        // A strip costs sixteen hardware decodes; a viewer open needs that same decoder for the
+        // picture it is playing. Same rule as the thumb backfill: never behind an open lightbox.
+        if (!drive.mk || document.hidden || document.querySelector(".lightbox")) break
+        try {
+          const cells = await getCells(p.id)
+          if (!cells?.length) continue
+          for (let i = 0; i < cells.length; i++) {
+            const vec = await embed({ op: "image", bytes: cells[i].buffer }, [cells[i].buffer])
+            const g = quantize8(vec.subarray(0, DIM))
+            adoptFrame(`${p.id}#${i}`, g.row, g.s)
+            staged.push({ id: `${p.id}#${i}`, row: g.row, s: g.s })
+          }
+          this.state = `indexing filmstrips ${++done}/${todo.length}`
+          this.onchange?.()
+        } catch { if (++errs > 20) break }
+        if (staged.length >= FLUSH_N) await flush().catch(() => {})
+        await new Promise((r) => setTimeout(r, 200)) // the decoder breathes between films
+      }
+      await flush().catch(() => {})
+    } finally { framesBusy = false; saveFrames().catch(() => {}) }
   },
 
   // Latency probe: ms spent per stage of the last search path.
@@ -833,6 +951,8 @@ export const seek = {
 if (!IN_WORKER && typeof window !== "undefined") {
   window.addEventListener("drive-lock", () => {
     idx = { ids: [], rows: [], scales: [], pos: new Map(), version: "" }
+    fidx = { ids: [], rows: [], scales: [], pos: new Map(), version: "" }
+    framesP = null
     ocr = new Map()
     ocrVersion = ""
     loadP = null

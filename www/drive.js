@@ -9,7 +9,6 @@ if (typeof localStorage === "undefined") {
     get: (t, p) => (p in t ? t[p] : m.get(p)),
     set: (t, p, v) => { t.setItem(p, v); return true },
   })
-  if (typeof sessionStorage === "undefined") globalThis.sessionStorage = globalThis.localStorage
 }
 
 // Authorizer client: passkey (PRF) → master key → DRV1 + store.
@@ -149,29 +148,37 @@ export function sha256() {
 // call and every per-account browser key carries it, so accounts share an origin safely.
 export const BASE = typeof document !== "undefined" ? new URL(document.baseURI).pathname.replace(/\/$/, "") : ""
 const K = (k) => (BASE ? `${k}@${BASE}` : k)
+try { sessionStorage.removeItem(K("driveSession")) } catch {} // pre-RAM-only sessions: a master key a tab restore would bring back
 
 export const drive = {
   token: null,
-  mk: null, // Uint8Array(32) — memory + sessionStorage (this tab), never on the network
+  mk: null, // Uint8Array(32) — RAM only; on disk it exists solely inside envelopes (server, `driveLocal`), never on the network
   storeInfo: null, // {kind:"s3"|"fs"} | {kind:"webdav", url, user, pass}
   link: null, // reader of one share link: { sid, key, name, files } — no token, no mk
   origin: BASE, // authorizer origin; the page's own base, a mounted share's reader points at its host
 
   // ---- session ----
+  // Nothing goes out while the OS says offline or the authorizer asked for air (429/500/503,
+  // a dead link): callers get a 503 and try again on `online` or when the backoff lapses.
+  // navigator.onLine false is certain, true is a guess — a fetch that dies backs off the same way.
+  paused() { return this._pauseUntil > Date.now() || globalThis.navigator?.onLine === false },
+  _backoff() {
+    this._pauseMs = Math.min(60_000, (this._pauseMs || 400) * 2)
+    this._pauseUntil = Date.now() + this._pauseMs
+  },
   async api(path, opts = {}, fresh = false) {
     opts.signal?.throwIfAborted()
-    if (!fresh && this._pauseUntil > Date.now()) throw Object.assign(new Error("authorizer busy"), { status: 503 })
+    if (!fresh && this.paused()) throw Object.assign(new Error("offline"), { status: 503 })
     if (this._remint && !fresh) await abortable(this._remint.catch(() => {}), opts.signal) // share the re-mint, not its cancellation
     const auth = this.token ? `Bearer ${this.token}` : this.link ? `Share ${this.link.sid}` : null
     const headers = { ...(auth ? { authorization: auth } : {}), ...(typeof opts.body === "string" ? { "content-type": "application/json" } : {}) }
-    const r = await fetch(this.origin + path, { ...opts, headers })
+    let r
+    try { r = await fetch(this.origin + path, { ...opts, headers }) }
+    catch (e) { opts.signal?.throwIfAborted(); this._backoff(); throw Object.assign(new Error("offline"), { status: 503 }) }
     const j = await r.json().catch(() => null)
     opts.signal?.throwIfAborted()
     if (r.ok) this._pauseMs = 0
-    else if (r.status === 429 || r.status === 500 || r.status === 503) {
-      this._pauseMs = Math.min(60_000, (this._pauseMs || 400) * 2)
-      this._pauseUntil = Date.now() + this._pauseMs
-    }
+    else if (r.status === 429 || r.status === 500 || r.status === 503) this._backoff()
     if (!r.ok) {
       if (r.status === 401 && (this.token || this._remint)) {
         // Shell: the hour token expired. The device code re-mints one silently, as the File Provider does; the
@@ -196,40 +203,13 @@ export const drive = {
     })())
   },
   adoptStore(info) { if (info) this.storeInfo = info },
-  save() {
-    try { sessionStorage.setItem(K("driveSession"), JSON.stringify({ token: this.token, mk: this.mk ? b64u.enc(this.mk) : null })) } catch {}
-    this.cacheMk().catch(() => {})
-  },
-  lock() { this.token = this.mk = this.storeInfo = this._keys = this._hk = null; this._viaNative = false; this._caps = null; this._pauseUntil = 0; this._pauseMs = 0; try { sessionStorage.removeItem(K("driveSession")) } catch {} },
+  lock() { this.token = this.mk = this.storeInfo = this._keys = this._hk = null; this._viaNative = false; this._caps = null; this._pauseUntil = 0; this._pauseMs = 0 },
   // Revoked: this device's credential is gone. Nothing cached here may outlive it —
-  // MK cache, index, thumbs, vectors, and the shell's Keychain device code.
+  // the local envelope, index, thumbs, vectors, and the shell's Keychain device code.
   async forget() {
     try { for (const k of Object.keys(localStorage)) if (k.startsWith("drive") && k.endsWith(BASE ? `@${BASE}` : "")) localStorage.removeItem(k) } catch {}
     try { for (const k of await caches.keys()) if (k.startsWith("drv-")) await caches.delete(k) } catch {}
     if (this.hasFiles()) await this.nativeCall("sessionForget").catch(() => {})
-  },
-  // Resume this tab's session (reload without touching the passkey).
-  // Web: optimistic — adopt the cached session and paint from local caches now;
-  // any stale token 401s on first store call and locks (drive-lock). Shells keep
-  // blocking validation: /store steers their WebDAV bridge before first transfer.
-  async restore() {
-    let s = null
-    try { s = JSON.parse(sessionStorage.getItem(K("driveSession")) || "null") } catch {}
-    if (!s?.mk) return false
-    this.token = s.token
-    this.mk = b64u.dec(s.mk)
-    if (this.nativeKind()) {
-      try {
-        await this.api("/creds")
-        this.adoptStore(await this.api("/store"))
-        return true
-      }
-      // Lock only if the bad token is still current: a concurrent unlock
-      // (user clicked during validation) must not be wiped.
-      catch { if (this.token === s.token) this.lock(); return false }
-    }
-    ;(async () => { try { this.adoptStore(await this.api("/store")) } catch {} })()
-    return true
   },
   async fingerprint() {
     const secret = this.mk ?? this.link?.key
@@ -264,12 +244,15 @@ export const drive = {
       rawId: b64u.dec(j.rawId).buffer,
       response: Object.fromEntries(Object.entries(j.response ?? {}).map(([k, v]) => [k, typeof v === "string" ? b64u.dec(v).buffer : v])),
       getClientExtensionResults: () => {
-        const first = j.clientExtensionResults?.prf?.results?.first
-        return first ? { prf: { results: { first: b64u.dec(first).buffer } } } : {}
+        const prf = j.clientExtensionResults?.prf
+        const first = prf?.results?.first
+        return prf ? { prf: { enabled: prf.enabled ?? !!first, ...(first ? { results: { first: b64u.dec(first).buffer } } : {}) } } : {}
       },
     }
   },
-  // Assertion: prove possession (signed challenge) AND evaluate PRF.
+  // The wrap key is the passkey's PRF output and nothing else: 32 bytes the authenticator derives
+  // from its private key and a fixed salt, handed over only after Face ID / Touch ID. No PRF, no drive —
+  // a passkey that only signs would leave the wrap key on the disk beside the envelope it opens.
   prfFrom(cred) {
     const ext = cred?.getClientExtensionResults?.() || {}
     const first = ext.prf?.results?.first ?? ext.prf?.first
@@ -277,48 +260,37 @@ export const drive = {
     const u8 = new Uint8Array(first)
     return u8.length ? u8 : null
   },
-  readDeviceSecret(credId) {
-    try {
-      const existing = localStorage.getItem(`driveWrap:${credId}`)
-      if (existing) return b64u.dec(existing)
-    } catch {}
-    return null
-  },
-  writeDeviceSecret(credId) {
-    const bytes = crypto.getRandomValues(new Uint8Array(32))
-    try { localStorage.setItem(`driveWrap:${credId}`, b64u.enc(bytes)) } catch {}
-    return bytes
-  },
-  // This device's passkey for this account; the MK cache below is sealed to it.
+  noPrf() { return Object.assign(new Error("This passkey cannot open a drive: it has no PRF. Use Safari 18, Chrome 116 or newer with a platform passkey."), { noPrf: true }) },
+  // This device's passkey for this account; the local envelope below is sealed to its PRF.
   credId() { try { return localStorage.getItem(K("driveCredId")) || null } catch { return null } },
-  wrapSecret(cred, prf) {
-    const id = b64u.enc(new Uint8Array(cred.rawId))
-    try { localStorage.setItem(K("driveCredId"), id) } catch {}
-    const local = this.readDeviceSecret(id) || this.writeDeviceSecret(id)
-    return prf?.length ? prf : local
-  },
-  async cacheMk() {
-    if (!this.mk) return
-    const id = this.credId()
-    if (!id) return
-    const secret = this.readDeviceSecret(id) || this.writeDeviceSecret(id)
-    try { localStorage.setItem(K("driveLocal"), await this.sealMK(secret)) } catch {}
-  },
-  async loadCachedMk() {
-    let env = null
-    const id = this.credId()
-    try { env = localStorage.getItem(K("driveLocal")) } catch {}
-    if (!id || !env) return null
-    const secret = this.readDeviceSecret(id)
-    if (!secret) return null
+  adoptCred(cred) {
     try {
-      const raw = b64u.dec(env)
-      const wk = await wrapKeyFromPrf(secret)
-      return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: raw.slice(0, 12) }, wk, raw.slice(12)))
-    } catch { return null }
+      localStorage.setItem(K("driveCredId"), b64u.enc(new Uint8Array(cred.rawId)))
+      for (const k of Object.keys(localStorage)) if (k.startsWith("driveWrap:")) localStorage.removeItem(k) // pre-PRF device secrets: a wrap key on the disk
+    } catch {}
   },
+  // The envelope of this device's passkey, kept here too: a reload or an offline start opens with
+  // the passkey alone, and the disk holds the same ciphertext the server does.
+  async cacheMk(prf) {
+    if (!this.mk) return
+    try { localStorage.setItem(K("driveLocal"), await this.sealMK(prf)) } catch {}
+  },
+  async loadCachedMk(prf) {
+    let env = null
+    try { env = localStorage.getItem(K("driveLocal")) } catch {}
+    if (!env) return null
+    try { return await this.unwrapMK(env, prf) } catch { return null }
+  },
+  // Assertion: prove possession (signed challenge) AND evaluate PRF. Offline, the challenge is local —
+  // nobody verifies the signature, the PRF is what opens the local envelope.
   async assert(credId) {
-    const { challenge, allowCredentials: listed } = await this.api(`/challenge?type=get`)
+    let challenge, listed
+    try { ({ challenge, allowCredentials: listed } = await this.api(`/challenge?type=get`)) }
+    catch (e) {
+      if (e.status !== 503 || !this.credId()) throw e
+      challenge = b64u.enc(crypto.getRandomValues(new Uint8Array(32)))
+      listed = [this.credId()]
+    }
     const salt = new Uint8Array(await PRF_SALT())
     const ids = credId ? [credId] : (listed || [])
     const allow = ids.map((id) => ({ type: "public-key", id: this.nativeKind() ? id : b64u.dec(id) }))
@@ -333,26 +305,33 @@ export const drive = {
           ...(allow.length ? { allowCredentials: allow } : {}),
           extensions: { prf: { eval: { first: salt } } },
         } })
-    return { cred, prf: this.prfFrom(cred) }
+    const prf = this.prfFrom(cred)
+    if (!prf) throw this.noPrf()
+    return { cred, prf }
   },
+  // Creation evaluates the PRF where the authenticator allows it; elsewhere one assertion right
+  // after fetches it. Either way the caller holds an attestation and a PRF, or nothing.
   async createCredential(type) {
     const { challenge, user, name = "drive" } = await this.api(`/challenge?type=${type}`)
+    const salt = new Uint8Array(await PRF_SALT())
     const cred = this.nativeKind()
       ? this.credFromJSON(await this.nativeCeremony("create", {
           challenge, rp: { id: location.hostname, name: "Drive" },
           user: { id: user, name, displayName: name },
           pubKeyCredParams: [{ type: "public-key", alg: -7 }],
           authenticatorSelection: { residentKey: "required", userVerification: "required" },
-          extensions: { prf: {} },
+          extensions: { prf: { eval: { first: b64u.enc(salt) } } },
         }))
       : await navigator.credentials.create({ publicKey: {
           challenge: b64u.dec(challenge), rp: { id: location.hostname, name: "Drive" },
           user: { id: b64u.dec(user), name, displayName: name },
           pubKeyCredParams: [{ type: "public-key", alg: -7 }],
           authenticatorSelection: { residentKey: "required", userVerification: "required" },
-          extensions: { prf: {} },
+          extensions: { prf: { eval: { first: salt } } },
         } })
-    return { cred, prf: this.prfFrom(cred), prfEnabled: !!cred?.getClientExtensionResults?.()?.prf?.enabled }
+    if (!cred?.getClientExtensionResults?.()?.prf?.enabled) throw this.noPrf()
+    const prf = this.prfFrom(cred) ?? (await this.assert(b64u.enc(new Uint8Array(cred.rawId)))).prf
+    return { cred, prf }
   },
   credBody(cred, label) {
     return {
@@ -362,37 +341,27 @@ export const drive = {
       attestationObject: b64u.enc(cred.response.attestationObject),
     }
   },
-  async unwrapMK(envelope, cred, prf) {
+  async unwrapMK(envelope, prf) {
     const env = b64u.dec(envelope)
-    const secrets = []
-    if (prf?.length) secrets.push(prf)
-    const cached = this.readDeviceSecret(b64u.enc(new Uint8Array(cred.rawId)))
-    if (cached) secrets.push(cached)
-    let last = null
-    for (const s of secrets) {
-      try {
-        const wk = await wrapKeyFromPrf(s)
-        return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: env.slice(0, 12) }, wk, env.slice(12)))
-      } catch (e) { last = e }
-    }
-    throw last || new Error("cannot unwrap envelope")
+    const wk = await wrapKeyFromPrf(prf)
+    return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: env.slice(0, 12) }, wk, env.slice(12)))
   },
   async registerWith(cred, prf, label) {
-    const secret = this.wrapSecret(cred, prf)
+    this.adoptCred(cred)
     const reg = await this.api("/register", { method: "POST", body: JSON.stringify(this.credBody(cred, label)) })
     this.token = reg.token
     this.adoptStore(reg.store)
     this.mk = crypto.getRandomValues(new Uint8Array(32))
-    await this.api("/envelope", { method: "POST", body: JSON.stringify({ envelope: await this.sealMK(secret) }) })
-    this.save()
+    await this.sealCurrent(prf)
   },
   async enrollWith(cred, prf, label) {
     if (!this.mk) throw new Error("locked")
-    const secret = this.wrapSecret(cred, prf)
+    this.adoptCred(cred)
     await this.api("/enroll", { method: "POST", body: JSON.stringify({
       ...this.credBody(cred, label),
-      envelope: await this.sealMK(secret),
+      envelope: await this.sealMK(prf),
     }) })
+    await this.cacheMk(prf)
   },
   async sealMK(prf) {
     const wk = await wrapKeyFromPrf(prf)
@@ -406,40 +375,37 @@ export const drive = {
     await this.registerWith(cred, prf, label)
   },
 
+  // Passkey → PRF → MK. Online: the signature buys a token and the server's envelope for this passkey.
+  // Offline (503 from `api`): no token, the local envelope. A server envelope the PRF does not open
+  // (sealed under an older scheme, or none yet) means the recovery code, then `sealCurrent` heals it.
   async unlock() {
     const { cred, prf } = await this.assert(null)
-    this.wrapSecret(cred, prf)
-    const res = await this.api("/login", { method: "POST", body: JSON.stringify({
-      credId: b64u.enc(cred.rawId),
-      clientDataJSON: b64u.enc(cred.response.clientDataJSON),
-      authenticatorData: b64u.enc(cred.response.authenticatorData),
-      signature: b64u.enc(cred.response.signature),
-    }) })
-    this.token = res.token
-    this.adoptStore(res.store)
-    const fail = (msg) => Object.assign(new Error(msg), { needRecovery: true, cred, prf })
-    if (!res.envelope) {
-      this.mk = await this.loadCachedMk()
-      if (!this.mk) throw fail("recovery required")
-      this.save()
-      return
-    }
+    this.adoptCred(cred)
+    let res = null
     try {
-      this.mk = await this.unwrapMK(res.envelope, cred, prf)
-    } catch {
-      this.mk = await this.loadCachedMk()
-      if (!this.mk) throw fail("recovery required")
-    }
-    if (prf?.length) {
-      try { await this.sealCurrent(cred, prf) } catch {}
-    }
-    this.save()
+      res = await this.api("/login", { method: "POST", body: JSON.stringify({
+        credId: b64u.enc(cred.rawId),
+        clientDataJSON: b64u.enc(cred.response.clientDataJSON),
+        authenticatorData: b64u.enc(cred.response.authenticatorData),
+        signature: b64u.enc(cred.response.signature),
+      }) })
+      this.token = res.token
+      this.adoptStore(res.store)
+    } catch (e) { if (e.status !== 503) throw e }
+    let mk = null
+    if (res?.envelope) { try { mk = await this.unwrapMK(res.envelope, prf) } catch {} }
+    const heal = res && !mk // the server holds no envelope for this passkey, or one under an older scheme
+    if (!mk) mk = await this.loadCachedMk(prf)
+    if (!mk) throw Object.assign(new Error(res ? "recovery required" : "offline"), res ? { needRecovery: true, cred, prf } : { status: 503 })
+    this.mk = mk
+    if (heal) await this.sealCurrent(prf)
+    else await this.cacheMk(prf)
   },
-  async sealCurrent(cred, prf) {
+  // This passkey's envelope, server and disk.
+  async sealCurrent(prf) {
     if (!this.mk) throw new Error("locked")
-    await this.api("/envelope", { method: "POST", body: JSON.stringify({
-      envelope: await this.sealMK(this.wrapSecret(cred, prf)),
-    }) })
+    await this.api("/envelope", { method: "POST", body: JSON.stringify({ envelope: await this.sealMK(prf) }) })
+    await this.cacheMk(prf)
   },
 
   async enroll(label) {
@@ -469,7 +435,7 @@ export const drive = {
       ...(label ? { label } : {}),
       ...(forCred ? { for: forCred } : {}),
     }) })
-    if (res.token) { this.token = res.token; this.save() }
+    if (res.token) this.token = res.token
     return code.match(/.{4}/g).join("-")
   },
   async recover(codeInput) {
@@ -482,7 +448,6 @@ export const drive = {
       this.token = res.token
       this.adoptStore(res.store)
     }
-    this.save()
   },
   // Coalesce concurrent sign() calls into one POST /sign (a whole gallery = 1 RTT, 1 Durable
   // Object request). 512 is what the authorizer accepts per call; a cap lives CAP_MS (5 min),

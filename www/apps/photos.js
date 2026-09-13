@@ -2,7 +2,7 @@
 // registry, takes core's state and services from its exports. Delete this file's <script> in index.html and the
 // page boots without a Photos app.
 import { drive } from "../drive.js"
-import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, dispatch, esc, flushMeta, framed, genThumb, genVideoThumb, listThumbs, loadThumb, phUrl, register, render, searchBar, state, thumbCache, thumbOnlyBytes, tint, warmThumbs, wide } from "../app.js"
+import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, dispatch, esc, flushMeta, framed, genThumb, genVideoThumb, listThumbs, loadThumb, phUrl, register, render, searchBar, state, thumbCache, thumbOnlyBytes, tint, videoCells, warmThumbs, wide } from "../app.js"
 
 
 // A Live Photo lands as two files: the still and, beside it, a clip of the same name — the still's
@@ -379,7 +379,7 @@ const countMint = (have) => {
 }
 async function backfillThumbs() {
   if (backfillBusy || thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) return
-  if (drive._pauseUntil > Date.now()) return
+  if (drive.paused()) return
   backfillBusy = true
   try {
     const have = await listThumbs()
@@ -413,6 +413,7 @@ async function backfillThumbs() {
 // backlog is what makes every other device instant. Still off while the tab is hidden, while the
 // grid is loading tiles, and while the viewer holds the bandwidth.
 document.addEventListener("visibilitychange", () => { if (!document.hidden) backfillThumbs() })
+addEventListener("online", backfillThumbs)
 setInterval(() => { if (!document.hidden) backfillThumbs() }, 60_000)
 
 // --- photos search: bar covers the header; every keystroke runs the search ---
@@ -620,7 +621,7 @@ const app = {
     lookRequests.set(overlay, request)
     const current = () => !signal?.aborted && overlay.isConnected && overlay.dataset.id === id && lookRequests.get(overlay) === request
     if (!current()) return
-    paintLook(overlay, id, [], "Loading similar…")
+    paintLook(overlay, id, [], "") // the strip's own height, no caption: the ranking is one frame away on a loaded index
     try {
       const index = await seekReady
       if (!current()) return
@@ -628,20 +629,40 @@ const app = {
       await index.load()
       if (!current()) return
       if (!index.count()) { paintLook(overlay, id, [], "Nothing indexed yet"); return }
-      // A video is one entry but many subjects: picking a section of the filmstrip re-ranks on
-      // that frame. It needs no entry of its own in the index — only the frame's pixels.
+      // A film is one entry but many subjects: the look-alikes follow the playhead. A moment
+      // whose strip cell was indexed ranks from its stored vector — a scan, no model, no wait.
+      // Between two indexed moments of a long film the picture on screen can still be embedded,
+      // but only while the panel is open to show the answer, and at most every 5 seconds.
       if (video) {
-        overlay.addEventListener("frame", async (ev) => {
-          if (!current() || !ev.detail?.src) return
-          paintLook(overlay, id, [], "Loading similar…")
+        await index.frames()
+        if (!current()) return
+        let wanted = null
+        let ranking = false
+        const rank = async () => {
+          if (ranking) return
+          ranking = true
           try {
-            const bytes = new Uint8Array(await (await fetch(ev.detail.src)).arrayBuffer())
-            const ids = await index.like(bytes, 24)
-            if (current()) paintLook(overlay, id, ids)
-          } catch { if (current()) paintLook(overlay, id, index.has(id) ? index.similar(id, 24) : []) }
+            while (wanted && current()) {
+              const grab = wanted
+              wanted = null
+              const bytes = await grab()
+              if (!bytes) continue
+              const ids = await index.like(bytes, 24)
+              if (current()) paintLook(overlay, id, ids)
+            }
+          } catch {} finally { ranking = false }
+        }
+        overlay.addEventListener("frame", (ev) => {
+          if (!current()) return
+          const { at, tick, grab } = ev.detail ?? {}
+          const known = at == null ? null : index.frameLike(id, at, 24)
+          if (known && !tick) { paintLook(overlay, id, known); return }
+          if (lookOff || !grab) return
+          wanted = grab
+          void rank()
         })
       }
-      if (!index.has(id)) { paintLook(overlay, id, [], video ? "Pick a moment in the filmstrip" : "Not indexed yet"); return }
+      if (!index.has(id)) { paintLook(overlay, id, [], video ? "Similar follows the picture" : "Not indexed yet"); return }
       paintLook(overlay, id, index.similar(id, 24))
     } catch {
       if (current()) paintLook(overlay, id, [], "Could not load similar")
@@ -720,7 +741,12 @@ function paintSeekBadge() {
 }
 function kickSeek() {
   if (!drive.mk) return // sync self-gates: it adopts account-wide opt-in from existing chunks
-  seek.sync([...photos().byId.values()].filter((p) => p.image || p.video), (id) => thumbOnlyBytes(findPhoto(id))).catch(() => {})
+  const items = photos().months.flatMap((mo) => mo.items) // one object per tile: a Live Photo's clip rides with its still, and needs no strip of its own
+  // Photos first, then the moments of the films: a strip is minted from decoded keyframes, the
+  // dearest read of the library, and nothing waits on it.
+  seek.sync(items.filter((p) => p.image || p.video), (id) => thumbOnlyBytes(findPhoto(id)))
+    .then(() => seek.syncFrames(items.filter((p) => p.video), (id) => videoCells(findPhoto(id))))
+    .catch(() => {})
 }
 // Search asked for (palette command, ?q= scene): flag on, downloads start (`sync` orders them), pending query runs.
 function seekOn() {

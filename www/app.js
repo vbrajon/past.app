@@ -1,5 +1,5 @@
 import { BASE, drive } from "./drive.js"
-import { concat, pickThumbs, videoTrack } from "./mp4.js"
+import { concat, movie, pickThumbs, videoTrack } from "./mp4.js"
 import { exifThumb, heifThumb } from "./embed.js"
 import { playBlob, playStream, videoType } from "./video.js"
 
@@ -384,7 +384,7 @@ async function doUnlock(auto = false) {
       if (!auto) dispatch({ type: "session", session: "code" })
       return
     }
-    if (state.creds) {
+    if (state.creds || drive.credId()) { // offline, /health is silent: a passkey enrolled here still opens the local envelope
       try {
         await drive.unlock()
         await finishUnlock()
@@ -392,7 +392,7 @@ async function doUnlock(auto = false) {
       } catch (e) {
         if (cancelled(e) || auto) return
         if (e?.needRecovery && e.cred) {
-          pending = { cred: e.cred, prf: drive.wrapSecret(e.cred, e.prf), existing: true }
+          pending = { cred: e.cred, prf: e.prf, existing: true }
           dispatch({ type: "session", session: "code" })
           return
         }
@@ -404,16 +404,15 @@ async function doUnlock(auto = false) {
     try {
       const first = !state.creds && !HEALTH.recovery
       const { cred, prf } = await drive.createCredential(first ? "create" : "enroll")
-      const secret = drive.wrapSecret(cred, prf)
       if (first) {
-        await drive.registerWith(cred, secret, navigator.platform || "device")
+        await drive.registerWith(cred, prf, navigator.platform || "device")
         state.creds++
         await finishUnlock()
         // The one moment the owner is surely here: the paper code, before anything else. Palette → Recovery code rotates it later.
         try { alert(`Your recovery code — the only way in from a device without this passkey. Keep it somewhere safe:\n\n${await drive.makeRecovery("paper")}`) } catch (e) { alert(e.message) }
         return
       }
-      pending = { cred, prf: secret, existing: false }
+      pending = { cred, prf, existing: false }
       dispatch({ type: "session", session: "code" })
     } catch (e) {
       if (cancelled(e)) return
@@ -425,7 +424,7 @@ async function doUnlock(auto = false) {
         } catch (e2) {
           if (cancelled(e2)) return
           if (e2?.needRecovery && e2.cred) {
-            pending = { cred: e2.cred, prf: drive.wrapSecret(e2.cred, e2.prf), existing: true }
+            pending = { cred: e2.cred, prf: e2.prf, existing: true }
             dispatch({ type: "session", session: "code" })
             return
           }
@@ -447,7 +446,7 @@ async function doRecover() {
     await drive.recover(state.code)
     if (!pending?.cred) offerEnroll = true
     if (pending?.cred) {
-      if (pending.existing) await drive.sealCurrent(pending.cred, pending.prf)
+      if (pending.existing) await drive.sealCurrent(pending.prf)
       else {
         await drive.enrollWith(pending.cred, pending.prf, navigator.platform || "device")
         state.creds++
@@ -479,7 +478,7 @@ async function finishUnlock() {
   state.session = "unlocked"
   state.busy = "Loading…"
   render()
-  try { await boot() }
+  try { await boot() } catch {} // offline: the cached paint stands; `wake` signs in for real when the network is back
   finally { state.busy = ""; render() }
   setTimeout(() => syncTick(), 1000) // first sync + unattended backup right after the first paint, not at the first 15 s tick
   // Not unlocked via Face ID: rotate this device's quick-unlock code (keychain), then republish with it.
@@ -953,12 +952,12 @@ async function warmAll(list) {
     warmed.add(p.o)
     if (!p.ph) await stagePh(p, new Uint8Array(await hit.arrayBuffer()))
   }
-  for (let at = 0; at < cold.length && !(drive._pauseUntil > Date.now()); at += SLICE) {
+  for (let at = 0; at < cold.length && !drive.paused(); at += SLICE) {
     const slice = cold.slice(at, at + SLICE)
     await Promise.all(slice.map((p) => drive.url("GET", `/t/${p.o}`).catch(() => {}))) // fills the cap cache in one go
     let i = 0
     await Promise.all(Array.from({ length: Math.min(4, slice.length) }, async () => {
-      while (i < slice.length && !(drive._pauseUntil > Date.now())) {
+      while (i < slice.length && !drive.paused()) {
         const p = slice[i++]
         try {
           const bytes = await thumbOnlyBytes(p)
@@ -1016,40 +1015,41 @@ async function videoIndex(p, signal) {
   if (p.size == null) return null
   const path = `/o/${p.o}`
   const headN = Math.min(p.size, 512 << 10)
-  const head = await drive.plainRange(path, 0, headN, { size: p.size, k: p.k, signal })
-  let track = videoTrack(head)
+  let buf = await drive.plainRange(path, 0, headN, { size: p.size, k: p.k, signal })
+  let track = videoTrack(buf)
   if (!track && p.size > headN) {
-    const tail = await drive.plainRange(path, Math.max(0, p.size - (2 << 20)), p.size, { size: p.size, k: p.k, signal })
-    track = videoTrack(tail)
+    buf = await drive.plainRange(path, Math.max(0, p.size - (2 << 20)), p.size, { size: p.size, k: p.k, signal })
+    track = videoTrack(buf)
   }
-  const idx = track ? { track, path } : null
+  // The same moov answers how long the film runs, and that is how many frames its strip holds.
+  const idx = track ? { track, path, seconds: movie(buf)?.duration || 0 } : null
   videoIdx.set(p.o, idx)
   if (videoIdx.size > 16) videoIdx.delete(videoIdx.keys().next().value)
   return idx
 }
-async function decodeSample(codec, data) {
-  if (typeof VideoDecoder === "undefined" || !codec?.codec || !data?.length) return null
+// One decoder for a batch of keyframes: configuring and closing a hardware decoder per frame is
+// what a renderer runs out of first (the player then finds none left for the picture it plays).
+// Keyframes decode independently, so the frames come back in the order they went in.
+async function decodeSamples(codec, datas) {
+  if (typeof VideoDecoder === "undefined" || !codec?.codec || !datas.length) return []
   const configs = codec.description
     ? [{ codec: codec.codec, description: codec.description }, { codec: codec.codec.replace("hvc1", "hev1"), description: codec.description }]
     : [{ codec: codec.codec }]
   for (const config of configs) {
     try {
       if (!(await VideoDecoder.isConfigSupported(config)).supported) continue
-      const frame = await new Promise((res, rej) => {
-        let done = false
-        const dec = new VideoDecoder({
-          output: (f) => { if (done) { f.close(); return } done = true; dec.close(); res(f) },
-          error: (e) => { if (!done) { done = true; rej(e) } },
-        })
-        dec.configure(config)
-        dec.decode(new EncodedVideoChunk({ type: "key", timestamp: 0, data }))
-        dec.flush().then(() => { if (!done) { done = true; dec.close(); res(null) } }).catch(rej)
-      })
-      if (frame) return frame
+      const out = []
+      const dec = new VideoDecoder({ output: (f) => out.push(f), error: () => {} })
+      dec.configure(config)
+      datas.forEach((data, i) => dec.decode(new EncodedVideoChunk({ type: "key", timestamp: i * 1e6, data })))
+      try { await dec.flush() } catch {}
+      dec.close()
+      if (out.length) return out
     } catch {}
   }
-  return null
+  return []
 }
+const decodeSample = async (codec, data) => (data?.length ? (await decodeSamples(codec, [data]))[0] ?? null : null)
 async function frameToJpeg(frame, max) {
   const s = Math.min(1, max / Math.max(frame.displayWidth, frame.displayHeight))
   const canvas = new OffscreenCanvas(Math.round(frame.displayWidth * s) || 1, Math.round(frame.displayHeight * s) || 1)
@@ -1087,22 +1087,98 @@ async function genVideoThumbNow(p) {
     return bytes
   } catch { return null }
 }
-// The timeline strip: one keyframe per slot, read where it sits in the file. Runs beside
-// playback, so it yields between frames and stops the moment the viewer closes.
-async function videoStoryboard(p, n, signal, onSlot) {
+// The filmstrip is minted once and kept: a frame every 2 seconds, 16 at most, each a 384²
+// cell of one JPEG under t/<o>f. One object, one read — the strip a phone opens is the one a
+// laptop decoded, and its cells are the pictures photo search ranks a section on.
+const CELL = 384
+const stripCount = (seconds) => Math.min(16, Math.max(2, Math.ceil((seconds || 0) / 2)))
+const cellCanvas = new OffscreenCanvas(CELL, CELL)
+async function squareJpeg(src, w, h) { // centre crop at the vision tower's own input size
+  const side = Math.min(w, h)
+  cellCanvas.getContext("2d").drawImage(src, (w - side) / 2, (h - side) / 2, side, side, 0, 0, CELL, CELL)
+  return new Uint8Array(await (await cellCanvas.convertToBlob({ type: "image/jpeg", quality: 0.7 })).arrayBuffer())
+}
+async function cutStrip(bytes) { // a stored sheet back into its cells: cells are square, so height/width counts them
+  const bmp = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }))
+  const n = Math.max(1, Math.round(bmp.height / bmp.width))
+  const ctx = cellCanvas.getContext("2d")
+  const cells = []
+  for (let i = 0; i < n; i++) {
+    ctx.drawImage(bmp, 0, (i * bmp.height) / n, bmp.width, bmp.height / n, 0, 0, CELL, CELL)
+    cells.push(new Uint8Array(await (await cellCanvas.convertToBlob({ type: "image/jpeg", quality: 0.7 })).arrayBuffer()))
+  }
+  bmp.close()
+  return cells
+}
+async function stripStored(p) {
+  if (!p?.o) return null
+  const key = `/t/${p.o}f`
+  const cache = await thumbCache()
+  const hit = cache && await cache.match(key).catch(() => null)
+  if (hit) return new Uint8Array(await hit.arrayBuffer())
+  try { if (!(await listThumbs()).has(`${p.o}f`)) return null } catch {}
   try {
-    const idx = await videoIndex(p, signal)
-    if (!idx) return
-    const slots = pickThumbs(idx.track, n)
-    for (let i = 0; i < slots.length; i++) {
-      if (signal?.aborted) return
-      const s = slots[i]
-      const data = await drive.plainRange(idx.path, s.off, s.off + s.size, { size: p.size, k: p.k, signal })
-      const frame = await decodeSample(idx.track.codec, data)
-      if (!frame) continue
-      if (signal?.aborted) { frame.close(); return }
-      onSlot(i, URL.createObjectURL(new Blob([await frameToJpeg(frame, 160)], { type: "image/jpeg" })))
+    const bytes = await drive.get(key)
+    cache?.put(key, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
+    return bytes
+  } catch (e) {
+    if (e.status === 404 || /DRV1/.test(e.message || "")) { thumbHave?.delete(`${p.o}f`); return null }
+    throw e
+  }
+}
+// Decode the keyframes once, hand each cell over as it lands, keep the sheet for every device.
+// A cell that will not decode ends the mint: a hole would shift every later frame off its moment.
+async function mintStrip(p, signal, onCell) {
+  const idx = await videoIndex(p, signal)
+  if (!idx) return null
+  const picks = pickThumbs(idx.track, stripCount(idx.seconds))
+  const datas = []
+  for (const s of picks) {
+    if (signal?.aborted) return null
+    datas.push(await drive.plainRange(idx.path, s.off, s.off + s.size, { size: p.size, k: p.k, signal }))
+  }
+  const frames = await decodeSamples(idx.track.codec, datas)
+  if (frames.length !== picks.length) { frames.forEach((f) => f.close()); return null }
+  const sheet = new OffscreenCanvas(CELL, CELL * frames.length)
+  const ctx = sheet.getContext("2d")
+  const cells = []
+  for (let i = 0; i < frames.length; i++) {
+    const frame = frames[i]
+    const side = Math.min(frame.displayWidth, frame.displayHeight)
+    ctx.drawImage(frame, (frame.displayWidth - side) / 2, (frame.displayHeight - side) / 2, side, side, 0, i * CELL, CELL, CELL)
+    const cell = await squareJpeg(frame, frame.displayWidth, frame.displayHeight)
+    frame.close()
+    cells.push(cell)
+    onCell?.(i, cell)
+  }
+  const bytes = new Uint8Array(await (await sheet.convertToBlob({ type: "image/jpeg", quality: 0.7 })).arrayBuffer())
+  rememberThumb(`${p.o}f`)
+  ;(await thumbCache())?.put(`/t/${p.o}f`, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
+  if (drive.mk) drive.put(`/t/${p.o}f`, bytes).catch(() => {})
+  return cells
+}
+// The moments of a video as pictures: what photo search embeds, and what the strip shows.
+export async function videoCells(p, signal) {
+  const stored = await stripStored(p)
+  return stored ? cutStrip(stored) : mintStrip(p, signal)
+}
+// The viewer's strip: the stored sheet lays every cell down at once, otherwise the keyframes
+// are decoded here — once, and kept for every device that opens this film next.
+async function fillStrip(p, bar, signal, live) {
+  try {
+    const stored = await stripStored(p)
+    if (!live() || !bar) return
+    const show = (fill) => (i, cell) => { if (live()) fill(i, URL.createObjectURL(new Blob([cell], { type: "image/jpeg" }))) }
+    if (stored) {
+      const cells = await cutStrip(stored)
+      const fill = paintScrub(bar, cells.length)
+      if (fill) cells.forEach((cell, i) => show(fill)(i, cell))
+      return
     }
+    const idx = await videoIndex(p, signal)
+    if (!idx || !live()) return
+    const fill = paintScrub(bar, stripCount(idx.seconds))
+    if (fill) await mintStrip(p, signal, show(fill))
   } catch {}
 }
 // One JPEG from a frame the player already decoded — fallback when WebCodecs cannot.
@@ -1125,13 +1201,16 @@ function why(e) {
   return s || "Couldn't open"
 }
 const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`
-// The strip is laid out empty at once; each keyframe drops into its slot as it is decoded.
+// The strip is laid out empty at once; each cell drops into its slot as it arrives. A phone
+// shows every other moment: sixteen tap targets across a narrow screen are none.
 function paintScrub(bar, n) {
   const scrub = bar?.querySelector(".scrub")
   if (!scrub) return null
-  scrub.innerHTML = Array.from({ length: n }, (_, i) => `<button type="button" class="slot" data-i="${i}"></button>`).join("")
+  const step = wide() || n <= 8 ? 1 : 2
+  scrub.dataset.n = n
+  scrub.innerHTML = Array.from({ length: Math.ceil(n / step) }, (_, s) => `<button type="button" class="slot" data-i="${s * step}"></button>`).join("")
   return (i, url) => {
-    const slot = scrub.children[i]
+    const slot = scrub.querySelector(`.slot[data-i="${i}"]`)
     if (!slot || slot.dataset.on) return
     const img = document.createElement("img")
     img.src = url
@@ -1145,25 +1224,55 @@ function bindScrubVideo(overlay, v) {
   const scrub = bar?.querySelector(".scrub")
   if (!scrub) return
   const clock = bar.querySelector(".t")
+  let said = -1 // the moment already announced: one "frame" per moment entered, tap or playback
+  let ticked = 0 // last offer of the picture on screen, for films whose moments are minutes apart
+  const ahead = () => { // seconds of picture past the playhead
+    for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= v.currentTime && v.buffered.end(i) > v.currentTime) return v.buffered.end(i) - v.currentTime
+    return 0
+  }
+  // The picture on screen, centre-cropped at the tower's input size: no read, no decode, the
+  // frame is already there. Handed to whoever ranks, who decides whether it is worth a forward pass.
+  const grab = async () => {
+    if (!v.videoWidth) return null
+    try {
+      const bmp = await createImageBitmap(v)
+      const bytes = await squareJpeg(bmp, bmp.width, bmp.height)
+      bmp.close()
+      return bytes
+    } catch { return null }
+  }
   const tick = () => {
-    const slots = [...scrub.children]
-    const n = slots.length
+    const n = Number(scrub.dataset.n) || 0
     if (!n) return
     const i = Math.min(n - 1, Math.floor((v.currentTime / (v.duration || 1)) * n))
-    for (const s of slots) s.classList.toggle("on", s === slots[i])
+    for (const s of scrub.children) s.classList.toggle("on", Number(s.dataset.i) <= i && Number(s.dataset.i) + (n / scrub.children.length) > i)
     if (clock) clock.textContent = `${fmtTime(v.currentTime)} / ${fmtTime(v.duration || 0)}`
+    // A moment entered is a subject entered: whoever paints look-alikes ranks on it. Naming the
+    // moment is free (its vector is stored), so it waits only on the picture not starving.
+    const a = ahead()
+    if (a <= 1) return
+    if (i !== said) {
+      said = i
+      overlay.dispatchEvent(new CustomEvent("frame", { detail: { at: i, grab } }))
+      ticked = Date.now()
+      return
+    }
+    // Minutes between two indexed moments (a long film): offer the picture on screen every 5 s.
+    // That one costs a forward pass, so it also waits for a player with seconds to spare.
+    if (a > 3 && (v.duration || 0) / n > 5 && Date.now() - ticked > 5000) {
+      ticked = Date.now()
+      overlay.dispatchEvent(new CustomEvent("frame", { detail: { at: i, grab, tick: true } }))
+    }
   }
   v.addEventListener("timeupdate", tick)
   v.addEventListener("loadedmetadata", tick)
+  v.addEventListener("seeked", tick)
   scrub.addEventListener("click", (e) => {
     const slot = e.target.closest(".slot")
     if (!slot || !v.duration) return
     e.stopPropagation()
-    v.currentTime = ((Number(slot.dataset.i) + 0.5) / scrub.children.length) * v.duration
+    v.currentTime = ((Number(slot.dataset.i) + 0.5) / (Number(scrub.dataset.n) || 1)) * v.duration
     if (v.paused) v.play().catch(() => {}) // a picked frame is a picked moment: the film runs from there, even after it ended
-    // A section named is a subject named: whoever paints look-alikes re-ranks on this frame.
-    const img = slot.querySelector("img")
-    if (img?.src) overlay.dispatchEvent(new CustomEvent("frame", { detail: { src: img.src, at: Number(slot.dataset.i) } }))
   })
 }
 // Playback starts on the first fragments and keeps reading behind the picture; a seek reads
@@ -1173,8 +1282,7 @@ async function playVideo(overlay, id, e, name, warm, signal) {
   const live = () => overlay.isConnected && overlay.dataset.id === id && !signal?.aborted
   const bar = overlay.querySelector(".playbar")
   const load = overlay.querySelector(".playbar .load")
-  const slots = wide() ? 16 : 8
-  const fill = paintScrub(bar, slots)
+
   const v = document.createElement("video")
   v.playsInline = true
   v.setAttribute("playsinline", "")
@@ -1207,8 +1315,9 @@ async function playVideo(overlay, id, e, name, warm, signal) {
     }
     if (!live()) return
     if (load) load.style.width = "0"
-    // Keyframes for the strip only once the picture is up: playback reads first.
-    if (fill) void videoStoryboard(p, slots, signal, (i, url) => { if (live()) fill(i, url) })
+    // The strip only once the picture is up: playback reads first. Stored sheet if the drive
+    // has one (one read, every cell at once), else decode the keyframes now and keep them.
+    void fillStrip(p, bar, signal, live)
   } catch (err) {
     if (err?.name === "AbortError" || !live()) return
     alert(why(err))
@@ -1514,7 +1623,7 @@ async function syncFolders() {
 }
 
 async function syncTick(force = false) {
-  if (driveVersion == null || state.session !== "unlocked" || document.hidden || syncBusy || !drive.mk) return
+  if (driveVersion == null || state.session !== "unlocked" || document.hidden || syncBusy || !drive.mk || drive.paused()) return
   syncBusy = true
   try {
     await refreshDrive()
@@ -1527,9 +1636,19 @@ async function syncTick(force = false) {
   } catch {} finally { syncBusy = false }
   autoMedia().catch(() => {})
 }
-setInterval(() => syncTick(), 15_000) // the journal listed every 15 s while the page is visible: other devices' writes land here
-document.addEventListener("visibilitychange", () => { if (!document.hidden) syncTick() })
+setInterval(() => wake(), 15_000) // the journal listed every 15 s while the page is visible: other devices' writes land here
+document.addEventListener("visibilitychange", () => { if (!document.hidden) wake() })
 addEventListener("drive-journal", () => syncTick()) // the shell's Files extension just wrote the journal
+addEventListener("online", () => { drive._pauseUntil = 0; wake() }) // back on the network: the backoff a dead link piled up goes, the tick runs now
+// An offline unlock left the MK without a token and the store unread: once the authorizer answers again the passkey
+// signs in for real (Face ID asked only when the network is truly back), the store truth replaces the cached paint,
+// then the tick runs.
+async function wake() {
+  if (drive.mk && !drive.token && !document.hidden && !drive.paused()) {
+    try { await fetch(`${BASE}/health`); await drive.unlock(); await boot() } catch { return }
+  }
+  syncTick()
+}
 
 // A long run the user must sit through (import, copy): one at a time, the tab warns before
 // closing, the screen stays awake, the busy pill carries progress and the alert the outcome.
@@ -2182,23 +2301,20 @@ async function start() {
     }
     render()
   } else if (deckQ.get("scene") === "lock") {
-    render() // the deck's lock frame: no session restore, no auto-unlock
-  } else if (await drive.restore()) {
-    state.session = "unlocked"
-    state.busy = "Loading…"
-    render()
-    try { await boot() } catch {} // offline/expired: cached paint stands, 401 locks via drive-lock
-    state.busy = ""
-    render()
+    render() // the deck's lock frame: no auto-unlock
   } else {
     render()
-    // Shells ask their session; a browser that enrolled a passkey here asks it right away (no gesture needed since
-    // Safari 17.4; an older Safari refuses silently and the Unlock button stands). A framed app never prompts.
+    // No session survives the page: the MK lives in RAM. Shells ask their Keychain; a browser that enrolled a passkey
+    // here asks it right away (no gesture needed since Safari 17.4; an older Safari refuses silently and the Unlock
+    // button stands) — offline too, the local envelope opens on the PRF alone. A framed app never prompts.
     if (drive.hasFiles() || (drive.credId() && !framed)) queueMicrotask(() => { void doUnlock(true) })
   }
 }
 render() // the URL's app, locked or not, before the session answers
 void start()
+// Offline shell (sw.js): once installed, the page and its modules come from the device. Resolves under <base>,
+// one worker per account. Absent in a WKWebView (no app-bound domains): the shells stay online for the page.
+if (!framed) navigator.serviceWorker?.register("sw.js").catch(() => {})
 // A module script runs while readyState is already "interactive": a microtask here would settle
 // before apps/photos.js registered, and /photos would fall back to Files. DOMContentLoaded is the
 // first moment every deferred module has run.
