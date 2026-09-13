@@ -14,29 +14,26 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 
 ## Roadmap
 
-- --- AUTH ---
-- [x] **AUTH-01** - Mobile passkeys, recovery, devices
 - --- DATA ---
-- [x] **DATA-01** - Storage: fs, WebDAV, S3
-- [x] **DATA-02** - File encryption
-- [x] **DATA-03** - Native mobile file picker
-- [ ] **DATA-04** - Desktop mount, CLI; binary download pending
-- [x] **DATA-05** - File explorer
-- [x] **DATA-06** - Photo gallery
-- [x] **DATA-07** - Trash, history: 30 days
+- [x] **DATA-01** - Mobile passkeys, recovery, devices
+- [x] **DATA-02** - Storage fs, WebDAV, S3
+- [x] **DATA-03** - File encryption
+- [x] **DATA-04** - Native mobile file picker
+- [ ] **DATA-05** - Desktop mount, CLI; binary download pending
+- [x] **DATA-06** - Trash, history 30 days
 - --- SYNC ---
 - [x] **SYNC-01** - Phone backup, free space
 - [x] **SYNC-02** - Cross-device refresh
-- [x] **SYNC-03** - Takeout ZIP: resumable, local or Google Drive
+- [x] **SYNC-03** - Takeout ZIP resumable, local or Google Drive
 - [ ] **SYNC-04** - Offline, no sync, free
-- [ ] **SYNC-05** - Sync rules, split
-- --- FIND ---
-- [x] **FIND-01** - Metadata search
-- [x] **FIND-02** - Vector search, for photos & videos
-- [ ] **FIND-03** - OCR, audio transcript, summaries
-- --- LINK ---
-- [x] **LINK-01** - Sharing: links, passwords, device limits
-- [ ] **LINK-02** - Collaboration
+- [x] **SYNC-05** - Sharing links, passwords, device limits
+- [ ] **SYNC-06** - Collaboration
+- --- APPS ---
+- [x] **APPS-01** - File explorer
+- [x] **APPS-02** - Photo gallery
+- [x] **APPS-03** - Metadata search
+- [x] **APPS-04** - Vector search, for photos & videos
+- [ ] **APPS-05** - OCR, audio transcript, summaries
 - --- HOST ---
 - [x] **HOST-01** - Storage Box, worker, DO
 - [x] **HOST-02** - Accounts, handles, claim links
@@ -49,11 +46,10 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 
 ## Decisions
 
-- **AUTH** - No provider recovery; lost keys mean lost access.
-- **AUTH** - PRF passkeys only. The master key lives in RAM; on disk it exists only inside envelopes. No PRF, no drive.
-- **DATA** - Journal is truth; index is a cache.
+- **DATA** - No provider recovery; lost keys mean lost access.
+- **DATA** - Journal is truth; index is a cache; no databade.
 - **SYNC** - Thumbs and search first; originals later. Free-up verifies before deleting.
 - **SYNC** - Client-side import, one planner, original metadata kept.
-- **FIND** - Models run on devices, never on the server.
-- **LINK** - Revocation cannot erase copies already downloaded.
+- **SYNC** - Revocation cannot erase copies already downloaded.
+- **APPS** - Models run on devices, never on the server.
 - **HOST** - Hosting stays optional; grow boxes before moving accounts.
