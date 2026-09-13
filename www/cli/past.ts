@@ -130,10 +130,13 @@ async function save(e: Entry, dest: string) {
   if (!r.ok || !r.body) throw new Error(`GET o/${e.o}: ${r.status}`)
   mkdirSync(dirname(dest), { recursive: true })
   const part = join(dirname(dest), `.${basename(dest)}.part`)
+  const w = Bun.file(part).writer()
   try {
-    await Bun.write(part, new Response(await decryptStream(r.body, await rawKey(e), e.size)))
+    const reader = (await decryptStream(r.body, await rawKey(e), e.size)).getReader()
+    for (let c = await reader.read(); !c.done; c = await reader.read()) w.write(c.value)
+    await w.end()
     renameSync(part, dest)
-  } catch (err) { rmSync(part, { force: true }); throw err }
+  } catch (err) { await w.end().catch(() => {}); rmSync(part, { force: true }); throw err }
   if (e.mtime) utimesSync(dest, new Date(), new Date(e.mtime))
 }
 
@@ -492,21 +495,19 @@ switch (cmd) {
     const named = new Set(want.map((e) => e.path))
     const stale = new Map<string, string>() // o → a local path the drive no longer names
     for (const [path, o] of Object.entries(state.files)) if (!named.has(path)) { delete state.files[path]; stale.set(o, path) }
+    const prune = (path: string) => { for (let d = dirname(join(dir, path)); d !== dir; d = dirname(d)) { try { rmdirSync(d) } catch { return } } }
     const todo = want.filter((e) => state.files[e.path] !== e.o || !existsSync(join(dir, e.path)))
     const total = todo.reduce((s, e) => s + e.size, 0)
     let n = 0, bytes = 0, moved = 0
     await parallel(todo, 4, async (e) => {
       const from = stale.get(e.o)
-      if (from && existsSync(join(dir, from))) { stale.delete(e.o); mkdirSync(dirname(join(dir, e.path)), { recursive: true }); renameSync(join(dir, from), join(dir, e.path)); moved++ }
+      if (from && existsSync(join(dir, from))) { stale.delete(e.o); mkdirSync(dirname(join(dir, e.path)), { recursive: true }); renameSync(join(dir, from), join(dir, e.path)); prune(from); moved++ }
       else { await save(e, join(dir, e.path)); n++; bytes += e.size; process.stderr.write(`\r${n} files · ${pretty(bytes)} of ${pretty(total)}   `) }
       state.files[e.path] = e.o
       if ((n + moved) % 100 === 0) flush()
     })
     let gone = 0
-    for (const path of stale.values()) {
-      rmSync(join(dir, path), { force: true }); gone++
-      for (let d = dirname(join(dir, path)); d !== dir; d = dirname(d)) { try { rmdirSync(d) } catch { break } }
-    }
+    for (const path of stale.values()) { rmSync(join(dir, path), { force: true }); prune(path); gone++ }
     flush()
     console.error(`${n ? "\n" : ""}${n} fetched, ${moved} moved, ${gone} removed, ${want.length - n - moved} unchanged: ${dir}`)
     break
