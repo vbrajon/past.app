@@ -89,12 +89,12 @@ const one = async (a: Asset) => {
   try {
     const [orig, prev] = await Promise.all([
       immich(`/assets/${a.id}/original`).then((r) => r.arrayBuffer()),
-      immich(`/assets/${a.id}/thumbnail?size=thumbnail`).then((r) => r.arrayBuffer()),
+      immich(`/assets/${a.id}/thumbnail?size=thumbnail`).then((r) => r.arrayBuffer(), () => null), // the demo has no poster for most videos: the page mints one from the file
     ])
     const id = drive.randId()
     const k = await drive.put(`/o/${id}`, new Uint8Array(orig))
-    const tk = await drive.put(`/t/${id}`, new Uint8Array(prev))
-    await drive.journal({ op: "put", id, o: id, path, size: orig.byteLength, mtime: takenAt(a), h: drive.hash(new Uint8Array(orig)), k, tk, ...metaOf(a) })
+    const tk = prev ? await drive.put(`/t/${id}`, new Uint8Array(prev)) : undefined
+    await drive.journal({ op: "put", id, o: id, path, size: orig.byteLength, mtime: takenAt(a), h: drive.hash(new Uint8Array(orig)), k, ...(tk ? { tk } : {}), ...metaOf(a) })
     done++; bytes += orig.byteLength
     if (done % 25 === 0) console.log(`${done}/${picked.length} · ${(bytes / 1e6).toFixed(0)} MB · ${path}`)
   } catch (e) { failed++; console.log(`skip ${path}: ${(e as Error).message}`) }
