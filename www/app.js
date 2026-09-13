@@ -2150,7 +2150,7 @@ function onAct(t) {
     const name = prompt("Name of the computer (what `past login` will be called in Devices)", "laptop")?.trim()
     if (!name) return
     drive.makeRecovery(`cli-${name.replace(/[^\w.-]+/g, "-")}`, drive.credId() ?? undefined)
-      .then((code) => alert(`On that computer:\n\n  bunx pastapp login ${location.origin}${BASE} ${code}\n\nThe code is shown once. Revoke it from Devices.`))
+      .then((code) => alert(`On that computer:\n\n  ${/Windows/.test(navigator.userAgent) ? "irm past.app/cli.ps1 | iex" : "curl -fsSL past.app/cli.sh | sh"}\n  past login ${location.origin}${BASE} ${code}\n\nThe code is shown once. Revoke it from Devices.`))
       .catch((e) => alert(e.message))
     return
   }
