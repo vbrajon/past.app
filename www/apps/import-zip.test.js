@@ -5,7 +5,8 @@ import { join } from "node:path"
 import { drive } from "../drive.js"
 import { destPath, importTakeout, nativePlan, planTakeout, resolveLinks, sidecarOf, zipList } from "./import-zip.js"
 
-// In-memory store behind drive.xfer/ls: engine + DRV1 + journal run for real.
+// In-memory store behind drive.xfer/ls/url: engine + DRV1 + journal run for real. `url` is the delta's presign
+// batch (journalSince): unstubbed it reaches for /sign, backs off, and the next put queues "offline".
 function mockStore() {
   const store = new Map()
   drive.mk = crypto.getRandomValues(new Uint8Array(32))
@@ -23,6 +24,7 @@ function mockStore() {
   }
   drive.ls = async (prefix, after = "") =>
     [...store.keys()].filter((k) => k.startsWith(`${prefix}/`) && k > after).sort().map((k) => ({ path: k }))
+  drive.url = async (_method, path) => path
   return store
 }
 
