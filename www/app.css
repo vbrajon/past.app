@@ -147,7 +147,9 @@ button, input { font: inherit; color: inherit; }
 .bar input { flex: 1; min-width: 0; height: 100%; border: 0; background: none; color: var(--fg); font-size: 17px; letter-spacing: -0.02em; outline: none; -webkit-appearance: none; }
 .bar input::-webkit-search-cancel-button { display: none; }
 .bar .clear { width: 28px; height: 28px; font-size: 12px; background: var(--hit); }
-.bar input:placeholder-shown + .clear { display: none; }
+.bar .n { flex: none; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.bar .n:empty { display: none; }
+.bar input:placeholder-shown ~ .clear, .bar input:placeholder-shown ~ .n { display: none; }
 .bar .cancel { flex: none; height: 32px; padding: 0 12px; border: 0; border-radius: 999px; background: var(--btn); color: var(--on-btn); font-size: 13px; font-weight: 600; }
 .photos .seekpane { padding-top: var(--top); padding-bottom: env(safe-area-inset-bottom, 0px); }
 /* rail: a tint on hover, years as translucent badges — always on wide, on a phone only while the rail is touched; the month chip stays */

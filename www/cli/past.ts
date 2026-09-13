@@ -3,17 +3,18 @@
 //   past login <origin> <code>   the code from the page: palette › Add a computer. Kept in ~/.config/past, 0600.
 //   past ls [path]               folders and files under a path
 //   past get <path> [dest]       one file, decrypted here
-//   past export <dir>            every file, decrypted into a folder: what Leaving promises
 //   past put <file> [path]       one file, sealed here; a path already taken is replaced (the old one waits in the trash)
 //   past rm <path>               a file or a folder, to the trash
 //   past mv <from> <to>          a file or a folder; `to` an existing folder = into it
+//   past sync <dir>              a local mirror of the drive, decrypted; run again for the changes. What Leaving promises
+//   past backup <dir> [prefix]   a local folder into the drive; run again for the new and changed files
 //   past mount [dir]             the drive as a local WebDAV volume: Finder, Explorer, Nautilus. macOS mounts it at dir (a temp dir, removed on Ctrl-C)
 //   past logout                  forget the code (revoke it from Devices too)
 //   past serve                   the authorizer + the page on this machine: STORE=fs|s3|webdav, DRIVE_ROOT, PORT, ORIGINS, TLS_CERT/TLS_KEY
-// The code is a recovery code tied to the passkey that minted it: full access, like an ssh key. Tokens last an hour;
-// drive.js re-mints them from the code on 401 (`_deviceCode`), so a long export never stops.
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
+// drive.js re-mints them from the code on 401 (`_deviceCode`), so a long sync never stops.
 // `serve` never reaches the hosting layer: what past.app adds (accounts, fleet, signup) is a directory this binary does not know.
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { basename, dirname, join, resolve, sep } from "node:path"
 import { lookup } from "node:dns/promises"
 import { homedir, tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
@@ -27,7 +28,7 @@ const HOME = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "pa
 const SESSION = join(HOME, "session.json")
 
 function usage(): never {
-  console.error("usage: past login <origin> <code> | ls [path] | get <path> [dest] | put <file> [path] | rm <path> | mv <from> <to> | export <dir> | mount [dir] | fsck [--fix] | logout | serve")
+  console.error("usage: past login <origin> <code> | ls [path] | get <path> [dest] | put <file> [path] | rm <path> | mv <from> <to> | sync <dir> | backup <dir> [prefix] | mount [dir] | fsck [--fix] | logout | serve")
   process.exit(2)
 }
 
@@ -95,11 +96,50 @@ function pretty(n: number) {
   return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`
 }
 
+const keys = new Map<string, Promise<Uint8Array>>() // o → raw file key, once per object
+function rawKey(e: Entry) {
+  let p = keys.get(e.o)
+  if (!p) {
+    p = e.k ? Promise.resolve(new Uint8Array(Buffer.from(e.k, "base64url"))) : drive.headerKey(`/o/${e.o}`)
+    keys.set(e.o, p)
+    p.catch(() => keys.delete(e.o))
+  }
+  return p
+}
+
+const FRAME = drive.CHUNK + 16
+// Sealed body → plaintext, frame by frame: the last frame is told by count, not by end of stream.
+async function decryptStream(body: ReadableStream<Uint8Array>, raw: Uint8Array, size: number) {
+  const fk = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"])
+  const chunks = Math.max(1, Math.ceil(size / drive.CHUNK))
+  let buf = new Uint8Array(0), i = 0, head = 64
+  const dec = (frame: Uint8Array, final: boolean) => crypto.subtle.decrypt({ name: "AES-GCM", iv: drive.nonce(i++, final) }, fk, frame)
+  return body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    async transform(chunk, ctl) {
+      if (head) { const n = Math.min(head, chunk.length); head -= n; chunk = chunk.subarray(n); if (!chunk.length) return }
+      const next = new Uint8Array(buf.length + chunk.length); next.set(buf); next.set(chunk, buf.length); buf = next
+      while (i < chunks - 1 && buf.length >= FRAME) { ctl.enqueue(new Uint8Array(await dec(buf.slice(0, FRAME), false))); buf = buf.slice(FRAME) }
+    },
+    async flush(ctl) { ctl.enqueue(new Uint8Array(await dec(buf, true))) },
+  }))
+}
+
+// One file to disk, streamed: a `.part` beside it, renamed once every frame verified. A cut download leaves no half file.
 async function save(e: Entry, dest: string) {
-  const plain = await drive.get(`/o/${e.o}`)
+  const r = await fetch(await drive.url("GET", `/o/${e.o}`))
+  if (!r.ok || !r.body) throw new Error(`GET o/${e.o}: ${r.status}`)
   mkdirSync(dirname(dest), { recursive: true })
-  writeFileSync(dest, plain)
+  const part = join(dirname(dest), `.${basename(dest)}.part`)
+  try {
+    await Bun.write(part, new Response(await decryptStream(r.body, await rawKey(e), e.size)))
+    renameSync(part, dest)
+  } catch (err) { rmSync(part, { force: true }); throw err }
   if (e.mtime) utimesSync(dest, new Date(), new Date(e.mtime))
+}
+
+async function parallel<T>(list: T[], n: number, fn: (x: T) => Promise<void>) {
+  const q = [...list]
+  await Promise.all(Array.from({ length: n }, async () => { for (let x = q.shift(); x !== undefined; x = q.shift()) await fn(x) }))
 }
 
 // Seal a stream to a temp file, PUT it as a fresh object: the `put` record to journal. Sealing before the upload
@@ -132,7 +172,6 @@ async function mount(dir?: string) {
   const shadow = new Map<string, Uint8Array>()
   const locks = new Map<string, string>()
   const mine = new Set<string>()
-  const keys = new Map<string, Promise<Uint8Array>>() // o → raw file key, once per object
   const urls = new Map<string, { url: string; at: number }>() // GET caps, 4 of their 5 minutes
   let at = Date.now(), inflight: Promise<void> | null = null, writes: Promise<unknown> = Promise.resolve()
   // Journal records in order, applied here as they land; `fresh` waits for them so a key is in `mine` before any listing.
@@ -160,31 +199,6 @@ async function mount(dir?: string) {
     const u = await drive.url("GET", path)
     urls.set(path, { url: u, at: Date.now() })
     return u
-  }
-  const rawKey = (e: Entry) => {
-    let p = keys.get(e.o)
-    if (!p) {
-      p = e.k ? Promise.resolve(new Uint8Array(Buffer.from(e.k, "base64url"))) : drive.headerKey(`/o/${e.o}`)
-      keys.set(e.o, p)
-      p.catch(() => keys.delete(e.o))
-    }
-    return p
-  }
-  const FRAME = drive.CHUNK + 16
-  // Sealed body → plaintext, frame by frame: the last frame is told by count, not by end of stream.
-  const decryptStream = async (body: ReadableStream<Uint8Array>, raw: Uint8Array, size: number) => {
-    const fk = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"])
-    const chunks = Math.max(1, Math.ceil(size / drive.CHUNK))
-    let buf = new Uint8Array(0), i = 0, head = 64
-    const dec = (frame: Uint8Array, final: boolean) => crypto.subtle.decrypt({ name: "AES-GCM", iv: drive.nonce(i++, final) }, fk, frame)
-    return body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-      async transform(chunk, ctl) {
-        if (head) { const n = Math.min(head, chunk.length); head -= n; chunk = chunk.subarray(n); if (!chunk.length) return }
-        const next = new Uint8Array(buf.length + chunk.length); next.set(buf); next.set(chunk, buf.length); buf = next
-        while (i < chunks - 1 && buf.length >= FRAME) { ctl.enqueue(new Uint8Array(await dec(buf.slice(0, FRAME), false))); buf = buf.slice(FRAME) }
-      },
-      async flush(ctl) { ctl.enqueue(new Uint8Array(await dec(buf, true))) },
-    }))
   }
 
   const isDir = (p: string) => p === "" || dirs.has(p) || Object.values(st.entries).some((e) => e.path.startsWith(p + "/"))
@@ -439,7 +453,7 @@ switch (cmd) {
     const path = drivePath(to ?? basename(file))
     const st = await open()
     const existed = Object.values(st.entries).some((e) => e.path === path)
-    const rec = await upload(Bun.file(file).stream(), path, statSync(file).mtimeMs)
+    const rec = await upload(Bun.file(file).stream(), path, Math.round(statSync(file).mtimeMs))
     await drive.journal(rec)
     console.log(`${pretty(rec.size).padStart(10)}  ${path}${existed ? " (replaced; the old one is in the trash)" : ""}`)
     break
@@ -464,26 +478,63 @@ switch (cmd) {
     console.log(`${from} → ${to}`)
     break
   }
-  case "export": {
-    const [dir] = args
-    if (!dir) usage()
-    const entries = files(await open())
-    let n = 0, bytes = 0, skipped = 0
-    const todo = entries.filter((e) => {
-      const dest = join(dir, e.path)
-      if (existsSync(dest) && statSync(dest).size === e.size) { skipped++; return false } // already there, same size
-      return true
-    })
+  // A local mirror of the drive. `.past/sync.json` remembers which object each file came from: a file is fetched again
+  // only when its object changed (same size, other bytes, still another `o`), a moved object is renamed, and only files
+  // this command wrote are ever removed. Strangers and local edits are left alone: a copy, not a two-way sync.
+  case "sync": {
+    const dir = args[0] ?? usage()
+    const st = await open()
+    const file = join(dir, ".past", "sync.json")
+    const state: { origin: string; files: Record<string, string> } = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { origin: drive.origin, files: {} }
+    if (state.origin !== drive.origin) { console.error(`${dir} mirrors ${state.origin}, not ${drive.origin}`); process.exit(1) }
+    const flush = () => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify(state)) }
+    const want = files(st)
+    const named = new Set(want.map((e) => e.path))
+    const stale = new Map<string, string>() // o → a local path the drive no longer names
+    for (const [path, o] of Object.entries(state.files)) if (!named.has(path)) { delete state.files[path]; stale.set(o, path) }
+    const todo = want.filter((e) => state.files[e.path] !== e.o || !existsSync(join(dir, e.path)))
     const total = todo.reduce((s, e) => s + e.size, 0)
-    const workers = Array.from({ length: 4 }, async () => {
-      for (let e = todo.shift(); e; e = todo.shift()) {
-        await save(e, join(dir, e.path))
-        n++; bytes += e.size
-        process.stderr.write(`\r${n} files · ${pretty(bytes)} of ${pretty(total)}   `)
-      }
+    let n = 0, bytes = 0, moved = 0
+    await parallel(todo, 4, async (e) => {
+      const from = stale.get(e.o)
+      if (from && existsSync(join(dir, from))) { stale.delete(e.o); mkdirSync(dirname(join(dir, e.path)), { recursive: true }); renameSync(join(dir, from), join(dir, e.path)); moved++ }
+      else { await save(e, join(dir, e.path)); n++; bytes += e.size; process.stderr.write(`\r${n} files · ${pretty(bytes)} of ${pretty(total)}   `) }
+      state.files[e.path] = e.o
+      if ((n + moved) % 100 === 0) flush()
     })
-    await Promise.all(workers)
-    console.error(`\n${n} files exported to ${dir}${skipped ? `, ${skipped} already there` : ""}`)
+    let gone = 0
+    for (const path of stale.values()) {
+      rmSync(join(dir, path), { force: true }); gone++
+      for (let d = dirname(join(dir, path)); d !== dir; d = dirname(d)) { try { rmdirSync(d) } catch { break } }
+    }
+    flush()
+    console.error(`${n ? "\n" : ""}${n} fetched, ${moved} moved, ${gone} removed, ${want.length - n - moved} unchanged: ${dir}`)
+    break
+  }
+  // A local folder into the drive, under a prefix (the folder's name by default): a file is uploaded when the drive has
+  // no entry at its path or one of another size or mtime. Nothing is deleted on either side: what SYNC-01 does for a phone.
+  case "backup": {
+    const dir = args[0] ?? usage()
+    const prefix = drivePath(args[1] ?? basename(resolve(dir)))
+    const byPath: Record<string, Entry> = Object.fromEntries(Object.values((await open()).entries).map((e) => [e.path, e]))
+    const todo: { file: string; path: string; size: number; mtime: number }[] = []
+    let same = 0
+    for (const rel of new Bun.Glob("**").scanSync({ cwd: dir, onlyFiles: true, dot: true })) {
+      const path = `${prefix}/${rel.split(sep).join("/")}`
+      if (path.startsWith(`${prefix}/.past/`) || SHADOW.test(path) || path.endsWith(".part")) continue
+      const s = statSync(join(dir, rel))
+      const e = byPath[path]
+      if (e && e.size === s.size && Math.abs(e.mtime - s.mtimeMs) < 1000) { same++; continue }
+      todo.push({ file: join(dir, rel), path, size: s.size, mtime: Math.round(s.mtimeMs) })
+    }
+    const total = todo.reduce((s, t) => s + t.size, 0)
+    let n = 0, bytes = 0
+    await parallel(todo, 4, async (t) => {
+      await drive.journal(await upload(Bun.file(t.file).stream(), t.path, t.mtime))
+      n++; bytes += t.size
+      process.stderr.write(`\r${n} files · ${pretty(bytes)} of ${pretty(total)}   `)
+    })
+    console.error(`${n ? "\n" : ""}${n} backed up to ${prefix}, ${same} already there`)
     break
   }
   case "mount": await mount(args[0]); break
