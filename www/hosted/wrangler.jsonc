@@ -18,9 +18,7 @@
   // ACCESS_TEAM + ACCESS_AUD: the Cloudflare Access application in front of fleet.past.app (team `<ACCESS_TEAM>.cloudflareaccess.com`,
   // application audience tag). Empty = fleet.past.app refuses everyone.
   // GITHUB_REPO + TURNSTILE_SITE (public): the repo whose issues are the ideas board (wish.ts), and the Turnstile widget in front of its forms.
-  "vars": { "APEX": "past.app", "DEMO": "demo", "DEMO_CODE": "0123-4567-89ab-cdef-0123-4567-89ab-cdef", "ACCESS_TEAM": "pastapp", "ACCESS_AUD": "5b1cec5490c86578d25a9b802d81eee29a1f4184c2283b1ab38f1221bac9316c", "GITHUB_REPO": "vbrajon/drive", "TURNSTILE_SITE": "0x4AAAAAAEuHlZUG9wt08hIN",
-    "GOOGLE_CLIENT_ID": "781916535460-6hrg1o2lrlhdmr0053j3n70bfqbkvt46.apps.googleusercontent.com", "GOOGLE_API_KEY": "AIzaSyB3Wmm9kwd5M2TGX8UwyLqm5E4Ok2HGMmo" },
-  // GOOGLE_CLIENT_ID + GOOGLE_API_KEY (vars, both public): the Web OAuth client and the Picker key of the Google Cloud project - Drive API and Picker API on, this apex as authorized origin. Set = the page offers "Import from Google Drive".
+  "vars": { "APEX": "past.app", "DEMO": "demo", "DEMO_CODE": "0123-4567-89ab-cdef-0123-4567-89ab-cdef", "ACCESS_TEAM": "pastapp", "ACCESS_AUD": "5b1cec5490c86578d25a9b802d81eee29a1f4184c2283b1ab38f1221bac9316c", "GITHUB_REPO": "vbrajon/drive", "TURNSTILE_SITE": "0x4AAAAAAEuHlZUG9wt08hIN" },
   // Secrets, `wrangler secret put <NAME>`:
   //   HETZNER_TOKEN — Hetzner Cloud token of the project holding the Storage Boxes; fleet.ts and signup.ts create and drop sub-accounts with it
   //   STRIPE_KEY — Stripe *restricted* key: Checkout Sessions read, Subscriptions write, Prices read, Customer portal write, Billing meter events write.

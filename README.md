@@ -24,7 +24,7 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - --- SYNC ---
 - [x] **SYNC-01** - Phone backup, free space
 - [x] **SYNC-02** - Cross-device refresh
-- [x] **SYNC-03** - Takeout ZIP resumable, local or Google Drive
+- [x] **SYNC-03** - Takeout ZIP resumable
 - [x] **SYNC-04** - Offline: queued writes on web and iOS; desktop `past sync` mirror, `past backup` folder, cached read-only mount
 - [x] **SYNC-05** - Sharing links, passwords, device limits
 - [ ] **SYNC-06** - Collaboration
