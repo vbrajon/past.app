@@ -19,7 +19,7 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - [x] **DATA-02** - Storage fs, WebDAV, S3
 - [x] **DATA-03** - File encryption
 - [x] **DATA-04** - Native mobile file picker
-- [ ] **DATA-05** - Desktop mount, CLI (`past.app/cli.sh`); `npm publish pastapp` pending
+- [ ] **DATA-05** - Desktop mount, CLI; `npm publish pastapp` pending
 - [x] **DATA-06** - Trash, history 30 days
 - --- SYNC ---
 - [x] **SYNC-01** - Phone backup, free space

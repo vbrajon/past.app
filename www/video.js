@@ -8,7 +8,13 @@ import { concat, extractMoov, initSegment, mediaSegment, movie, sampleAt } from 
 
 const HEAD = 2 << 20 // moov almost always sits in the first or last 2 MB of a phone recording
 const AHEAD = 30 // seconds buffered ahead before the reader waits
-const BEHIND = 90 // seconds kept behind the playhead
+const BEHIND = 15 // seconds kept behind the playhead
+// A phone's 4K clip runs 100+ Mbit/s: 30 s ahead and 90 s behind is a gigabyte of media the
+// WebContent process holds, and iOS kills it (the shell then reloads the page). Seconds are
+// what playback needs; bytes are what the process pays, so the window is whichever is smaller.
+const BUDGET = 96 << 20 // bytes of media held across both directions
+const FLOOR = 4 // seconds ahead, however fat the stream: below this playback starves
+const HYST = 3 // seconds of slack before a trim: one remove per few seconds, not per timeupdate
 const SAMPLES = 60 // samples per fragment handed to the SourceBuffer
 const LEAD = 12 // the fragment a start or a seek lands on: a quarter second of 4K beats two seconds of it
 
@@ -40,11 +46,15 @@ async function loadMovie(path, size, k, signal) {
 export function playStream(video, { path, size, k, signal, onProgress }) {
   if (!Source || size == null) return Promise.reject(Object.assign(new Error("no media source"), { fallback: true }))
   return new Promise((resolve, reject) => {
-    const ms = new Source()
     const buffers = new Map() // track id → { sb, queue, next, seq }
-    const url = URL.createObjectURL(ms)
+    let ms = null
+    let url = ""
+    let reattached = false
     let info = null
+    let moov = null // the moov read, kicked once and awaited by every sourceopen
     let tracks = []
+    let ahead = AHEAD // seconds ahead and behind, narrowed to BUDGET once the bitrate is known
+    let behind = BEHIND
     let reading = false
     let started = false
     let stopped = false
@@ -53,6 +63,24 @@ export function playStream(video, { path, size, k, signal, onProgress }) {
     let seekGen = 0 // bumped by every seek: the read in flight belongs to the position we just left
     let reader = new AbortController() // the reads of this position, dropped on the next seek
 
+    // The MediaSource is attached synchronously, so the tap that opened the viewer still counts as
+    // the gesture WebKit wants. A ManagedMediaSource that closed while the moov was being read is
+    // replaced by a fresh one: with the movie already in hand, its sourceopen builds the buffers
+    // without another await, and playback streams instead of falling back to the whole file.
+    const attach = () => {
+      ms = new Source()
+      url = URL.createObjectURL(ms)
+      if ("streaming" in ms) video.disableRemotePlayback = true
+      ms.addEventListener("sourceopen", setup)
+      ms.addEventListener("startstreaming", pump)
+      video.src = url
+    }
+    const detach = () => {
+      if (!ms) return
+      ms.removeEventListener("sourceopen", setup)
+      ms.removeEventListener("startstreaming", pump)
+      URL.revokeObjectURL(url)
+    }
     const stop = () => {
       if (stopped) return
       stopped = true
@@ -60,9 +88,9 @@ export function playStream(video, { path, size, k, signal, onProgress }) {
       signal?.removeEventListener("abort", stop)
       video.removeEventListener("seeking", onSeek)
       video.removeEventListener("timeupdate", onTime)
-      ms.removeEventListener("sourceopen", onOpen)
-      ms.removeEventListener("startstreaming", pump)
-      URL.revokeObjectURL(url)
+      video.removeEventListener("waiting", onTime)
+      video.removeEventListener("stalled", onTime)
+      detach()
     }
     const fail = (e) => {
       const done = started || stopped
@@ -75,7 +103,7 @@ export function playStream(video, { path, size, k, signal, onProgress }) {
       if (ms.readyState === "closed" || stopped || ended) return false
       if ("streaming" in ms && !ms.streaming && started) return false
       for (const b of buffers.values()) if (b.queue.length > 1) return false
-      return buffered() < video.currentTime + AHEAD
+      return buffered() < video.currentTime + ahead
     }
     const buffered = () => {
       let end = video.currentTime
@@ -115,8 +143,10 @@ export function playStream(video, { path, size, k, signal, onProgress }) {
       return mediaSegment(track, samples, payload, b.seq++)
     }
 
+    // `startstreaming` can fire before the moov is in: pumping without buffers used to read nothing,
+    // call it the end of the file, and leave the stream ended before a byte of media was appended.
     async function pump() {
-      if (reading) return
+      if (reading || !buffers.size) return
       reading = true
       try {
         while (hungry()) {
@@ -130,11 +160,11 @@ export function playStream(video, { path, size, k, signal, onProgress }) {
             if (!seg) continue
             any = true
             b.queue.push(seg)
-            flush(b)
+            step(b)
             if (!started) { started = true; resolve() }
           }
           if (mine !== seekGen) continue // a seek landed mid-round: read again, at the new position
-          if (!any) { finish(); break }
+          if (!any) { if (tracks.every((t) => (buffers.get(t.id)?.next ?? 0) >= t.samples.length)) finish(); break }
         }
       } catch (e) {
         if (e?.name !== "AbortError") fail(e)
@@ -154,25 +184,54 @@ export function playStream(video, { path, size, k, signal, onProgress }) {
       for (const b of buffers.values()) if (b.sb.updating || b.queue.length) return
       try { ms.endOfStream() } catch {}
     }
-    function flush(b) {
-      if (b.sb.updating || !b.queue.length || ms.readyState === "closed") return
-      try { b.sb.appendBuffer(b.queue.shift()) } catch (e) { fail(e) }
-    }
-    function evict(b) {
-      if (b.sb.updating || b.queue.length) return
-      const keep = video.currentTime - BEHIND
-      if (keep > 0 && b.sb.buffered.length && b.sb.buffered.start(0) < keep) {
-        try { b.sb.remove(0, keep) } catch {}
+    // One SourceBuffer runs one operation at a time, so appending and evicting share a turn.
+    // Eviction goes first: an append onto a window already over budget is what grew the media
+    // buffer past what a WebContent process may hold. HYST keeps the removes rare.
+    // WebKit's own buffer quota is smaller than it looks (it counts what it decoded, not what we
+    // appended): a QuotaExceededError is an order to keep less, not a dead stream — the segment
+    // goes back at the head of the queue, the window halves, and the next turn retries.
+    function step(b) {
+      if (b.sb.updating || ms.readyState === "closed") return
+      const keep = video.currentTime - behind
+      if (keep > 0 && b.sb.buffered.length && b.sb.buffered.start(0) < keep - HYST) {
+        try { b.sb.remove(0, keep); return } catch {}
+      }
+      if (!b.queue.length) return
+      const seg = b.queue.shift()
+      try { b.sb.appendBuffer(seg) } catch (e) {
+        if (e?.name !== "QuotaExceededError") return fail(e)
+        b.queue.unshift(seg)
+        behind = Math.max(1, behind / 2)
+        ahead = Math.max(FLOOR, ahead / 2)
+        const cut = video.currentTime - behind
+        if (cut > 0 && b.sb.buffered.length && b.sb.buffered.start(0) < cut) { try { b.sb.remove(0, cut) } catch {} }
       }
     }
 
-    const onOpen = async () => {
+    // The moov read is a network round trip, and a ManagedMediaSource closes while it is in flight
+    // (nothing is streaming yet): touching `duration` or `addSourceBuffer` then throws, and the
+    // whole file used to be downloaded instead. Reading it once and re-attaching a fresh source
+    // keeps playback on the streaming path.
+    const setup = async () => {
       try {
-        info = await loadMovie(path, size, k, signal)
-        if (stopped) return
+        moov ??= loadMovie(path, size, k, signal)
+        info = await moov
+        if (stopped || buffers.size) return pump()
         tracks = info && playableTracks(info)
         if (!tracks) return fail(Object.assign(new Error("unsupported codec"), { fallback: true }))
+        if (ms.readyState !== "open") {
+          if (reattached) return fail(Object.assign(new Error("media source closed"), { fallback: true }))
+          reattached = true
+          detach()
+          return attach() // its sourceopen runs this again, movie in hand, with nothing to await
+        }
         if (info.duration) ms.duration = info.duration
+        // Bytes per second of playback, straight off the sample table: the window is the
+        // budget divided by it, never wider than the seconds playback wants (a 6 Mbit/s clip
+        // keeps the full 30 s, a 4K 120 Mbit/s one keeps ~6 s and stays inside the budget).
+        const bps = tracks.reduce((n, t) => n + t.samples.reduce((s, x) => s + x.size, 0), 0) / Math.max(info.duration || 0, 1)
+        ahead = Math.max(FLOOR, Math.min(AHEAD, (BUDGET * 0.75) / bps))
+        behind = Math.max(1, Math.min(BEHIND, (BUDGET * 0.25) / bps))
         // Every SourceBuffer first: Chromium refuses addSourceBuffer once the demuxer saw an init
         // segment, so appending the video init before adding the audio buffer loses the sound track
         // — and with it the whole playback.
@@ -180,13 +239,13 @@ export function playStream(video, { path, size, k, signal, onProgress }) {
           const sb = ms.addSourceBuffer(mimeOf(track))
           const b = { sb, queue: [], next: 0, seq: 1, lead: true }
           buffers.set(track.id, b)
-          sb.addEventListener("updateend", () => { flush(b); evict(b); close(); pump() })
+          sb.addEventListener("updateend", () => { step(b); close(); pump() })
           sb.addEventListener("error", () => fail(new Error("Couldn't buffer this video")))
           return [track, b]
         })
         for (const [track, b] of pairs) {
           b.queue.push(initSegment([track]))
-          flush(b)
+          step(b)
         }
         pump()
       } catch (e) {
@@ -209,18 +268,21 @@ export function playStream(video, { path, size, k, signal, onProgress }) {
       ended = false
       pump()
     }
+    // WebKit evicts on its own under memory pressure, and what it drops can be the range about to
+    // play: the playhead then sits outside every buffered range and no append ever lands there,
+    // because the reader has moved on. Reading from the playhead again is what a seek does.
     const onTime = () => {
-      for (const b of buffers.values()) evict(b)
+      if (!stopped && buffers.size && video.readyState < 3 && !inBuffer(video.currentTime)) onSeek()
+      for (const b of buffers.values()) step(b)
       pump()
     }
 
-    if ("streaming" in ms) video.disableRemotePlayback = true
-    ms.addEventListener("sourceopen", onOpen, { once: true })
-    ms.addEventListener("startstreaming", pump)
     video.addEventListener("seeking", onSeek)
     video.addEventListener("timeupdate", onTime)
+    video.addEventListener("waiting", onTime) // a stalled element stops ticking: starvation is heard here
+    video.addEventListener("stalled", onTime)
     signal?.addEventListener("abort", stop, { once: true })
-    video.src = url
+    attach()
   })
 }
 

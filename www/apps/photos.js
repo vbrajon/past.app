@@ -475,9 +475,12 @@ function facetsHTML() {
     ${chips("Year", ph.years.map((y) => [y, ph.yearCounts[y]]))}
   </div>`
 }
+let adopting = null
+let asked = "" // the query the last schedule took: a query set by other means (a ?q= scene) is scheduled when its pane paints
 function schedulePhotoSeek() {
   const q = (state.pq || "").trim()
   clearTimeout(pqTimer)
+  asked = q
   if (!q) return
   const meta = metaHits(q)
   if (meta) {
@@ -485,7 +488,12 @@ function schedulePhotoSeek() {
     paintSeekPane()
     return
   }
-  if (!seek?.enabled()) return
+  if (!seek?.enabled()) {
+    // Not opted in on this device yet — but an index in the store means some device was: adopt it and search,
+    // rather than showing "Enable" to a visitor who typed a query (the site's "sunset" frame, a second device).
+    adopting ??= seek?.load().then(() => { if (seek.count() && !seek.enabled()) { seek.enable(); schedulePhotoSeek(); paintSeekPane() } }).catch(() => {})
+    return
+  }
   // 100 ms: compute is ~91 ms warm (28 ms GPU embed + 62 ms scan). Queued
   // prefixes are skipped before embedding; an in-flight forward (~28 ms)
   // completes but its scan is skipped — a longer debounce would now dominate
@@ -523,6 +531,7 @@ function paintSeekPane() {
     return
   }
   const fresh = photoSeek.q === q
+  if (!fresh && asked !== q) schedulePhotoSeek()
   if (!seek?.enabled() && !fresh) {
     pane.dataset.key = "off"
     pane.innerHTML = seek
@@ -725,7 +734,7 @@ const seekReady = import("./seek.js").then((m) => {
     : !seek.enabled() ? [{ name: "Enable photo search", act: "seek-on" }]
     : seek.paused() ? [{ name: "Resume photo indexing", act: "seek-resume" }]
     : drive.nativeKind() === "ios" && seekPending() ? [{ name: `Index ${seekPending()} photos now`, act: "seek-index-now" }]
-    : seekPending() && !seek.lean() ? [{ name: "Pause photo indexing", act: "seek-pause" }] : []
+    : seekPending() && seek.builds() ? [{ name: "Pause photo indexing", act: "seek-pause" }] : []
   app.flags = () => ({ seek: seek.enabled() }) // publishDisk: the shells' background tasks honour the opt-in
   if (state.pq) seekOn() // a ?q= scene painted before this module loaded
   setInterval(kickSeek, 300_000) // pick up freshly minted thumbs; no-op while busy or hidden
