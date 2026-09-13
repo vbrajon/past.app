@@ -517,25 +517,19 @@ function embed(msg, transfer = []) {
 // The vector index is ~4 KB per photo (31 MB at 8k): keep the last folded copy in the
 // Cache API, namespaced by MK fingerprint like thumbs — a session pays the store once
 // per device, then only the s/ delta. Disposable: truth stays /.seek + s/ chunks.
-let seekCache = null
 let savedVersion = ""
-async function localIndex() {
-  if (seekCache === null) {
-    try { seekCache = await caches.open(`drv-seek-${await drive.fingerprint()}`) } catch { seekCache = undefined }
-  }
-  return seekCache
-}
+const localIndex = () => drive.sealed("drv-seek")
 async function saveLocal() {
   if (idx.version === savedVersion || !idx.ids.length) return
   savedVersion = idx.version
   const cache = await localIndex()
-  cache?.put("/.seek", new Response(await gzip(packIndex({ version: idx.version, ids: idx.ids, rows: idx.rows, scales: idx.scales })))).catch(() => {})
+  cache?.put("/.seek", await gzip(packIndex({ version: idx.version, ids: idx.ids, rows: idx.rows, scales: idx.scales }))).catch(() => {})
 }
 async function loadIndex() {
   const cache = await localIndex()
-  const hit = cache && await cache.match("/.seek").catch(() => null)
+  const hit = cache && await cache.match("/.seek")
   try {
-    const got = unpackIndex(await gunzip(new Uint8Array(hit ? await hit.arrayBuffer() : await drive.get("/.seek"))))
+    const got = unpackIndex(await gunzip(hit ?? new Uint8Array(await drive.get("/.seek"))))
     if (got) { got.ids.forEach((id, i) => adopt(id, got.rows.slice(i * VECS, (i + 1) * VECS), got.scales.slice(i * VECS, (i + 1) * VECS))); idx.version = got.version }
     if (hit) savedVersion = idx.version
   } catch {}
@@ -581,9 +575,9 @@ function adoptFrame(id, row, scale) {
 
 async function loadFrames() {
   const cache = await localIndex()
-  const hit = cache && await cache.match("/.seek-frames").catch(() => null)
+  const hit = cache && await cache.match("/.seek-frames")
   try {
-    const got = unpackIndex(await gunzip(new Uint8Array(hit ? await hit.arrayBuffer() : await drive.get("/.seek-frames"))), 1)
+    const got = unpackIndex(await gunzip(hit ?? new Uint8Array(await drive.get("/.seek-frames"))), 1)
     if (got) { got.ids.forEach((id, i) => adoptFrame(id, got.rows[i], got.scales[i])); fidx.version = got.version }
   } catch {}
   await loadFrameDelta()
@@ -593,7 +587,7 @@ async function loadFrames() {
 async function saveFrames() {
   if (!fidx.ids.length) return
   const cache = await localIndex()
-  cache?.put("/.seek-frames", new Response(await gzip(packIndex({ version: fidx.version, ids: fidx.ids, rows: fidx.rows, scales: fidx.scales })))).catch(() => {})
+  cache?.put("/.seek-frames", await gzip(packIndex({ version: fidx.version, ids: fidx.ids, rows: fidx.rows, scales: fidx.scales }))).catch(() => {})
 }
 
 async function loadFrameDelta() {
@@ -956,7 +950,6 @@ if (!IN_WORKER && typeof window !== "undefined") {
     ocr = new Map()
     ocrVersion = ""
     loadP = null
-    seekCache = null
     savedVersion = ""
   })
 }

@@ -37,21 +37,26 @@ object DriveCrypto {
         c.init(Cipher.DECRYPT_MODE, SecretKeySpec(mk, "AES"), GCMParameterSpec(128, header.copyOfRange(4, 16)))
         val fk = SecretKeySpec(c.doFinal(header.copyOfRange(16, 64)), "AES")
         var i = 0L
-        val buf = ByteArray(CHUNK + 16)
+        // One byte past the chunk tells whether it is the last: a plaintext of exactly n × CHUNK ends on a full one.
+        val buf = ByteArray(CHUNK + 16 + 1)
+        var carry = 0
         while (true) {
-            var got = 0
+            var got = carry
             while (got < buf.size) {
                 val n = input.read(buf, got, buf.size - got)
                 if (n < 0) break
                 got += n
             }
             if (got == 0) break
-            val final = got < buf.size
+            val final = got <= CHUNK + 16
+            val len = if (final) got else CHUNK + 16
             val cc = Cipher.getInstance("AES/GCM/NoPadding")
             cc.init(Cipher.DECRYPT_MODE, fk, GCMParameterSpec(128, nonce(i, final)))
-            output.write(cc.doFinal(buf, 0, got))
+            output.write(cc.doFinal(buf, 0, len))
             i++
             if (final) break
+            buf[0] = buf[CHUNK + 16]
+            carry = 1
         }
     }
 

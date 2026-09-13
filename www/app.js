@@ -230,12 +230,14 @@ function paletteHits(query, entries) {
     { name: `Revert everything to ${pastLabel(state.past.at)}`, act: "revert" },
   ] : [
     ...(state.app === "files" && state.path !== "/" && !readOnlyAt(state.path) ? [{ name: `Share folder ${state.path}`, act: "share-folder" }, { name: `Delete folder ${state.path}`, act: "rm-folder" }] : []),
+    ...(state.app === "files" && state.path !== "/" ? [pins().includes(state.path) ? { name: `Stop keeping ${state.path} offline`, act: "unpin" } : { name: `Keep ${state.path} offline`, act: "pin" }] : []),
+    { name: "Clear offline originals", act: "clear-data" },
     { name: "Activity", act: "activity" },
     { name: n ? `Shares (${n})` : "Shares", act: "shares" },
     ...(Object.keys(trash).length ? [{ name: `Trash (${Object.keys(trash).length})`, act: "trash" }, { name: `Empty Trash (${Object.keys(trash).length})`, act: "empty-trash" }] : []),
     { name: "Upload", act: "upload" },
     ...(drive.hasPhotos() && !showcase ? [{ name: "Backup photos", act: "backup" }, { name: "Free up space", act: "freeup" }] : []),
-    ...(drive.hasFiles() ? [{ name: "Add sync folder", act: "sync-folder" }] : []),
+    ...(drive.hasFiles() ? [{ name: "Add sync folder", act: "sync-folder" }, { name: `Background backup & index: ${bgOn ? "on" : "off"}`, act: "background" }] : []),
     { name: "Add passkey", act: "enroll" },
     { name: "Recovery code", act: "recovery" },
     { name: "Add a computer", act: "computer" },
@@ -483,18 +485,21 @@ async function finishUnlock() {
   setTimeout(() => syncTick(), 1000) // first sync + unattended backup right after the first paint, not at the first 15 s tick
   // Not unlocked via Face ID: rotate this device's quick-unlock code (keychain), then republish with it.
   drive.nativeProvision().then(() => drive.publishDisk?.(owned, tombstones, flags())).catch(() => {})
+  if (drive.hasFiles()) drive.nativeCall("backgroundGet").then((r) => { bgOn = !!r.on }, () => {})
   if (offerEnroll) { offerEnroll = false; void offerPasskey() }
 }
+let bgOn = true // shells: unattended backup/index/replica allowed (the key in the enclave keychain)
 
 async function boot() {
   const fp = await drive.fingerprint()
   for (const k of Object.keys(localStorage)) if (k.startsWith("driveIndex")) localStorage.removeItem(k) // pre-Cache-API home: WebKit's 5MB quota froze big indexes stale
   try {
-    for (const k of await caches.keys()) if ((k.startsWith("drv-thumbs-") || k.startsWith("drv-index-") || k.startsWith("drv-seek-")) && !k.endsWith(`-${fp}`)) caches.delete(k)
-    indexStore = await caches.open(`drv-index-${fp}`)
+    if (!localStorage.driveSealed) { for (const k of await caches.keys()) if (k.startsWith("drv-")) await caches.delete(k); localStorage.driveSealed = "1" } // pre-sealed caches held clear thumbs and index
+    for (const k of await caches.keys()) if (k.startsWith("drv-") && !k.endsWith(`-${fp}`)) caches.delete(k)
   } catch {}
+  indexStore = await drive.sealed("drv-index")
   let cached = null
-  try { cached = await (await indexStore.match("/index")).json() } catch {}
+  try { cached = JSON.parse(new TextDecoder().decode(await indexStore.match("/index"))) } catch {}
   if (cached?.entries) { trash = cached.trash ?? {}; adopt(cached.entries); performance.mark("boot:cache-paint") } // instant paint, same view as the store truth below (no late /Trash pop-in)
   // No cache: paint the index as soon as it is in (its own map: the replay mutates the store's, and photos()
   // caches by identity); the journal delta replays under the busy pill and repaints.
@@ -756,15 +761,8 @@ async function upload(event) {
   if (linked.length) alert(`Same bytes already on the drive, linked without upload:\n${linked.join("\n")}`)
 }
 
-// Decrypted-thumb cache (Cache API), namespaced by MK fingerprint like the index
-// cache: disposable, plaintext-on-device after unlock — same doctrine as the index cache.
-let thumbStore = null
-export async function thumbCache() {
-  if (thumbStore !== null) return thumbStore
-  try { thumbStore = await caches.open(`drv-thumbs-${await drive.fingerprint()}`) }
-  catch { thumbStore = undefined }
-  return thumbStore
-}
+// Thumb cache: sealed under the MK like the index, disposable, wiped with the account.
+export function thumbCache() { return drive.sealed("drv-thumbs") }
 // Placeholder: ≤8px RGB packed [w, h, rgb…] → b64, ~70 chars carried by the journal
 // entry (op meta) — the whole library's blurry grid ships inside .index, zero requests.
 export function phOf(bmp) {
@@ -897,8 +895,8 @@ export async function thumbOnlyBytes(p) {
   if (!p?.o) return null
   const cache = await thumbCache()
   const key = `/t/${p.o}`
-  const hit = cache && await cache.match(key).catch(() => null)
-  if (hit) return new Uint8Array(await hit.arrayBuffer())
+  const hit = cache && await cache.match(key)
+  if (hit) return hit
   try { if (!(await listThumbs()).has(p.o)) return null } catch {}
   let bytes
   try { bytes = await drive.get(key) }
@@ -907,7 +905,7 @@ export async function thumbOnlyBytes(p) {
     throw e
   }
   rememberThumb(p.o)
-  cache?.put(key, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
+  cache?.put(key, bytes).catch(() => {})
   return bytes
 }
 // Every thumb of the drive into the device cache at unlock — Files, Photos or nothing on screen.
@@ -947,10 +945,10 @@ async function warmAll(list) {
   const cold = []
   for (const p of list) {
     if (!have.has(p.o) || warmed.has(p.o)) continue
-    const hit = cache && await cache.match(`/t/${p.o}`).catch(() => null)
+    const hit = cache && await cache.match(`/t/${p.o}`)
     if (!hit) { cold.push(p); continue }
     warmed.add(p.o)
-    if (!p.ph) await stagePh(p, new Uint8Array(await hit.arrayBuffer()))
+    if (!p.ph) await stagePh(p, hit)
   }
   for (let at = 0; at < cold.length && !drive.paused(); at += SLICE) {
     const slice = cold.slice(at, at + SLICE)
@@ -988,7 +986,7 @@ export async function thumbBytes(p) {
   const bytes = await genThumb(p)
   rememberThumb(p.o)
   const cache = await thumbCache()
-  cache?.put(`/t/${p.o}`, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
+  cache?.put(`/t/${p.o}`, bytes).catch(() => {})
   return bytes
 }
 export async function loadThumb(el, p) {
@@ -1060,7 +1058,7 @@ async function frameToJpeg(frame, max) {
 async function storeThumb(p, bytes) {
   rememberThumb(p.o)
   const cache = await thumbCache()
-  cache?.put(`/t/${p.o}`, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
+  cache?.put(`/t/${p.o}`, bytes).catch(() => {})
   if (drive.mk) drive.put(`/t/${p.o}`, bytes).then((tk) => stageMeta(p.id, { tk }), () => {})
   await stagePh(p, bytes)
   p.url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
@@ -1114,12 +1112,12 @@ async function stripStored(p) {
   if (!p?.o) return null
   const key = `/t/${p.o}f`
   const cache = await thumbCache()
-  const hit = cache && await cache.match(key).catch(() => null)
-  if (hit) return new Uint8Array(await hit.arrayBuffer())
+  const hit = cache && await cache.match(key)
+  if (hit) return hit
   try { if (!(await listThumbs()).has(`${p.o}f`)) return null } catch {}
   try {
     const bytes = await drive.get(key)
-    cache?.put(key, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
+    cache?.put(key, bytes).catch(() => {})
     return bytes
   } catch (e) {
     if (e.status === 404 || /DRV1/.test(e.message || "")) { thumbHave?.delete(`${p.o}f`); return null }
@@ -1153,7 +1151,7 @@ async function mintStrip(p, signal, onCell) {
   }
   const bytes = new Uint8Array(await (await sheet.convertToBlob({ type: "image/jpeg", quality: 0.7 })).arrayBuffer())
   rememberThumb(`${p.o}f`)
-  ;(await thumbCache())?.put(`/t/${p.o}f`, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
+  ;(await thumbCache())?.put(`/t/${p.o}f`, bytes).catch(() => {})
   if (drive.mk) drive.put(`/t/${p.o}f`, bytes).catch(() => {})
   return cells
 }
@@ -1354,7 +1352,7 @@ export let trash = {} // id → deleted entry + at, replayed from the journal; p
 let maintAt = "" // day of the last snapshot + retention pass (in .index)
 export let owned = {} // my journal's entries; state.entries = owned + mounted + trash view
 export let mounted = {} // sid → { id → entry } of each followed share, mounted under /Shared/<name>
-let indexStore = null // Cache API drv-index-<fp>; set by boot() — the index outgrows localStorage on big libraries
+let indexStore = null // sealed drv-index-<fp>; set by boot() — the index outgrows localStorage on big libraries
 let syncBusy = false
 let folderSyncAt = 0
 
@@ -1472,7 +1470,7 @@ async function doPurge(ids) {
 // boot repaints (folders picked since then pop in ~1s late, forever). Carries the
 // trash: the cached paint shows /Trash exactly when the store truth will.
 async function saveIndex(entries, version) {
-  try { await indexStore.put("/index", new Response(JSON.stringify({ entries, trash, version }))) } catch {}
+  try { await indexStore.put("/index", new TextEncoder().encode(JSON.stringify({ entries, trash, version }))) } catch {}
 }
 
 // Journal carries the object keys (k, tk): a later share needs no head read. `h` = sha-256 of
@@ -1635,6 +1633,19 @@ async function syncTick(force = false) {
     }
   } catch {} finally { syncBusy = false }
   autoMedia().catch(() => {})
+  pinTick().catch(() => {})
+}
+// Pinned folders: every original under them is on the device — fetched here one by one, never evicted.
+const PINS = `drivePinned${BASE ? `@${BASE}` : ""}`
+const pins = () => { try { return JSON.parse(localStorage.getItem(PINS) || "[]") } catch { return [] } }
+let pinBusy = false
+async function pinTick() {
+  const at = pins()
+  drive.data.keep = new Set(Object.values(owned).filter((e) => e.o && at.some((p) => e.path.startsWith(`${p}/`))).map((e) => `/o/${e.o}`))
+  if (pinBusy) return
+  pinBusy = true
+  try { for (const path of drive.data.keep) { if (drive.paused() || document.hidden) return; if (!(await drive.data.has(path))) await drive.rawGet(path) } }
+  finally { pinBusy = false }
 }
 setInterval(() => wake(), 15_000) // the journal listed every 15 s while the page is visible: other devices' writes land here
 document.addEventListener("visibilitychange", () => { if (!document.hidden) wake() })
@@ -2167,6 +2178,28 @@ function onAct(t) {
   if (act === "backup") { doBackup(); return }
   if (act === "freeup") { doFreeup(); return }
   if (act === "sync-folder") { doAddFolder(); return }
+  if (act === "pin" || act === "unpin") {
+    dispatch({ type: "palette", open: false })
+    const at = pins().filter((p) => p !== state.path)
+    if (act === "pin") at.push(state.path)
+    try { localStorage.setItem(PINS, JSON.stringify(at)) } catch {}
+    pinTick().catch(() => {})
+    return
+  }
+  if (act === "clear-data") {
+    dispatch({ type: "palette", open: false })
+    try { localStorage.removeItem(PINS) } catch {}
+    drive.data.clear().catch(() => {})
+    return
+  }
+  // Shells: on = the key sits in the enclave keychain for backup, index and the Files replica to run unattended;
+  // off = Face ID is the only way to it, nothing runs without the app open. Republish so the toggle lands now.
+  if (act === "background") {
+    dispatch({ type: "palette", open: false })
+    bgOn = !bgOn
+    drive.nativeCall("backgroundSet", { on: bgOn }).then(() => drive.publishDisk?.(owned, tombstones, flags())).catch(() => {})
+    return
+  }
   if (act === "open-file") { dispatch({ type: "palette", open: false }); openBlob(t.dataset.id, t.dataset.name); return }
   if (act === "download") { openBlob(t.dataset.id, t.dataset.name); return }
   if (act === "share-folder") { dispatch({ type: "sheet", sheet: { kind: "share", src: { prefix: state.path } } }); return }
