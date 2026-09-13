@@ -136,7 +136,7 @@ async function save(e: Entry, dest: string) {
     for (let c = await reader.read(); !c.done; c = await reader.read()) w.write(c.value)
     await w.end()
     renameSync(part, dest)
-  } catch (err) { await w.end().catch(() => {}); rmSync(part, { force: true }); throw err }
+  } catch (err) { try { await w.end() } catch {} rmSync(part, { force: true }); throw err }
   if (e.mtime) utimesSync(dest, new Date(), new Date(e.mtime))
 }
 
