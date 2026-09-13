@@ -964,7 +964,11 @@ async function warmAll(list) {
           const bytes = await thumbOnlyBytes(p)
           if (bytes) await stagePh(p, bytes)
           warmed.add(p.o)
-        } catch {}
+        } catch (e) {
+          // Bytes that will not decode are done with: leaving them cold downloads them again
+          // every minute, for ever, on every open device. A busy store is the one reason to return.
+          if (e?.status !== 429 && e?.status !== 503) warmed.add(p.o)
+        }
       }
     }))
   }

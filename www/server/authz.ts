@@ -129,12 +129,23 @@ function fail(e: unknown): Response {
   const status = e && typeof e === "object" && "status" in e ? (e.status as number) : 500
   return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status })
 }
-function checkPath(p: string | null): string {
+export function checkPath(p: string | null): string {
   if (!p || !p.startsWith("/")) throw err(400, "path must start with /")
   const segs = p.split("/").slice(1)
   if (segs.some((s) => s === "" || s === "." || s === "..")) throw err(403, "invalid path")
   if (segs[0] === ".auth") throw err(403, "reserved")
   return p
+}
+// The drive's file list: every key under `prefix` that no dot segment hides, `after` trimming
+// it to a journal delta. The DO answers /ls with it, and so does the worker on a vouched bearer.
+export async function listing(store: BlobStore, prefix: string, after: string | null): Promise<{ path: string; size: number; mtime: number }[]> {
+  const out: { path: string; size: number; mtime: number }[] = []
+  for (const o of await store.list(prefix === "/" ? "" : `${checkPath(prefix).slice(1)}/`)) {
+    if (o.key.split("/").some((s) => s.startsWith("."))) continue
+    if (after && `/${o.key}` <= after) continue
+    out.push({ path: `/${o.key}`, size: o.size, mtime: o.mtime })
+  }
+  return out
 }
 // A followed link is read from another drive's origin: CORS opens only what the
 // link already opens — its share scope and the capability URLs under /o/.
@@ -708,16 +719,7 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
           }
           case "GET /ls": {
             await session(req)
-            const p = q("prefix") ?? "/"
-            const prefix = p === "/" ? "" : `${checkPath(p).slice(1)}/`
-            const after = q("after") // journal delta: only keys strictly beyond this path
-            const out: { path: string; size: number; mtime: number }[] = []
-            for (const o of await store.list(prefix)) {
-              if (o.key.split("/").some((s) => s.startsWith("."))) continue
-              if (after && `/${o.key}` <= after) continue
-              out.push({ path: `/${o.key}`, size: o.size, mtime: o.mtime })
-            }
-            return Response.json(out)
+            return Response.json(await listing(store, q("prefix") ?? "/", q("after"))) // `after`: the journal delta, keys strictly beyond it
           }
           default: {
             if (req.method === "GET") {
