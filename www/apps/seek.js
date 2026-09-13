@@ -708,8 +708,11 @@ export const seek = {
   pause(on) { try { on ? (localStorage.seekPaused = "1") : localStorage.removeItem("seekPaused") } catch {} this.onchange?.() },
   // One RAM class: the shells and a phone's browser. Both consume the index and warm the text tower
   // at search open only — the desktop pipeline (GPU text graph, vision tower + thumb decode loop)
-  // jetsams a phone's tab; framed on past.app it reloaded the whole page in a loop.
+  // jetsams a phone's tab.
   lean() { return !!drive.nativeKind() || /iPhone|iPad|Android/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform)) },
+  // Who builds: a desktop page of its own. Framed on past.app (the site's demo, the deck) it must never run the
+  // vision tower on a visitor's machine — it searches the index other devices built.
+  builds() { return !this.lean() && parent === window },
   // Text tower (encoder + embedding table) into the worker, plus the index; a dummy forward
   // pays WebGPU's ~1 s shader compile now, so the first typed query answers in ~100 ms.
   // Shells call it when the search bar opens; desktops from `sync`, ahead of any query.
@@ -777,7 +780,7 @@ export const seek = {
   // desktop only, while the tab is up front, one film at a time — minting a strip decodes
   // keyframes, and that is the expensive half.
   async syncFrames(list, getCells) {
-    if (!drive.mk || framesBusy || this.lean() || !this.enabled()) return
+    if (!drive.mk || framesBusy || !this.builds() || !this.enabled()) return
     framesBusy = true
     try {
       await this.load()
@@ -856,7 +859,7 @@ export const seek = {
       // process cannot hold the vision tower + thumb decode loop and survive jetsam. The iOS shell builds it
       // natively instead (ios/Drive/Index.swift, on the charger); elsewhere a desktop session embeds. Either
       // way the delta above brings the chunks here.
-      if (this.lean()) {
+      if (!this.builds()) {
         const by = drive.nativeKind() === "ios" ? "in the background" : "on desktop" // the iOS and Mac shells index natively
         this.state = todo.length ? `${idx.ids.length} indexed · ${todo.length} pending ${by}` : (idx.ids.length ? `${idx.ids.length} indexed` : "")
         this.onchange?.()
