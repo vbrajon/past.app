@@ -298,7 +298,7 @@ class ExplorerActivity : Activity() {
         web.settings.userAgentString += " DriveShell"
         web.addJavascriptInterface(bridge, "DriveShell")
         web.webViewClient = WebViewClient()
-        // DevTools would read sessionStorage (the master key): never outside debug.
+        // DevTools would read the master key out of the page's memory: never outside debug.
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true)
         // targetSdk 35: edge-to-edge is mandatory — otherwise the page goes UNDER the status bar.
         // WebView IGNORES its own padding: the CONTAINER takes the top inset

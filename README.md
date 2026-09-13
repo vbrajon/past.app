@@ -16,7 +16,6 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 
 - --- AUTH ---
 - [x] **AUTH-01** - Mobile passkeys, recovery, devices
-- [ ] **AUTH-02** - Protected key storage
 - --- DATA ---
 - [x] **DATA-01** - Storage: fs, WebDAV, S3
 - [x] **DATA-02** - File encryption
@@ -28,11 +27,13 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - --- SYNC ---
 - [x] **SYNC-01** - Phone backup, free space
 - [x] **SYNC-02** - Cross-device refresh
-- [ ] **SYNC-03** - Sync rules, split
-- [x] **SYNC-04** - Takeout ZIP: resumable, local or Google Drive
+- [x] **SYNC-03** - Takeout ZIP: resumable, local or Google Drive
+- [ ] **SYNC-04** - Offline, no sync, free
+- [ ] **SYNC-05** - Sync rules, split
 - --- FIND ---
 - [x] **FIND-01** - Metadata search
-- [x] **FIND-02** - Vector search
+- [x] **FIND-02** - Vector search, for photos & videos
+- [ ] **FIND-03** - OCR, audio transcript, summaries
 - --- LINK ---
 - [x] **LINK-01** - Sharing: links, passwords, device limits
 - [ ] **LINK-02** - Collaboration
@@ -49,6 +50,7 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 ## Decisions
 
 - **AUTH** - No provider recovery; lost keys mean lost access.
+- **AUTH** - PRF passkeys only. The master key lives in RAM; on disk it exists only inside envelopes. No PRF, no drive.
 - **DATA** - Journal is truth; index is a cache.
 - **SYNC** - Thumbs and search first; originals later. Free-up verifies before deleting.
 - **SYNC** - Client-side import, one planner, original metadata kept.

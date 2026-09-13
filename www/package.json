@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "bin": { "past": "cli/past.ts" },
-  "files": ["cli", "server", "apps", "drive.js", "index.html", "app.js", "app.css", "icon.svg", "mp4.js", "video.js", "embed.js"],
+  "files": ["cli", "server", "apps", "drive.js", "index.html", "app.js", "app.css", "icon.svg", "mp4.js", "video.js", "embed.js", "sw.js"],
   "engines": { "bun": ">=1.2" },
   "repository": "github:vbrajon/drive"
 }

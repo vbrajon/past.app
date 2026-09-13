@@ -86,18 +86,15 @@ test("exists false on 404", async () => {
   }
 })
 
-test("cached mk survives lock without recovery", async () => {
-  const rawId = crypto.getRandomValues(new Uint8Array(16))
-  const cred = { rawId: rawId.buffer }
+test("local envelope opens on its PRF only, and survives lock", async () => {
   const mk = crypto.getRandomValues(new Uint8Array(32))
+  const prf = crypto.getRandomValues(new Uint8Array(32))
   drive.mk = mk
-  drive.wrapSecret(cred, null)
-  await drive.cacheMk()
+  await drive.cacheMk(prf)
   drive.lock()
   expect(drive.mk).toBe(null)
-  const got = await drive.loadCachedMk()
-  expect(got).not.toBe(null)
-  expect([...got]).toEqual([...mk])
+  expect([...await drive.loadCachedMk(prf)]).toEqual([...mk])
+  expect(await drive.loadCachedMk(crypto.getRandomValues(new Uint8Array(32)))).toBe(null)
 })
 
 // A copy between drives: the body travels as is, only the head changes owner.
@@ -110,15 +107,6 @@ test("rewrap: same body opens under the new master key, closes under the old", a
   expect([...moved.subarray(64)]).toEqual([...sealed.subarray(64)])
   expect([...await drive.decrypt(moved, b)]).toEqual([...plain])
   await expect(drive.decrypt(moved, a)).rejects.toThrow()
-})
-
-test("wrapSecret always persists a device secret", () => {
-  const rawId = crypto.getRandomValues(new Uint8Array(8))
-  const cred = { rawId: rawId.buffer }
-  const prf = crypto.getRandomValues(new Uint8Array(32))
-  drive.wrapSecret(cred, prf)
-  const id = btoa(String.fromCharCode(...rawId)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "")
-  expect(drive.readDeviceSecret(id)).not.toBe(null)
 })
 
 test("apply: rm and superseding put move entries to trash, restore brings them back", () => {
@@ -406,6 +394,29 @@ test("authorizer 500 pauses further api calls", async () => {
     expect(n).toBe(1)
   } finally {
     globalThis.fetch = real
+    drive.lock()
+  }
+})
+
+test("offline sends nothing; a dead link backs off like a busy authorizer", async () => {
+  const real = globalThis.fetch
+  const nav = Object.getOwnPropertyDescriptor(globalThis, "navigator")
+  let n = 0
+  drive.origin = ""
+  drive.token = "t"
+  globalThis.fetch = async () => { n++; throw new TypeError("Failed to fetch") }
+  try {
+    await expect(drive.api("/ls")).rejects.toMatchObject({ status: 503 })
+    await expect(drive.api("/ls")).rejects.toMatchObject({ status: 503 })
+    expect(n).toBe(1)
+    drive._pauseUntil = 0
+    Object.defineProperty(globalThis, "navigator", { value: { onLine: false }, configurable: true })
+    await expect(drive.api("/ls")).rejects.toMatchObject({ status: 503 })
+    expect(n).toBe(1)
+  } finally {
+    globalThis.fetch = real
+    if (nav) Object.defineProperty(globalThis, "navigator", nav)
+    else delete globalThis.navigator
     drive.lock()
   }
 })
