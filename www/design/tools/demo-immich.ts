@@ -45,8 +45,8 @@ const pathOf = (a: Asset) => {
   const ext = a.originalFileName.match(/\.\w+$/)?.[0].toLowerCase() ?? (a.type === "VIDEO" ? ".mp4" : ".jpg")
   return `/Photos/${d.getUTCFullYear()}/${stamp}-${a.id.slice(0, 6)}${ext}`
 }
-// "Canon Canon EOS Rebel T7" → "Canon EOS Rebel T7"
-const camOf = (e: Exif) => [e.make, e.model?.startsWith(e.make ?? "\0") ? e.model.slice(e.make!.length).trim() : e.model].filter(Boolean).join(" ") || undefined
+// "Canon Canon EOS Rebel T7" → "Canon EOS Rebel T7", "NIKON CORPORATION NIKON D700" → "NIKON D700"
+const camOf = (e: Exif) => { const make = e.make?.trim(), model = e.model?.trim(); return !make ? model : !model ? make : model.toLowerCase().startsWith(make.split(" ")[0]!.toLowerCase()) ? model : `${make} ${model}` }
 const seconds = (d: Asset["duration"]) => typeof d === "number" ? d : d ? d.split(":").reduce((s, x) => s * 60 + Number(x), 0) : undefined
 // The record's hot fields: what the index carries and the filters read. Absent = unknown, never null.
 function metaOf(a: Asset) {

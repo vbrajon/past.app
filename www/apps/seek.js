@@ -703,6 +703,9 @@ export const seek = {
   enabled() { try { return localStorage.seek === "1" } catch { return false } },
   // The flag only. Downloads are `sync`'s job, in the order that gives a first result soonest.
   enable() { try { localStorage.seek = "1" } catch {} },
+  // Paused: the index stays, searches run on what is there, no GPU work until resumed (this device, this session and the next).
+  paused() { try { return localStorage.seekPaused === "1" } catch { return false } },
+  pause(on) { try { on ? (localStorage.seekPaused = "1") : localStorage.removeItem("seekPaused") } catch {} this.onchange?.() },
   // One RAM class: the shells and a phone's browser. Both consume the index and warm the text tower
   // at search open only — the desktop pipeline (GPU text graph, vision tower + thumb decode loop)
   // jetsams a phone's tab; framed on past.app it reloaded the whole page in a loop.
@@ -795,7 +798,7 @@ export const seek = {
       for (const p of todo) {
         // A strip costs sixteen hardware decodes; a viewer open needs that same decoder for the
         // picture it is playing. Same rule as the thumb backfill: never behind an open lightbox.
-        if (!drive.mk || document.hidden || document.querySelector(".lightbox")) break
+        if (!drive.mk || document.hidden || this.paused() || document.querySelector(".lightbox")) break
         try {
           const cells = await getCells(p.id)
           if (!cells?.length) continue
@@ -859,6 +862,11 @@ export const seek = {
         this.onchange?.()
         return
       }
+      if (this.paused()) {
+        this.state = todo.length ? `${idx.ids.length} indexed · ${todo.length} pending · paused` : (idx.ids.length ? `${idx.ids.length} indexed` : "")
+        this.onchange?.()
+        return
+      }
       // One download at a time, in the order that gives the first result soonest. The index is
       // loaded above: tapping a photo for look-alikes already works. With vectors to search, the
       // text tower comes next (typed queries), and the vision tower only if photos are left to
@@ -885,7 +893,7 @@ export const seek = {
         if (i < todo.length && !inflight.has(i)) inflight.set(i, getThumb(todo[i].id).catch(() => undefined))
       }
       for (let i = 0; i < todo.length; i++) {
-        if (!drive.mk || document.hidden) break
+        if (!drive.mk || document.hidden || this.paused()) break
         for (let j = i; j < i + PREFETCH; j++) prime(j)
         const bytes = await inflight.get(i)
         inflight.delete(i)
@@ -916,7 +924,7 @@ export const seek = {
       const otodo = list.filter((p) => idx.pos.has(p.id) && !ocr.has(p.id))
       let on = 0
       for (let i = 0; i < otodo.length; i++) {
-        if (!drive.mk || document.hidden) break
+        if (!drive.mk || document.hidden || this.paused()) break
         for (let j = i; j < i + PREFETCH && j < otodo.length; j++) if (!inflight.has(`o${j}`)) inflight.set(`o${j}`, getThumb(otodo[j].id).catch(() => undefined))
         const bytes = await inflight.get(`o${i}`)
         inflight.delete(`o${i}`)
