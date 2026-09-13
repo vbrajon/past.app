@@ -4,6 +4,9 @@
 //   past ls [path]               folders and files under a path
 //   past get <path> [dest]       one file, decrypted here
 //   past export <dir>            every file, decrypted into a folder: what Leaving promises
+//   past put <file> [path]       one file, sealed here; a path already taken is replaced (the old one waits in the trash)
+//   past rm <path>               a file or a folder, to the trash
+//   past mv <from> <to>          a file or a folder; `to` an existing folder = into it
 //   past mount [dir]             the drive as a local WebDAV volume: Finder, Explorer, Nautilus. macOS mounts it at dir (a temp dir, removed on Ctrl-C)
 //   past logout                  forget the code (revoke it from Devices too)
 //   past serve                   the authorizer + the page on this machine: STORE=fs|s3|webdav, DRIVE_ROOT, PORT, ORIGINS, TLS_CERT/TLS_KEY
@@ -13,7 +16,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { lookup } from "node:dns/promises"
 import { homedir, tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { drive } from "../drive.js"
 import { createAuthz, PAGE } from "../server/authz"
 import { openStore } from "../server/store"
@@ -24,9 +27,12 @@ const HOME = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "pa
 const SESSION = join(HOME, "session.json")
 
 function usage(): never {
-  console.error("usage: past login <origin> <code> | ls [path] | get <path> [dest] | export <dir> | mount [dir] | fsck [--fix] | logout | serve")
+  console.error("usage: past login <origin> <code> | ls [path] | get <path> [dest] | put <file> [path] | rm <path> | mv <from> <to> | export <dir> | mount [dir] | fsck [--fix] | logout | serve")
   process.exit(2)
 }
+
+// Drive paths: `/trip/a.txt`; a leading slash is optional on the command line, a trailing one is dropped.
+const drivePath = (p: string) => `/${p.replace(/^\/+|\/+$/g, "")}`
 
 async function serve() {
   const PORT = Number(process.env.PORT ?? 8090)
@@ -94,6 +100,21 @@ async function save(e: Entry, dest: string) {
   mkdirSync(dirname(dest), { recursive: true })
   writeFileSync(dest, plain)
   if (e.mtime) utimesSync(dest, new Date(), new Date(e.mtime))
+}
+
+// Seal a stream to a temp file, PUT it as a fresh object: the `put` record to journal. Sealing before the upload
+// gives the store a Content-Length (a WebDAV box refuses chunked bodies) at the cost of the file's size on disk once.
+async function upload(body: ReadableStream<Uint8Array>, path: string, mtime: number) {
+  const tmp = join(tmpdir(), `past-${crypto.randomUUID()}`)
+  const w = Bun.file(tmp).writer()
+  try {
+    const { size, key, h } = await drive.sealStream(body, (b: Uint8Array) => { w.write(b) })
+    await w.end()
+    const id = drive.randId()
+    const r = await drive.xfer("PUT", `/o/${id}`, Bun.file(tmp))
+    if (!r.ok) throw new Error(`PUT o/${id}: ${r.status}`)
+    return { op: "put", id, o: id, path, size, h, mtime, k: key }
+  } finally { unlinkSync(tmp) }
 }
 
 // A WebDAV server on the loopback, the drive decrypted on the way through: the OS's own client (Finder, the Windows
@@ -267,18 +288,9 @@ async function mount(dir?: string) {
     if (method === "PUT") {
       if (!path || isDir(path)) return new Response(null, { status: 405 })
       if (SHADOW.test(path)) { shadow.set(path, new Uint8Array(await req.arrayBuffer())); return new Response(null, { status: 201 }) }
-      const tmp = join(tmpdir(), `past-${crypto.randomUUID()}`)
-      const w = Bun.file(tmp).writer()
-      try {
-        const { size, key, h } = await drive.sealStream(req.body ?? new Blob([]).stream(), (b: Uint8Array) => { w.write(b) })
-        await w.end()
-        const id = drive.randId()
-        const r = await drive.xfer("PUT", `/o/${id}`, Bun.file(tmp))
-        if (!r.ok) throw new Error(`PUT o/${id}: ${r.status}`)
-        const existed = !!byPath(path)
-        await journal({ op: "put", id, o: id, path, size, h, mtime: Date.now(), k: key })
-        return new Response(null, { status: existed ? 204 : 201 })
-      } finally { unlinkSync(tmp) }
+      const existed = !!byPath(path)
+      await journal(await upload(req.body ?? new Blob([]).stream(), path, Date.now()))
+      return new Response(null, { status: existed ? 204 : 201 })
     }
     if (method === "MKCOL") {
       if (!path || byPath(path) || isDir(path)) return new Response(null, { status: 405 })
@@ -367,7 +379,7 @@ switch (cmd) {
     break
   }
   case "ls": {
-    const at = (args[0] ?? "/").replace(/\/$/, "") || ""
+    const at = drivePath(args[0] ?? "").replace(/^\/$/, "") // root: ""
     const entries = files(await open())
     const folders = new Set<string>()
     const list: Entry[] = []
@@ -414,11 +426,42 @@ switch (cmd) {
     break
   }
   case "get": {
-    const [path, dest] = args
-    if (!path) usage()
+    const [p, dest] = args
+    const path = drivePath(p ?? usage())
     const e = files(await open()).find((x) => x.path === path)
     if (!e) { console.error(`no such file: ${path}`); process.exit(1) }
-    await save(e, dest ?? path.split("/").pop()!)
+    await save(e, dest ?? basename(path))
+    break
+  }
+  case "put": {
+    const [file, to] = args
+    if (!file) usage()
+    const path = drivePath(to ?? basename(file))
+    const st = await open()
+    const existed = Object.values(st.entries).some((e) => e.path === path)
+    const rec = await upload(Bun.file(file).stream(), path, statSync(file).mtimeMs)
+    await drive.journal(rec)
+    console.log(`${pretty(rec.size).padStart(10)}  ${path}${existed ? " (replaced; the old one is in the trash)" : ""}`)
+    break
+  }
+  case "rm": {
+    const path = drivePath(args[0] ?? usage())
+    const st = await open()
+    const ids = Object.entries(st.entries).filter(([, e]) => e.path === path || e.path.startsWith(path + "/")).map(([id]) => id)
+    if (!ids.length) { console.error(`no such file or folder: ${path}`); process.exit(1) }
+    await drive.journal({ op: "rm", ids })
+    console.log(`${ids.length} ${ids.length === 1 ? "file" : "files"} moved to the trash (restorable for 30 days)`)
+    break
+  }
+  case "mv": {
+    const from = drivePath(args[0] ?? usage())
+    let to = drivePath(args[1] ?? usage())
+    const all = Object.values((await open()).entries)
+    if (!all.some((e) => e.path === from || e.path.startsWith(from + "/"))) { console.error(`no such file or folder: ${from}`); process.exit(1) }
+    if (all.some((e) => e.path.startsWith(to + "/")) && !all.some((e) => e.path === to)) to = `${to}/${basename(from)}` // mv a dir/ → dir/a
+    if (all.some((e) => e.path === to || e.path.startsWith(to + "/"))) { console.error(`already there: ${to}`); process.exit(1) }
+    await drive.journal({ op: "mv", from, to })
+    console.log(`${from} → ${to}`)
     break
   }
   case "export": {
