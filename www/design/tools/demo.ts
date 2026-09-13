@@ -1,5 +1,5 @@
 // Demo drive for the design deck: a local authorizer on a seeded fs store, unlocked by a fixed recovery code.
-//   bun design/tools/demo.ts            → http://127.0.0.1:8091/?code=1234-5678-9abc-def0-1234-5678-9abc-def0
+//   bun design/tools/demo.ts            → http://127.0.0.1:8091/?code=0123-4567-89ab-cdef-0123-4567-89ab-cdef
 // The drive lives in design/tools/data/demo/ (gitignored) and is rebuilt when missing. design/deck/design.js frames this origin.
 import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -9,7 +9,7 @@ const ROOT = join(import.meta.dir, "../..")
 const DRIVE = join(import.meta.dir, "data", "demo")
 const PORT = Number(process.env.PORT ?? 8091)
 const ORIGIN = `http://127.0.0.1:${PORT}`
-export const CODE = "1234-5678-9abc-def0-1234-5678-9abc-def0"
+export const CODE = "0123-4567-89ab-cdef-0123-4567-89ab-cdef"
 
 // Files without bytes behind them, enough for the deck's Files scenes. Media come from demo-immich.ts: a
 // placeholder .mp4 would show up in Photos as a grey tile.
