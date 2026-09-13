@@ -8,10 +8,11 @@
 //   past mv <from> <to>          a file or a folder; `to` an existing folder = into it
 //   past sync <dir>              a local mirror of the drive, decrypted; run again for the changes. What Leaving promises
 //   past backup <dir> [prefix]   a local folder into the drive; run again for the new and changed files
-//   past mount [dir]             the drive as a local WebDAV volume: Finder, Explorer, Nautilus. macOS mounts it at dir (a temp dir, removed on Ctrl-C)
+//   past mount [dir]             the drive as a local WebDAV volume: Finder, Explorer, Nautilus. macOS mounts it at dir (a temp dir, removed on Ctrl-C).
+//                                Whole reads stay in ~/.cache/past, sealed: with the authorizer unreachable the volume still opens, read-only, on what is there
 //   past trash [--empty]         what waits in the trash (30 days); --empty deletes it for good
 //   past restore <path>          a trashed file back, by its path
-//   past share <path> [password] a link to a file or a folder; `shares` lists them, `unshare <sid>` revokes one
+//   past share <path> [password] [devices]   a link to a file or a folder, opened by at most `devices` devices; `shares` lists, `unshare <sid>` revokes
 //   past logout                  forget the code (revoke it from Devices too)
 //   past serve                   the authorizer + the page on this machine: STORE=fs|s3|webdav, DRIVE_ROOT, PORT, ORIGINS, TLS_CERT/TLS_KEY
 // The code is a recovery code tied to the passkey that minted it: full access, like an ssh key. Tokens last an hour;
@@ -26,7 +27,7 @@ import { createAuthz, PAGE } from "../server/authz"
 import { openStore } from "../server/store"
 
 type Entry = { o: string; path: string; size: number; mtime: number; k?: string }
-type Share = { op: string; sid: string; key: string; src: { prefix?: string; ids?: string[] }; pw?: boolean; exp?: number }
+type Share = { op: string; sid: string; key: string; src: { prefix?: string; ids?: string[] }; pw?: boolean; uses?: number; exp?: number }
 type State = { entries: Record<string, Entry>; tomb: Record<string, number>; shares: Record<string, Share>; trash: Record<string, Entry & { at: number }>; maintAt: string; version: string }
 const HOME = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "past")
 const SESSION = join(HOME, "session.json")
@@ -35,7 +36,7 @@ const SESSION = join(HOME, "session.json")
 drive.paused = () => false
 
 function usage(): never {
-  console.error("usage: past login <origin> <code> | ls [path] | get <path> [dest] | put <file> [path] | rm <path> | mv <from> <to> | sync <dir> | backup <dir> [prefix] | mount [dir]\n       past trash [--empty] | restore <path> | share <path> [password] | shares | unshare <sid> | fsck [--fix] | logout | serve")
+  console.error("usage: past login <origin> <code> | ls [path] | get <path> [dest] | put <file> [path] | rm <path> | mv <from> <to> | sync <dir> | backup <dir> [prefix] | mount [dir]\n       past trash [--empty] | restore <path> | share <path> [password] [devices] | shares | unshare <sid> | fsck [--fix] | logout | serve")
   process.exit(2)
 }
 
@@ -80,19 +81,72 @@ async function serve() {
   })
 }
 
+// The device cache, per drive: the state as last seen and the sealed objects a full read went through. With no
+// authorizer to answer, the master key kept at login (sealed under the code, as the server keeps it) opens it:
+// listings and reads from what is here, writes refused.
+const CACHE = join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "past")
+let cacheDir = ""
+let offline = false
+function remember(st: State) {
+  mkdirSync(cacheDir, { recursive: true })
+  writeFileSync(join(cacheDir, "state.json"), JSON.stringify({ entries: st.entries, tomb: st.tomb, shares: st.shares, trash: st.trash, maintAt: st.maintAt, version: st.version }))
+}
+
 async function open(): Promise<State> {
   if (!existsSync(SESSION)) { console.error("not logged in: past login <origin> <code>"); process.exit(1) }
-  const { origin, code } = JSON.parse(readFileSync(SESSION, "utf8"))
+  const { origin, code, envelope } = JSON.parse(readFileSync(SESSION, "utf8"))
   drive.origin = origin
   drive._deviceCode = code
-  await drive.recover(code)
+  try { await drive.recover(code) }
+  catch (e) {
+    if (!(e instanceof Error && "status" in e && e.status === 503) || !envelope) throw e
+    drive.mk = await drive.unwrapMK(envelope, new TextEncoder().encode(drive.normalizeCode(code)))
+    cacheDir = join(CACHE, await drive.fingerprint())
+    if (!existsSync(join(cacheDir, "state.json"))) { console.error(`${origin} does not answer, and nothing is cached here yet`); process.exit(1) }
+    offline = true
+    console.error(`${origin} does not answer: what this device has, read-only`)
+    return JSON.parse(readFileSync(join(cacheDir, "state.json"), "utf8"))
+  }
+  cacheDir = join(CACHE, await drive.fingerprint())
   const res = await drive.loadDrive()
   // The same rule as the page: compact when the delta grew, at least once a day. Every device keeps the drive healthy.
   const today = new Date().toISOString().slice(0, 10)
   if (!res.hadIndex || res.delta >= 50 || res.maintAt !== today) {
     await drive.compact({ entries: res.entries, tomb: res.tomb, shares: res.shares, trash: res.trash, maintAt: res.maintAt }, res.version).catch(() => {})
   }
+  remember(res)
   return res
+}
+
+// Sealed bytes of an object: the cache when a whole read landed there, else the store. A whole read is kept on its way
+// through (a Range is not); the cached header answers the key with no head read.
+const cached = (e: Entry) => { const f = Bun.file(join(cacheDir, "o", e.o)); return f.size === drive.sealedLen(e.size) ? f : null }
+const caching = new Set<Promise<void>>() // cache writes in flight: a command waits for them before it exits
+async function sealedStream(e: Entry): Promise<ReadableStream<Uint8Array>> {
+  const c = cached(e)
+  if (c) return c.stream()
+  if (offline) throw Object.assign(new Error(`${e.path}: not on this device`), { status: 503 })
+  const r = await fetch(await drive.url("GET", `/o/${e.o}`))
+  if (!r.ok || !r.body) throw Object.assign(new Error(`GET o/${e.o}: ${r.status}`), { status: 502 })
+  const [out, keep] = r.body.tee()
+  const part = join(cacheDir, "o", `${e.o}.${crypto.randomUUID()}.part`)
+  const write = (async () => {
+    mkdirSync(dirname(part), { recursive: true })
+    const w = Bun.file(part).writer()
+    try { for await (const chunk of keep) w.write(chunk); await w.end(); renameSync(part, join(cacheDir, "o", e.o)) }
+    catch { try { await w.end() } catch {} rmSync(part, { force: true }) }
+    caching.delete(write)
+  })()
+  caching.add(write)
+  return out
+}
+async function sealedRange(e: Entry, a: number, b: number): Promise<Uint8Array> {
+  const c = cached(e)
+  if (c) return new Uint8Array(await c.slice(a, b).arrayBuffer())
+  if (offline) throw Object.assign(new Error(`${e.path}: not on this device`), { status: 503 })
+  const r = await fetch(await drive.url("GET", `/o/${e.o}`), { headers: { range: `bytes=${a}-${b - 1}` } })
+  if (!r.ok) throw Object.assign(new Error(`GET o/${e.o}: ${r.status}`), { status: 502 })
+  return new Uint8Array(await r.arrayBuffer())
 }
 
 function files(st: State) {
@@ -107,7 +161,8 @@ const keys = new Map<string, Promise<Uint8Array>>() // o → raw file key, once 
 function rawKey(e: Entry) {
   let p = keys.get(e.o)
   if (!p) {
-    p = e.k ? Promise.resolve(new Uint8Array(Buffer.from(e.k, "base64url"))) : drive.headerKey(`/o/${e.o}`)
+    const c = cached(e)
+    p = e.k ? Promise.resolve(new Uint8Array(Buffer.from(e.k, "base64url"))) : c ? c.slice(0, 64).arrayBuffer().then((h: ArrayBuffer) => drive.unwrapKey(new Uint8Array(h))) : drive.headerKey(`/o/${e.o}`)
     keys.set(e.o, p)
     p.catch(() => keys.delete(e.o))
   }
@@ -133,13 +188,12 @@ async function decryptStream(body: ReadableStream<Uint8Array>, raw: Uint8Array, 
 
 // One file to disk, streamed: a `.part` beside it, renamed once every frame verified. A cut download leaves no half file.
 async function save(e: Entry, dest: string) {
-  const r = await fetch(await drive.url("GET", `/o/${e.o}`))
-  if (!r.ok || !r.body) throw new Error(`GET o/${e.o}: ${r.status}`)
+  const body = await sealedStream(e)
   mkdirSync(dirname(dest), { recursive: true })
   const part = join(dirname(dest), `.${basename(dest)}.part`)
   const w = Bun.file(part).writer()
   try {
-    const reader = (await decryptStream(r.body, await rawKey(e), e.size)).getReader()
+    const reader = (await decryptStream(body, await rawKey(e), e.size)).getReader()
     for (let c = await reader.read(); !c.done; c = await reader.read()) w.write(c.value)
     await w.end()
     renameSync(part, dest)
@@ -189,7 +243,6 @@ async function mount(dir?: string) {
   const shadow = new Map<string, Uint8Array>()
   const locks = new Map<string, string>()
   const mine = new Set<string>()
-  const urls = new Map<string, { url: string; at: number }>() // GET caps, 4 of their 5 minutes
   let at = Date.now(), inflight: Promise<void> | null = null, writes: Promise<unknown> = Promise.resolve()
   // Journal records in order, applied here as they land; `fresh` waits for them so a key is in `mine` before any listing.
   const journal = (rec: Record<string, unknown>) => {
@@ -199,23 +252,18 @@ async function mount(dir?: string) {
     return p
   }
   const fresh = () => {
-    if (Date.now() - at < FRESH_MS) return inflight ?? Promise.resolve()
+    if (offline || Date.now() - at < FRESH_MS) return inflight ?? Promise.resolve()
     return inflight ??= (async () => {
       await writes
       try {
-        for (const [k, rec] of await drive.journalSince(st.version)) {
+        const delta = await drive.journalSince(st.version)
+        for (const [k, rec] of delta) {
           if (!mine.delete(k)) drive.apply(st, rec, Number(k.split("-")[0]) || 0)
           st.version = k
         }
+        if (delta.length) remember(st)
       } catch (e) { console.error(`sync: ${e instanceof Error ? e.message : e}`) } finally { at = Date.now(); inflight = null }
     })()
-  }
-  const url = async (path: string) => {
-    const c = urls.get(path)
-    if (c && Date.now() - c.at < 240_000) return c.url
-    const u = await drive.url("GET", path)
-    urls.set(path, { url: u, at: Date.now() })
-    return u
   }
 
   const isDir = (p: string) => p === "" || dirs.has(p) || Object.values(st.entries).some((e) => e.path.startsWith(p + "/"))
@@ -272,6 +320,7 @@ async function mount(dir?: string) {
       return new Response(body, { status: 200, headers: { "content-type": "application/xml; charset=utf-8", "lock-token": `<${token}>` } })
     }
     if (method === "UNLOCK") { locks.delete(path); return new Response(null, { status: 204 }) }
+    if (offline && !/^(GET|HEAD|PROPFIND)$/.test(method)) return new Response(null, { status: 503 })
     if (method !== "PUT" && method !== "MKCOL") await fresh()
     const sh = shadow.get(path)
 
@@ -301,20 +350,13 @@ async function mount(dir?: string) {
       const range = req.headers.get("range")?.match(/^bytes=(\d+)-(\d*)$/)
       if (method === "HEAD") return new Response(null, { headers: headers(e, { "content-length": String(e.size) }) })
       const raw = await rawKey(e)
-      const u = await url(`/o/${e.o}`)
       if (range) {
         const from = Number(range[1]), to = range[2] ? Math.min(Number(range[2]) + 1, e.size) : e.size
         if (from >= e.size) return new Response(null, { status: 416, headers: { "content-range": `bytes */${e.size}` } })
-        const plain = await drive.decryptRange(raw, drive.sealedLen(e.size), from, to, async (a: number, b: number) => {
-          const r = await fetch(u, { headers: { range: `bytes=${a}-${b - 1}` } })
-          if (!r.ok) throw new Error(`GET o/${e.o}: ${r.status}`)
-          return new Uint8Array(await r.arrayBuffer())
-        })
+        const plain = await drive.decryptRange(raw, drive.sealedLen(e.size), from, to, (a: number, b: number) => sealedRange(e, a, b))
         return new Response(plain, { status: 206, headers: headers(e, { "content-length": String(plain.length), "content-range": `bytes ${from}-${from + plain.length - 1}/${e.size}` }) })
       }
-      const r = await fetch(u)
-      if (!r.ok || !r.body) return new Response(null, { status: 502 })
-      return new Response(await decryptStream(r.body, raw, e.size), { headers: headers(e, { "content-length": String(e.size) }) })
+      return new Response(await decryptStream(await sealedStream(e), raw, e.size), { headers: headers(e, { "content-length": String(e.size) }) })
     }
     if (method === "PUT") {
       if (!path || isDir(path)) return new Response(null, { status: 405 })
@@ -369,7 +411,7 @@ async function mount(dir?: string) {
     },
   })
   const origin = `http://127.0.0.1:${server.port}/`
-  console.log(`${Object.keys(st.entries).length} files at ${origin}`)
+  console.log(`${Object.keys(st.entries).length} files at ${origin}${offline ? " (offline: what is cached here, read-only)" : ""}`)
   if (process.platform === "darwin") { // mount_webdav talks to this very server: spawn, never spawnSync
     // Finder names the sidebar Location after the URL's host. `Past` alone needs `127.0.0.1 Past` in /etc/hosts;
     // `Past.localhost` resolves on its own (macOS answers *.localhost with the loopback).
@@ -398,14 +440,22 @@ switch (cmd) {
     if (!origin || !code) usage()
     drive.origin = origin.replace(/\/$/, "")
     await drive.recover(code) // a bad code or origin fails here, nothing is kept
+    const material = new TextEncoder().encode(drive.normalizeCode(code))
     mkdirSync(HOME, { recursive: true })
-    writeFileSync(SESSION, JSON.stringify({ origin: drive.origin, code: drive.normalizeCode(code) }))
+    writeFileSync(SESSION, JSON.stringify({ origin: drive.origin, code: drive.normalizeCode(code), envelope: await drive.sealMK(material) }))
     chmodSync(SESSION, 0o600)
     console.log(`logged in to ${drive.origin}`)
     break
   }
   case "logout": {
-    if (existsSync(SESSION)) unlinkSync(SESSION)
+    if (existsSync(SESSION)) {
+      const { code, envelope } = JSON.parse(readFileSync(SESSION, "utf8"))
+      if (envelope) { // the cache is this drive's: sealed, but gone with the session
+        drive.mk = await drive.unwrapMK(envelope, new TextEncoder().encode(code))
+        rmSync(join(CACHE, await drive.fingerprint()), { recursive: true, force: true })
+      }
+      unlinkSync(SESSION)
+    }
     console.log("logged out; revoke the code from Devices on the page")
     break
   }
@@ -572,13 +622,16 @@ switch (cmd) {
     break
   }
   // A link to a file or a folder: the reader needs the URL (its key rides the fragment) and, if set, the password.
+  // `devices`: how many distinct devices may open it ("" or 0 = any); the authorizer counts them by ip+ua.
   case "share": {
     const path = drivePath(args[0] ?? usage())
+    const devices = Number(args[2] ?? 0)
+    if (!Number.isInteger(devices) || devices < 0) usage()
     const st = await open()
     const file = Object.entries(st.entries).find(([, e]) => e.path === path)
     const src = file ? { ids: [file[0]] } : Object.values(st.entries).some((e) => e.path.startsWith(path + "/")) ? { prefix: path } : null
     if (!src) { console.error(`no such file or folder: ${path}`); process.exit(1) }
-    const rec = await drive.share(src, { password: args[1] ?? "" }, st.entries)
+    const rec = await drive.share(src, { password: args[1] ?? "", uses: devices || null }, st.entries)
     console.log(`${drive.origin}/s/${rec.sid}#${rec.key}`)
     break
   }
@@ -586,7 +639,7 @@ switch (cmd) {
     const st = await open()
     const list = Object.values(st.shares).filter((s) => s.op === "share")
     if (!list.length) { console.log("no links"); break }
-    for (const s of list) console.log(`${s.sid}  ${s.src.prefix ?? `${s.src.ids?.length ?? 0} file${s.src.ids?.length === 1 ? "" : "s"}`}${s.pw ? "  (password)" : ""}${s.exp ? `  until ${new Date(s.exp).toISOString().slice(0, 10)}` : ""}  ${drive.origin}/s/${s.sid}#${s.key}`)
+    for (const s of list) console.log(`${s.sid}  ${s.src.prefix ?? `${s.src.ids?.length ?? 0} file${s.src.ids?.length === 1 ? "" : "s"}`}${s.pw ? "  (password)" : ""}${s.uses ? `  (${s.uses} device${s.uses === 1 ? "" : "s"})` : ""}${s.exp ? `  until ${new Date(s.exp).toISOString().slice(0, 10)}` : ""}  ${drive.origin}/s/${s.sid}#${s.key}`)
     break
   }
   case "unshare": {
@@ -601,3 +654,4 @@ switch (cmd) {
   case "serve": await serve(); break
   default: usage()
 }
+await Promise.all(caching)

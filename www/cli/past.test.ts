@@ -11,6 +11,7 @@ const ROOT = join(import.meta.dir, "..")
 const root = mkdtempSync(join(tmpdir(), "past-cli-"))
 const cfg = mkdtempSync(join(tmpdir(), "past-cfg-"))
 const work = mkdtempSync(join(tmpdir(), "past-work-"))
+const cache = mkdtempSync(join(tmpdir(), "past-cache-"))
 const port = 21000 + Math.floor(Math.random() * 400)
 const origin = `http://127.0.0.1:${port}`
 const code = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("")
@@ -23,10 +24,10 @@ mkdirSync(join(root, ".auth"), { recursive: true })
 writeFileSync(join(root, ".auth", "state.json"), JSON.stringify({ recovery: { pub: "", envelope, proof, label: "recovery", counter: 0, at: 0 } }))
 const server = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), "serve"], { cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
 while (true) { try { if ((await fetch(`${origin}/health`)).ok) break } catch {} }
-afterAll(() => { server.kill(); for (const d of [root, cfg, work]) rmSync(d, { recursive: true, force: true }) })
+afterAll(() => { server.kill(); for (const d of [root, cfg, cache, work]) rmSync(d, { recursive: true, force: true }) })
 
 async function past(...args: string[]) {
-  const p = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), ...args], { cwd: work, env: { ...process.env, XDG_CONFIG_HOME: cfg }, stdout: "pipe", stderr: "pipe" })
+  const p = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), ...args], { cwd: work, env: { ...process.env, XDG_CONFIG_HOME: cfg, XDG_CACHE_HOME: cache }, stdout: "pipe", stderr: "pipe" })
   const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()])
   return { out: out.trim(), err: err.trim(), exit: await p.exited }
 }
@@ -103,4 +104,22 @@ test("sync mirrors by object id, renames on mv, removes only its own files; back
   expect((await past("unshare", m[2])).out).toBe(`${m[2]} revoked`)
   await expect(drive.mountShare(m[1], m[2], m[3])).rejects.toThrow()
   expect((await past("shares")).out).not.toContain(m[2])
+
+  // One device: the first opener is admitted (ip+ua), a second is told the link is used up.
+  const one = (await past("share", "laptop/deep/b.txt", "", "1")).out.match(/\/s\/([0-9a-f]{32})#(.+)$/)!
+  expect(Object.values((await drive.mountShare(origin, one[1], one[2])).link.files).map((f: { path: string }) => f.path)).toEqual(["/b.txt"])
+  const other = await fetch(`${origin}/sign?method=GET&path=/share/${one[1]}`, { headers: { authorization: `Share ${one[1]}`, "user-agent": "another phone" } })
+  expect([other.status, await other.json()]).toEqual([410, { error: "share used up" }])
+  expect((await past("shares")).out).toContain(`${one[1]}  1 file  (1 device)`)
+
+  // The device cache: a whole read keeps the sealed object; with the authorizer gone, listings and cached reads still
+  // answer from ~/.cache/past, a never-read file and a write do not.
+  expect((await past("get", "big.bin", join(work, "again.bin"))).exit).toBe(0)
+  server.kill(); await server.exited
+  expect((await past("ls")).out.split("\n").map((l) => l.trim())).toEqual(["laptop/", "moved/", "renamed/", "192.1 KB  big.bin"])
+  expect((await past("get", "big.bin", join(work, "cached.bin"))).exit).toBe(0)
+  expect(Buffer.compare(readFileSync(join(work, "cached.bin")), big)).toBe(0)
+  expect((await past("get", "laptop/a.txt", join(work, "a.txt"))).err).toContain("/laptop/a.txt: not on this device")
+  expect((await past("put", "hello.txt", "offline.txt")).exit).not.toBe(0)
+  expect(existsSync(join(work, "a.txt"))).toBe(false)
 })
