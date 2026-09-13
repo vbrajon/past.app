@@ -20,7 +20,7 @@ function photoMonths(entries) {
     const image = IMAGE.test(name)
     const video = VIDEO.test(name)
     if ((!image && !video) || e.trash) continue
-    const p = { id, o: e.o, path, size: e.size, k: e.k, mtime: e.mtime, t: e.t, cam: e.cam, ph: e.ph, name, image, video }
+    const p = { id, o: e.o, path, size: e.size, k: e.k, mtime: e.mtime, t: e.t, cam: e.cam, lens: e.lens, city: e.city, state: e.state, country: e.country, by: e.by, dur: e.dur, ph: e.ph, name, image, video }
     if (video) clips.push(p)
     else { stills.set(path.replace(/\.[^.]+$/, "").toLowerCase(), p); items.push(p) }
   }
@@ -421,26 +421,29 @@ setInterval(() => { if (!document.hidden) backfillThumbs() }, 60_000)
 let photoSeek = { q: "", ids: [] }
 let pqTimer = null
 let seek = null // the seek layer below, once loaded; everything guards with seek?. — declared here: register() paints before that block runs
-// Metadata predicates: "2013", "june 2013", "2013-06", "redmi", "redmi 2019", "IMG_2193" —
-// pure local filter on index fields (t, cam, name), instant, works without the model.
+// Metadata predicates: "2013", "june 2013", "2013-06", "redmi", "video", "italy", "monterosso al mare", "IMG_2193" —
+// pure local filter on index fields (t, cam, lens, place, by, name, kind), instant, works without the model.
 // Unrecognized tokens hand the query to the vector search untouched.
 // A filename token has to start the name or be one of its segments: "vacation.jpg" is no hit
 // for "cat" — that one is the model's job.
 const nameHit = (name, tok) => name.startsWith(tok) || name.split(/[^a-z0-9]+/).includes(tok)
+const KIND = { photo: "image", photos: "image", image: "image", images: "image", video: "video", videos: "video", clip: "video", clips: "video" }
+const placeOf = (p) => [p.city, p.state, p.country].filter(Boolean).join(" ").toLowerCase()
 function metaHits(query) {
   const ph = photos()
-  let year = null, month = null
+  let year = null, month = null, kind = null
   const toks = []
   for (const tok of query.toLowerCase().split(/\s+/).filter(Boolean)) {
     const ym = tok.match(/^((?:19|20)\d{2})(?:-(\d{1,2}))?$/)
     if (ym) { year = ym[1]; if (ym[2] >= 1 && ym[2] <= 12) month = Number(ym[2]); continue }
     const mi = tok.length >= 3 ? MONTHS.findIndex((m) => m.toLowerCase().startsWith(tok)) : -1
     if (mi >= 0) { month = mi + 1; continue }
+    if (KIND[tok]) { kind = KIND[tok]; continue }
     toks.push(tok)
   }
-  if (year == null && month == null && !toks.length) return null
-  const matches = (p, tok) => (p.cam || "").toLowerCase().includes(tok) || nameHit(p.name.toLowerCase(), tok)
-  // Every leftover token must name a camera or a file here, else it's a semantic query ("cat").
+  if (year == null && month == null && kind == null && !toks.length) return null
+  const matches = (p, tok) => (p.cam || "").toLowerCase().includes(tok) || (p.lens || "").toLowerCase().includes(tok) || placeOf(p).includes(tok) || (p.by || "").toLowerCase() === tok || nameHit(p.name.toLowerCase(), tok)
+  // Every leftover token must name a camera, a place or a file here, else it's a semantic query ("cat").
   for (const tok of toks) {
     if (!ph.months.some((mo) => mo.items.some((p) => matches(p, tok)))) return null
   }
@@ -449,12 +452,29 @@ function metaHits(query) {
     if (year != null && mo.year !== year) continue
     if (month != null && mo.m !== month) continue
     for (const p of mo.items) {
+      if (kind === "video" ? !p.video : kind === "image" ? p.video : false) continue
       if (!toks.every((tok) => matches(p, tok))) continue
       ids.push(p.id)
       if (ids.length >= 150) return ids
     }
   }
   return ids
+}
+// What the library holds, as chips: kind, cameras, places, years — a tap types the filter. Counts come from the
+// index alone; nothing is fetched.
+function facetsHTML() {
+  const ph = photos()
+  const all = ph.months.flatMap((mo) => mo.items)
+  const top = (key, n = 8) => { const c = {}; for (const p of all) { const v = key(p); if (v) c[v] = (c[v] || 0) + 1 } return Object.entries(c).sort((a, b) => b[1] - a[1]).slice(0, n) }
+  const chips = (title, rows, q = (v) => v) => rows.length ? `<div class="facet"><div class="meta">${title}</div><div class="chips">${rows.map(([v, n]) => `<button class="chip" data-act="pq-set" data-q="${esc(q(v))}">${esc(v)} <span>${n}</span></button>`).join("")}</div></div>` : ""
+  const videos = all.filter((p) => p.video).length
+  return `<div class="facets">
+    ${chips("Type", [["Photos", all.length - videos], ["Videos", videos]].filter(([, n]) => n))}
+    ${chips("Camera", top((p) => p.cam))}
+    ${chips("Place", top((p) => p.country))}
+    ${chips("City", top((p) => p.city))}
+    ${chips("Year", ph.years.map((y) => [y, ph.yearCounts[y]]))}
+  </div>`
 }
 function schedulePhotoSeek() {
   const q = (state.pq || "").trim()
@@ -487,20 +507,25 @@ function schedulePhotoSeek() {
 function paintSeekPane() {
   paintSeekBadge() // `extra` runs on every render: the badge follows palette / photo search open and close
   const root = document.querySelector(".photos")
-  const q = state.app === "photos" && state.pq != null ? state.pq.trim() : ""
+  const open = state.app === "photos" && state.pq != null
+  const q = open ? state.pq.trim() : ""
   let pane = document.getElementById("seekpane")
-  if (!root || !q) { pane?.remove(); return }
+  if (!root || !open) { pane?.remove(); return }
   if (!pane) {
     pane = document.createElement("div")
     pane.id = "seekpane"
     pane.className = "view seekpane"
     root.appendChild(pane)
   }
+  if (!q) { // the field is open and empty: what there is to filter on
+    if (pane.dataset.key !== "facets") { pane.dataset.key = "facets"; pane.innerHTML = facetsHTML() }
+    return
+  }
   const fresh = photoSeek.q === q
   if (!seek?.enabled() && !fresh) {
     pane.dataset.key = "off"
     pane.innerHTML = seek
-      ? `<div class="seek-note"><button class="go" data-act="seek-on">Enable photo search</button><div>One-time model download; indexing runs on this device. Dates and cameras ("june 2013", "redmi") search instantly without it.</div></div>`
+      ? `<div class="seek-note"><button class="go" data-act="seek-on">Enable photo search</button><div>One-time model download; indexing runs on this device. Dates, cameras and places ("june 2013", "redmi", "italy", "video") search instantly without it.</div></div>`
       : `<div class="seek-note">No matches</div>` // seek layer absent: dates/cameras only
     return
   }
@@ -588,8 +613,16 @@ const app = {
     if (!framed) hdr.querySelector(".pq")?.focus() // a framed app (deck, past.app) never grabs focus: on a phone that raises the keyboard and scrolls the page
     return true
   },
-  act(act) {
+  act(act, el) {
     if (state.app !== "photos") return false
+    if (act === "pq-set") { // a facet chip: the filter lands in the field as if typed
+      const q = document.querySelector(".pq")
+      if (q) { q.value = el.dataset.q; q.focus() }
+      state.pq = el.dataset.q
+      schedulePhotoSeek()
+      paintSeekPane()
+      return true
+    }
     if (act === "search") { document.querySelector(".root")?.classList.remove("away"); if (seek?.enabled()) seek.warmText?.(); dispatch({ type: "pq", value: "" }); return true }
     if (act === "photo-search-off") { photoSeek = { q: "", ids: [] }; document.querySelector(".root")?.classList.remove("away"); dispatch({ type: "pq", value: null }); return true }
     if (act === "up") { dispatch({ type: "go", app: "files", path: photosFolder() }); return true } // Back: the folder behind the gallery; its own Back is the root

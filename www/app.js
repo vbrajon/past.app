@@ -1478,6 +1478,8 @@ async function saveIndex(entries, version) {
 // the bytes: the identity behind every dedup (upload, import), computed once here if not given.
 // Thumbs (and search) land before the original: the grid is usable while /o/ is still going up.
 // k absent means the object is not there yet — open, share and free-up wait.
+// `by`: the device that put the file in — "iPhone", "MacIntel", "Linux armv8l" — one word the filters can name.
+const BY = navigator.platform || "web"
 function land(rec) {
   const entries = { ...owned }
   applyRec(entries, rec)
@@ -1536,7 +1538,7 @@ async function saveObject(bytes, path, mtime, h = drive.hash(bytes)) {
   // that does not exist. An upload cut short leaves sealed bytes nobody names, which maintenance
   // reaps; the reverse left a grey tile in the gallery forever. Same order as the iOS shell.
   const k = await drive.put(`/o/${id}`, bytes)
-  const rec = { op: "put", id, o: id, path, size: bytes.length, h, mtime, k, ...(ph ? { ph, tk } : {}) }
+  const rec = { op: "put", id, o: id, path, size: bytes.length, h, mtime, k, by: BY, ...(ph ? { ph, tk } : {}) }
   await drive.journal(rec)
   land(rec)
   if (tk) apps.photos?.kick?.()
@@ -1574,7 +1576,7 @@ async function saveStream(fileId, size, path, mtime) {
     } catch {}
   }
   const sealed = await drive.putReader(`/o/${id}`, size, nativeReader(fileId))
-  const rec = { op: "put", id, o: id, path, size, mtime, k: sealed.k, h: sealed.h, ...(ph ? { ph, tk } : {}) }
+  const rec = { op: "put", id, o: id, path, size, mtime, k: sealed.k, h: sealed.h, by: BY, ...(ph ? { ph, tk } : {}) }
   await drive.journal(rec)
   land(rec)
   if (tk) apps.photos?.kick?.()

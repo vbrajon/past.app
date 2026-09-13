@@ -246,6 +246,11 @@ button, input { font: inherit; color: inherit; }
 .photos .seekpane { position: absolute; inset: 0; z-index: 3; background: var(--bg); }
 .seekpane .seek-note { padding: 56px 24px; text-align: center; color: var(--muted); display: grid; gap: 12px; justify-items: center; font-size: 13px; }
 .seekpane .seek-note .go { height: 40px; padding: 0 22px; border: 0; border-radius: 999px; background: var(--btn); color: var(--on-btn); font-weight: 600; }
+.seekpane .facets { padding: 12px 16px 24px; display: grid; gap: 14px; }
+.seekpane .facet .meta { font-size: 12px; margin-bottom: 6px; }
+.seekpane .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.seekpane .chip { height: 30px; padding: 0 12px; border: 0; border-radius: 999px; background: var(--tile); color: inherit; font-size: 13px; }
+.seekpane .chip span { color: var(--muted); margin-left: 4px; font-variant-numeric: tabular-nums; }
 .busy {
   position: fixed; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); left: 50%; transform: translateX(-50%); z-index: 40;
   padding: 8px 16px; border-radius: 999px; background: var(--panel);
