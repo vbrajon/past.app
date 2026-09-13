@@ -22,7 +22,7 @@ if (mine) for (const a of document.querySelectorAll('nav a[href="https://drive.p
 // and the page hash (#photos, #share…): the nav's Drive / Photos and a shared link land on the right screen.
 // `?scene=` is the app's deck mode (paintScene in app.js); `lock` boots without the code so the visitor meets the lock screen.
 // A step without a path (App) shows the three Android Files screenshots in the markup instead of the live frame.
-const DEMO = { app: "https://past.app/demo", code: "1234-5678-9abc-def0-1234-5678-9abc-def0" }
+const DEMO = { app: "https://past.app/demo", code: "0123-4567-89ab-cdef-0123-4567-89ab-cdef" }
 const JOURNEY = [
   ['app', 'App', 'Past on your home screen, like any app.\nYour drive in the Files app: open a folder, long-press for the actions.\nNothing new to learn.', null],
   ['unlock', 'Unlock', 'Face ID or Touch ID. No password.\nNothing to remember, nothing to leak.\nLost every device? A paper code gets you back in.', '/?scene=lock', false],
