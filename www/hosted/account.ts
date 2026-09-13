@@ -17,8 +17,6 @@ export type Env = {
   APEX: string
   DEMO?: string // handle of the public read-only demo
   DEMO_CODE?: string
-  GOOGLE_CLIENT_ID?: string // with GOOGLE_API_KEY: the page gets "Import from Google Drive" (apps/import-gdrive.js)
-  GOOGLE_API_KEY?: string
 }
 
 export type Usage = { bytes: number; files: number; at: number }
