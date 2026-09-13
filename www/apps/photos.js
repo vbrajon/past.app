@@ -636,6 +636,8 @@ const app = {
     }
     if (act === "seek-on") { seekOn(); render(); return true }
     if (act === "seek-index-now") { indexNow(); return true }
+    if (act === "seek-pause") { seek.pause(true); dispatch({ type: "palette", open: false }); return true }
+    if (act === "seek-resume") { seek.pause(false); dispatch({ type: "palette", open: false }); kickSeek(); return true }
     return false
   },
   input(e) {
@@ -720,7 +722,9 @@ const seekReady = import("./seek.js").then((m) => {
   app.warm = () => { if (seek.enabled() && !seek.lean()) seek.warmText?.() } // the text tower; a lean device (phone, shell) keeps its RAM until the search bar opens
   app.commands = () => !photos().total ? []
     : !seek.enabled() ? [{ name: "Enable photo search", act: "seek-on" }]
-    : drive.nativeKind() === "ios" && seekPending() ? [{ name: `Index ${seekPending()} photos now`, act: "seek-index-now" }] : []
+    : seek.paused() ? [{ name: "Resume photo indexing", act: "seek-resume" }]
+    : drive.nativeKind() === "ios" && seekPending() ? [{ name: `Index ${seekPending()} photos now`, act: "seek-index-now" }]
+    : seekPending() && !seek.lean() ? [{ name: "Pause photo indexing", act: "seek-pause" }] : []
   app.flags = () => ({ seek: seek.enabled() }) // publishDisk: the shells' background tasks honour the opt-in
   if (state.pq) seekOn() // a ?q= scene painted before this module loaded
   setInterval(kickSeek, 300_000) // pick up freshly minted thumbs; no-op while busy or hidden
@@ -746,14 +750,15 @@ async function indexNow() {
   tick()
 }
 
-// Bottom pill while a search surface is open and seek is not done: model download,
-// indexing x/y, OCR, thumbs pending. Same look as the app's `.busy`, beside it in body.
-// A click sends it away until the state changes: news is worth an interruption, a number
-// slowly counting down is not.
+// Bottom pill while seek works on this device — model download, indexing x/y, reading text, filmstrips — whatever
+// screen is up: a GPU at 100 % with no word on why is worse than a pill. Same look as the app's `.busy`.
+// A click sends it away until the state changes: news is worth an interruption, a number slowly counting
+// down is not. States that are only a count ("512 indexed") show while a search surface is open.
 let badgeOff = ""
 function paintSeekBadge() {
   const open = state.palette || state.pq != null
-  const busy = open && seek?.state && /downloading|loading|compiling|warming|indexing|reading|waiting|pending/.test(seek.state)
+  const working = seek?.state && /downloading|loading|compiling|warming|indexing|reading/.test(seek.state)
+  const busy = working || (open && seek?.state && /waiting|pending/.test(seek.state))
   let b = document.getElementById("seekbadge")
   if (!busy || seek.state === badgeOff) { b?.remove(); return }
   if (!b) {
