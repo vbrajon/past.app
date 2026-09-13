@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -7,6 +7,8 @@ import { destPath, importTakeout, nativePlan, planTakeout, resolveLinks, sidecar
 
 // In-memory store behind drive.xfer/ls/url: engine + DRV1 + journal run for real. `url` is the delta's presign
 // batch (journalSince): unstubbed it reaches for /sign, backs off, and the next put queues "offline".
+const pristine = { xfer: drive.xfer, ls: drive.ls, url: drive.url }
+afterAll(() => Object.assign(drive, pristine)) // one `drive` per process: the next file's readers must reach the network
 function mockStore() {
   const store = new Map()
   drive.mk = crypto.getRandomValues(new Uint8Array(32))
