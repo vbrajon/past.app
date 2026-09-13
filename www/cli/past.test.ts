@@ -1,0 +1,84 @@
+import { afterAll, expect, test } from "bun:test"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { drive } from "../drive.js"
+
+// The CLI against a real authorizer (fs store), one process per command like a user's shell: `sync` mirrors by object
+// id (same size, other bytes: fetched again), renames on a remote mv, removes only what it wrote; `backup` pushes new
+// and changed files and deletes nothing.
+const ROOT = join(import.meta.dir, "..")
+const root = mkdtempSync(join(tmpdir(), "past-cli-"))
+const cfg = mkdtempSync(join(tmpdir(), "past-cfg-"))
+const work = mkdtempSync(join(tmpdir(), "past-work-"))
+const port = 21000 + Math.floor(Math.random() * 400)
+const origin = `http://127.0.0.1:${port}`
+const code = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("")
+const material = new TextEncoder().encode(code)
+const hk = await crypto.subtle.importKey("raw", material, "HKDF", false, ["deriveBits"])
+const proof = Buffer.from(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(32), info: new TextEncoder().encode("drive-recovery-proof") }, hk, 256)).toString("base64url")
+drive.mk = crypto.getRandomValues(new Uint8Array(32))
+const envelope = await drive.sealMK(material)
+mkdirSync(join(root, ".auth"), { recursive: true })
+writeFileSync(join(root, ".auth", "state.json"), JSON.stringify({ recovery: { pub: "", envelope, proof, label: "recovery", counter: 0, at: 0 } }))
+const server = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), "serve"], { cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
+while (true) { try { if ((await fetch(`${origin}/health`)).ok) break } catch {} }
+afterAll(() => { server.kill(); for (const d of [root, cfg, work]) rmSync(d, { recursive: true, force: true }) })
+
+async function past(...args: string[]) {
+  const p = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), ...args], { cwd: work, env: { ...process.env, XDG_CONFIG_HOME: cfg }, stdout: "pipe", stderr: "pipe" })
+  const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()])
+  return { out: out.trim(), err: err.trim(), exit: await p.exited }
+}
+const tree = (dir: string) => readdirSync(dir, { recursive: true }).filter((p) => !String(p).startsWith(".past")).sort()
+
+test("sync mirrors by object id, renames on mv, removes only its own files; backup pushes new and changed", async () => {
+  expect((await past("login", origin, code)).exit).toBe(0)
+  writeFileSync(join(work, "hello.txt"), "hello world")
+  utimesSync(join(work, "hello.txt"), new Date(), new Date(1_700_000_000_000))
+  expect((await past("put", "hello.txt", "trip/hello.txt")).exit).toBe(0)
+  expect((await past("put", "hello.txt", "/trip/sub/same.txt")).exit).toBe(0)
+  expect((await past("mv", "trip/sub", "moved")).out).toBe("/trip/sub → /moved")
+  expect((await past("mv", "trip/hello.txt", "moved")).out).toBe("/trip/hello.txt → /moved/hello.txt")
+  expect((await past("mv", "moved/hello.txt", "moved/same.txt")).err).toBe("already there: /moved/same.txt")
+  expect((await past("ls", "moved")).out.split("\n").map((l) => l.trim())).toEqual(["11 B  hello.txt", "11 B  same.txt"])
+
+  const mirror = join(work, "mirror")
+  expect((await past("sync", mirror)).err).toEndWith(`2 fetched, 0 moved, 0 removed, 0 unchanged: ${mirror}`)
+  expect(tree(mirror)).toEqual(["moved", "moved/hello.txt", "moved/same.txt"])
+  expect(statSync(join(mirror, "moved/hello.txt")).mtimeMs).toBe(1_700_000_000_000)
+  expect((await past("sync", mirror)).err).toEndWith("0 fetched, 0 moved, 0 removed, 2 unchanged: " + mirror)
+
+  // Same size, other bytes: a new object, fetched. A remote rm: the local copy goes, the stranger beside it stays.
+  writeFileSync(join(work, "hello.txt"), "HELLO WORLD")
+  expect((await past("put", "hello.txt", "moved/same.txt")).out).toContain("(replaced; the old one is in the trash)")
+  expect((await past("rm", "moved/hello.txt")).out).toBe("1 file moved to the trash (restorable for 30 days)")
+  writeFileSync(join(mirror, "moved/local.txt"), "mine")
+  expect((await past("sync", mirror)).err).toEndWith("1 fetched, 0 moved, 1 removed, 0 unchanged: " + mirror)
+  expect(readFileSync(join(mirror, "moved/same.txt"), "utf8")).toBe("HELLO WORLD")
+  expect(tree(mirror)).toEqual(["moved", "moved/local.txt", "moved/same.txt"])
+
+  // A remote mv is a local rename: nothing fetched.
+  expect((await past("mv", "moved/same.txt", "renamed/same.txt")).exit).toBe(0)
+  expect((await past("sync", mirror)).err).toEndWith("0 fetched, 1 moved, 0 removed, 0 unchanged: " + mirror)
+  expect(tree(mirror)).toEqual(["moved", "moved/local.txt", "renamed", "renamed/same.txt"])
+  expect(JSON.parse(readFileSync(join(mirror, ".past/sync.json"), "utf8"))).toEqual({ origin, files: { "/renamed/same.txt": expect.stringMatching(/^[0-9a-f]{32}$/) } })
+
+  const src = join(work, "src")
+  mkdirSync(join(src, "deep"), { recursive: true })
+  writeFileSync(join(src, "a.txt"), "aaa")
+  writeFileSync(join(src, "deep/b.txt"), "bbbb")
+  expect((await past("backup", src, "laptop")).err).toEndWith("2 backed up to /laptop, 0 already there")
+  expect((await past("backup", src, "laptop")).err).toEndWith("0 backed up to /laptop, 2 already there")
+  writeFileSync(join(src, "a.txt"), "aaaa!")
+  expect((await past("backup", src, "laptop")).err).toEndWith("1 backed up to /laptop, 1 already there")
+  expect((await past("ls", "laptop")).out.split("\n").map((l) => l.trim())).toEqual(["deep/", "5 B  a.txt"])
+
+  // Round trip of a multi-chunk file through get, streamed to a .part then renamed: no .part left behind.
+  const big = crypto.getRandomValues(new Uint8Array(3 * 65536 + 123))
+  writeFileSync(join(work, "big.bin"), big)
+  expect((await past("put", "big.bin", "big.bin")).exit).toBe(0)
+  expect((await past("get", "big.bin", join(work, "back.bin"))).exit).toBe(0)
+  expect(Buffer.compare(readFileSync(join(work, "back.bin")), big)).toBe(0)
+  expect(existsSync(join(work, ".back.bin.part"))).toBe(false)
+})
