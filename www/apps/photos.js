@@ -455,7 +455,6 @@ function metaHits(query) {
       if (kind === "video" ? !p.video : kind === "image" ? p.video : false) continue
       if (!toks.every((tok) => matches(p, tok))) continue
       ids.push(p.id)
-      if (ids.length >= 150) return ids
     }
   }
   return ids
@@ -510,6 +509,8 @@ function paintSeekPane() {
   const open = state.app === "photos" && state.pq != null
   const q = open ? state.pq.trim() : ""
   let pane = document.getElementById("seekpane")
+  const n = document.querySelector(".hdr .bar .n")
+  if (n) n.textContent = q && photoSeek.q === q && !photoSeek.err ? String(photoSeek.ids.length) : "" // the count rides the field, beside ✕
   if (!root || !open) { pane?.remove(); return }
   if (!pane) {
     pane = document.createElement("div")
