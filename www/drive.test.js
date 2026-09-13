@@ -420,3 +420,41 @@ test("offline sends nothing; a dead link backs off like a busy authorizer", asyn
     drive.lock()
   }
 })
+
+// Offline writes wait as sealed bytes and go up in order — objects, then the records naming them — the moment the
+// network answers; a record written offline is then a journal entry like any other device's.
+test("offline put queues; flush uploads objects before records, in key order", async () => {
+  const real = globalThis.fetch
+  const puts = []
+  const cache = () => { const mem = new Map(); return { put: async (k, r) => { mem.set(k, new Uint8Array(await r.arrayBuffer())) }, match: async (k) => (mem.has(k) ? new Response(mem.get(k)) : undefined), delete: async (k) => mem.delete(k), keys: async () => [...mem.keys()].map((k) => ({ url: `http://x${k}` })) } }
+  const named = {}
+  globalThis.caches = { open: async (n) => (named[n] ??= cache()) }
+  drive.origin = ""
+  drive.token = "t"
+  drive.mk = crypto.getRandomValues(new Uint8Array(32))
+  drive._caps = null
+  globalThis.fetch = async (url, init) => {
+    if (drive._pauseUntil) throw new TypeError("Failed to fetch")
+    if (String(url).includes("/sign")) return Response.json({ url: `/o${decodeURIComponent(String(url).split("path=")[1])}?m=PUT&e=${Date.now() + 300_000}` })
+    puts.push(String(url).replace(/^\/o/, "").replace(/\?.*/, ""))
+    return new Response(null, { status: 200 })
+  }
+  try {
+    drive._pauseUntil = Date.now() + 60_000
+    const k = await drive.put("/o/abc", new Uint8Array([1, 2, 3]))
+    const j1 = await drive.journal({ op: "put", id: "abc", o: "abc", path: "/a", k })
+    await new Promise((r) => setTimeout(r, 2))
+    const j2 = await drive.journal({ op: "rm", id: "abc" })
+    expect(await drive.queue.size()).toBe(3)
+    expect(puts).toEqual([])
+    expect([...await drive.get("/o/abc")]).toEqual([1, 2, 3]) // opens from the device meanwhile
+    drive._pauseUntil = 0
+    expect(await drive.queue.flush()).toBe(3)
+    expect(puts).toEqual(["/o/abc", `/j/${j1}`, `/j/${j2}`])
+    expect(await drive.queue.size()).toBe(0)
+  } finally {
+    globalThis.fetch = real
+    delete globalThis.caches
+    drive.lock()
+  }
+})

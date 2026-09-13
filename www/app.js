@@ -1383,6 +1383,7 @@ export function adopt(entries) {
   painted.entries = null
   render()
   drive.syncShares(shares, entries).catch(() => {})
+  if (drive.paused()) queued().catch(() => {})
 }
 
 // Re-read every followed manifest; a name clash (two follows, or my own /Shared/<name>)
@@ -1624,6 +1625,7 @@ async function syncTick(force = false) {
   if (driveVersion == null || state.session !== "unlocked" || document.hidden || syncBusy || !drive.mk || drive.paused()) return
   syncBusy = true
   try {
+    if (await drive.queue.size()) { await drive.queue.flush(); await queued() } // what was written offline goes up first, then its records come back with everyone else's
     await refreshDrive()
     for (const a of Object.values(apps)) await a.tick?.() // a layer's own per-tick work (import progress, pending links)
     if (force || Date.now() - folderSyncAt > 60_000) {
@@ -1634,6 +1636,13 @@ async function syncTick(force = false) {
   } catch {} finally { syncBusy = false }
   autoMedia().catch(() => {})
   pinTick().catch(() => {})
+}
+// Writes waiting for the network, shown in the pill while nothing else is: the user knows the drive holds them.
+async function queued() {
+  const n = await drive.queue.size().catch(() => 0)
+  const text = n ? `${n} change${n === 1 ? "" : "s"} waiting for the network` : ""
+  if (state.busy === text || (state.busy && !/waiting for the network$/.test(state.busy))) return
+  dispatch({ type: "busy", text })
 }
 // Pinned folders: every original under them is on the device — fetched here one by one, never evicted.
 const PINS = `drivePinned${BASE ? `@${BASE}` : ""}`
@@ -1658,6 +1667,7 @@ async function wake() {
   if (drive.mk && !drive.token && !document.hidden && !drive.paused()) {
     try { await fetch(`${BASE}/health`); await drive.unlock(); await boot() } catch { return }
   }
+  await queued()
   syncTick()
 }
 

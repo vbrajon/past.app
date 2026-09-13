@@ -741,12 +741,49 @@ export const drive = {
     const key = this.linkKey(path) // absent key = no such object for this link, no round trip
     return this.decryptBody(await this.rawGet(path), key)
   },
-  // Resolves to the object's raw file key (b64u).
+  // Resolves to the object's raw file key (b64u). Offline the sealed bytes wait in the queue
+  // (and an original lands in `data` so it opens meanwhile); `flush` uploads them in order.
   async put(path, plain, wrap = this.mk) {
     const ctx = await this.beginSeal(wrap)
-    const r = await this.xfer("PUT", path, await this.sealAll(ctx, plain))
-    if (!r.ok) throw new Error(`PUT ${path}: ${r.status}`)
+    const sealed = await this.sealAll(ctx, plain)
+    if (wrap !== this.mk) { const r = await this.xfer("PUT", path, sealed); if (!r.ok) throw new Error(`PUT ${path}: ${r.status}`); return ctx.key }
+    if (!this.paused()) {
+      try {
+        const r = await this.xfer("PUT", path, sealed)
+        if (!r.ok) throw new Error(`PUT ${path}: ${r.status}`)
+        return ctx.key
+      } catch (e) { if (e.status !== 503 && !(e instanceof TypeError)) throw e } // the link died under the write: keep it
+    }
+    await this.queue.add(path, sealed)
     return ctx.key
+  },
+  // Writes made offline, as sealed bytes under their store path, replayed oldest first with objects
+  // before the records that name them. The journal's timestamped keys settle the order against other
+  // devices' writes: last write wins, as between two devices online. One item that fails stops the
+  // pass; the next `flush` resumes there. Too big for the device (a tenth of what the origin has left)
+  // is refused at once rather than evicting the originals kept offline.
+  queue: {
+    async cache() { try { return drive.mk ? await caches.open(`drv-queue-${await drive.fingerprint()}`) : null } catch { return null } },
+    async add(path, sealed) {
+      const c = await this.cache()
+      if (!c) throw Object.assign(new Error("offline"), { status: 503 })
+      const est = await navigator.storage?.estimate?.().catch(() => null)
+      if (est?.quota && sealed.length > (est.quota - est.usage) * 0.1) throw new Error("Too big to keep for later: try again online")
+      await c.put(path, new Response(sealed))
+      if (path.startsWith("/o/")) await drive.data.put(path, sealed)
+    },
+    async size() { const c = await this.cache(); return c ? (await c.keys()).length : 0 },
+    async flush() {
+      const c = await this.cache()
+      if (!c) return 0
+      const paths = (await c.keys()).map((k) => new URL(k.url).pathname).sort((a, b) => (a.startsWith("/j/") - b.startsWith("/j/")) || (a < b ? -1 : 1))
+      for (const path of paths) {
+        const r = await drive.xfer("PUT", path, new Uint8Array(await (await c.match(path)).arrayBuffer()))
+        if (!r.ok) throw new Error(`PUT ${path}: ${r.status}`)
+        await c.delete(path)
+      }
+      return paths.length
+    },
   },
   async putTemp(path, tmpId) {
     if (this.nativeStore()) {
