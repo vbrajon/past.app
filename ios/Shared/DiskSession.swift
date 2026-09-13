@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import os
 
 // The page publishes the drive here for the shell's unattended work — backup on the charger, the
 // overnight index, the Files replica. Two homes, neither readable off the disk:
@@ -14,6 +15,7 @@ enum DiskSession {
     static let group = "group.com.vbrajon.drive"
     private static let secretKeys = ["mk", "token", "code"]
     private static let storeSecretKeys = ["user", "pass"]
+    private static let log = Logger(subsystem: "com.vbrajon.drive", category: "session")
 
     // iOS: the app group, shared with the File Provider extension. macOS: the app's own support dir until it has one.
     static var dir: URL {
@@ -47,7 +49,8 @@ enum DiskSession {
             SecItemDelete(q as CFDictionary)
             q[kSecValueData as String] = data
             q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            SecItemAdd(q as CFDictionary, nil)
+            let st = SecItemAdd(q as CFDictionary, nil)
+            if st != errSecSuccess { log.error("keychain add: \(st)") }
         }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         guard let plain = try? JSONSerialization.data(withJSONObject: pub), let sealed = try? DriveCrypto.encrypt(mk: mk, plain: plain) else { return }
@@ -65,7 +68,9 @@ enum DiskSession {
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let blob = out as? Data,
+        let st = SecItemCopyMatching(q as CFDictionary, &out)
+        if st != errSecSuccess { log.error("keychain read: \(st)"); return nil }
+        guard let blob = out as? Data,
               var secrets = try? JSONSerialization.jsonObject(with: blob) as? [String: Any],
               let mk = (secrets["mk"] as? String).map(DriveStore.b64u),
               let plain = try? DriveCrypto.decrypt(mk: mk, input: data),
