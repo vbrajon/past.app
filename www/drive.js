@@ -743,18 +743,20 @@ export const drive = {
   },
   // Resolves to the object's raw file key (b64u). Offline the sealed bytes wait in the queue
   // (and an original lands in `data` so it opens meanwhile); `flush` uploads them in order.
+  // No queue (Bun, a private window): the write's own error comes back, not "offline".
   async put(path, plain, wrap = this.mk) {
     const ctx = await this.beginSeal(wrap)
     const sealed = await this.sealAll(ctx, plain)
     if (wrap !== this.mk) { const r = await this.xfer("PUT", path, sealed); if (!r.ok) throw new Error(`PUT ${path}: ${r.status}`); return ctx.key }
+    let cause = null
     if (!this.paused()) {
       try {
         const r = await this.xfer("PUT", path, sealed)
         if (!r.ok) throw new Error(`PUT ${path}: ${r.status}`)
         return ctx.key
-      } catch (e) { if (e.status !== 503 && !(e instanceof TypeError)) throw e } // the link died under the write: keep it
+      } catch (e) { if (e.status !== 503 && !(e instanceof TypeError)) throw e; cause = e } // the link died under the write: keep it
     }
-    await this.queue.add(path, sealed)
+    await this.queue.add(path, sealed, cause)
     return ctx.key
   },
   // Writes made offline, as sealed bytes under their store path, replayed oldest first with objects
@@ -764,9 +766,9 @@ export const drive = {
   // is refused at once rather than evicting the originals kept offline.
   queue: {
     async cache() { try { return drive.mk ? await caches.open(`drv-queue-${await drive.fingerprint()}`) : null } catch { return null } },
-    async add(path, sealed) {
+    async add(path, sealed, cause = null) {
       const c = await this.cache()
-      if (!c) throw Object.assign(new Error("offline"), { status: 503 })
+      if (!c) throw cause ?? Object.assign(new Error("offline"), { status: 503 })
       const est = await navigator.storage?.estimate?.().catch(() => null)
       if (est?.quota && sealed.length > (est.quota - est.usage) * 0.1) throw new Error("Too big to keep for later: try again online")
       await c.put(path, new Response(sealed))

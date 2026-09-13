@@ -458,3 +458,16 @@ test("offline put queues; flush uploads objects before records, in key order", a
     drive.lock()
   }
 })
+
+// No Cache API (Bun, a private window): nothing can wait, so the write's own failure is the error, not "offline".
+test("put without a queue surfaces the store's error", async () => {
+  const xfer = drive.xfer
+  drive.mk = crypto.getRandomValues(new Uint8Array(32))
+  drive.xfer = async () => { throw new TypeError("Unable to connect") }
+  try {
+    await expect(drive.put("/o/abc", new Uint8Array([1]))).rejects.toThrow("Unable to connect")
+  } finally {
+    drive.xfer = xfer
+    drive.lock()
+  }
+})

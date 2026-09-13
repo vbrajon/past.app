@@ -11,13 +11,13 @@
 //   past mount [dir]             the drive as a local WebDAV volume: Finder, Explorer, Nautilus. macOS mounts it at dir (a temp dir, removed on Ctrl-C)
 //   past logout                  forget the code (revoke it from Devices too)
 //   past serve                   the authorizer + the page on this machine: STORE=fs|s3|webdav, DRIVE_ROOT, PORT, ORIGINS, TLS_CERT/TLS_KEY
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
+// The code is a recovery code tied to the passkey that minted it: full access, like an ssh key. Tokens last an hour;
 // drive.js re-mints them from the code on 401 (`_deviceCode`), so a long sync never stops.
 // `serve` never reaches the hosting layer: what past.app adds (accounts, fleet, signup) is a directory this binary does not know.
-import { basename, dirname, join, resolve, sep } from "node:path"
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { lookup } from "node:dns/promises"
 import { homedir, tmpdir } from "node:os"
-import { basename, dirname, join } from "node:path"
+import { basename, dirname, join, resolve, sep } from "node:path"
 import { drive } from "../drive.js"
 import { createAuthz, PAGE } from "../server/authz"
 import { openStore } from "../server/store"
@@ -26,6 +26,9 @@ type Entry = { o: string; path: string; size: number; mtime: number; k?: string 
 type State = { entries: Record<string, Entry>; tomb: Record<string, number>; shares: Record<string, unknown>; trash: Record<string, unknown>; maintAt: string; version: string }
 const HOME = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "past")
 const SESSION = join(HOME, "session.json")
+// The page's breaker holds every call after a failed one until `online` or a backoff lapses; a command has no later.
+// Here a call fails with its own error, now.
+drive.paused = () => false
 
 function usage(): never {
   console.error("usage: past login <origin> <code> | ls [path] | get <path> [dest] | put <file> [path] | rm <path> | mv <from> <to> | sync <dir> | backup <dir> [prefix] | mount [dir] | fsck [--fix] | logout | serve")
