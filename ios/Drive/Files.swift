@@ -120,6 +120,12 @@ final class FilesHost: NSObject {
                     self.sessionUnlock(cbId: cbId) // blocks on Face ID via the keychain ACL; global queue
                 case "sessionForget":
                     SecItemDelete(Self.sessionQuery() as CFDictionary)
+                    DiskSession.forget()
+                    self.ok(cbId, ["ok": true])
+                case "backgroundGet":
+                    self.ok(cbId, ["on": DiskSession.background])
+                case "backgroundSet": // off: nothing runs unattended, Face ID is the only way to the key
+                    DiskSession.background = p["on"] as? Bool ?? true
                     self.ok(cbId, ["ok": true])
                 case "importPick":
                     DispatchQueue.main.async { self.pickZips(cbId: cbId) }

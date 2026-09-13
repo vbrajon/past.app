@@ -25,7 +25,7 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - [x] **SYNC-01** - Phone backup, free space
 - [x] **SYNC-02** - Cross-device refresh
 - [x] **SYNC-03** - Takeout ZIP resumable, local or Google Drive
-- [ ] **SYNC-04** - Offline, no sync, free
+- [ ] **SYNC-04** - Offline, local drive
 - [x] **SYNC-05** - Sharing links, passwords, device limits
 - [ ] **SYNC-06** - Collaboration
 - --- APPS ---
@@ -33,7 +33,8 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - [x] **APPS-02** - Photo gallery
 - [x] **APPS-03** - Metadata search
 - [x] **APPS-04** - Vector search, for photos & videos
-- [ ] **APPS-05** - OCR, audio transcript, summaries
+- [ ] **APPS-05** - OCR, audio transcripts, summaries
+- [ ] **APPS-06** - Photo layer, object & people recognition
 - --- HOST ---
 - [x] **HOST-01** - Storage Box, worker, DO
 - [x] **HOST-02** - Accounts, handles, claim links
@@ -42,14 +43,21 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - --- SITE ---
 - [x] **SITE-01** - Landing page, pricing, demo
 - [x] **SITE-02** - Ideas, votes
-- [ ] **SITE-03** - Company, Legal, Terms
+- [ ] **SITE-03** - Company, Legal, Terms, OSS Licence
 
 ## Decisions
 
 - **DATA** - No provider recovery; lost keys mean lost access.
-- **DATA** - Journal is truth; index is a cache; no databade.
+- **DATA** - Journal is truth; index is a cache; no database.
 - **SYNC** - Thumbs and search first; originals later. Free-up verifies before deleting.
 - **SYNC** - Client-side import, one planner, original metadata kept.
 - **SYNC** - Revocation cannot erase copies already downloaded.
 - **APPS** - Models run on devices, never on the server.
 - **HOST** - Hosting stays optional; grow boxes before moving accounts.
+- **HOST** - The DO keeps what changes: passkeys, recovery, enrolment, shares, writes.
+- **HOST** - The worker answers what repeats: pages, `/ls`, `/sign` in batches of 512 and `/o`.
+
+## Options
+
+- **HOST** - A home mirror is $1k for the box, then $2k per 90 TB vdev.
+- **HOST** - A colocated rack is the same hardware plus $150/mo rent and always-on power; service not available ATM.

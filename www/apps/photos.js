@@ -394,7 +394,7 @@ async function backfillThumbs() {
         if (!bytes) { p._noThumb = true; continue }
         have.add(p.o)
         const cache = await thumbCache()
-        cache?.put(`/t/${p.o}`, new Response(bytes, { headers: { "content-type": "image/jpeg" } })).catch(() => {})
+        cache?.put(`/t/${p.o}`, bytes).catch(() => {})
         if (++minted % 32 === 0 && !document.querySelector(".lightbox")) kickSeek()
         toMint--
         showMint()

@@ -643,9 +643,85 @@ export const drive = {
     return this.api(`/ls?prefix=${encodeURIComponent(prefix)}${after ? `&after=${encodeURIComponent(after)}` : ""}`)
   },
   async rawGet(path) {
+    const kept = path.startsWith("/o/") && await this.data.get(path)
+    if (kept) return kept
     const r = await this.xfer("GET", path)
     if (!r.ok) throw Object.assign(new Error(`GET ${path}: ${r.status}`), { status: r.status })
-    return new Uint8Array(await r.arrayBuffer())
+    const bytes = new Uint8Array(await r.arrayBuffer())
+    if (path.startsWith("/o/")) this.data.put(path, bytes).catch(() => {})
+    return bytes
+  },
+  // ---- device caches ----
+  // Nothing decrypted persists past RAM: every Cache API store holds DRV1 under the MK, bytes in, bytes
+  // out. Named by the MK fingerprint: another account's caches are wiped at boot, a revocation wipes all.
+  async sealed(name) {
+    let c
+    try { c = await caches.open(`${name}-${await this.fingerprint()}`) } catch { return undefined }
+    const drive = this
+    return {
+      async match(key) {
+        const hit = await c.match(key).catch(() => null)
+        if (!hit) return null
+        try { return await drive.decrypt(new Uint8Array(await hit.arrayBuffer())) } catch { c.delete(key); return null } // another key, or the pre-sealed clear form
+      },
+      async put(key, bytes) { await c.put(key, new Response(await drive.encrypt(bytes))) },
+      delete: (key) => c.delete(key),
+    }
+  },
+  // Originals read whole (viewer, download, share) stay on the device as fetched — ciphertext already, no
+  // second seal — for the next open and for offline. Least recently used goes first once the origin nears
+  // its quota; `keep` (the app's pinned object paths) never goes. Range reads (video, EXIF) never fill it:
+  // a partial file is no file. The ledger (path → size, last use) is sealed like every other cache.
+  data: {
+    keep: new Set(),
+    async cache() { try { return drive.mk ? await caches.open(`drv-data-${await drive.fingerprint()}`) : null } catch { return null } },
+    async ledger(c) {
+      try { return JSON.parse(new TextDecoder().decode(await drive.decrypt(new Uint8Array(await (await c.match("/ledger")).arrayBuffer())))) } catch { return {} }
+    },
+    async save(c, l) { await c.put("/ledger", new Response(await drive.encrypt(new TextEncoder().encode(JSON.stringify(l))))) },
+    async get(path) {
+      const c = await this.cache()
+      const hit = c && await c.match(path).catch(() => null)
+      if (!hit) return null
+      const l = await this.ledger(c)
+      if (l[path]) { l[path].at = Date.now(); this.save(c, l).catch(() => {}) }
+      return new Uint8Array(await hit.arrayBuffer())
+    },
+    async put(path, bytes) {
+      const c = await this.cache()
+      if (!c) return
+      await c.put(path, new Response(bytes))
+      const l = await this.ledger(c)
+      l[path] = { size: bytes.length, at: Date.now() }
+      await this.save(c, l)
+      await this.evict(c, l)
+    },
+    // Down to 80 % of the origin's quota, oldest first.
+    async evict(c = null, l = null) {
+      c ??= await this.cache()
+      const est = await navigator.storage?.estimate?.().catch(() => null)
+      if (!c || !est?.quota) return
+      let over = est.usage - est.quota * 0.8
+      if (over <= 0) return
+      l ??= await this.ledger(c)
+      for (const [path, e] of Object.entries(l).sort((a, b) => a[1].at - b[1].at)) {
+        if (over <= 0) break
+        if (this.keep.has(path)) continue
+        await c.delete(path)
+        delete l[path]
+        over -= e.size
+      }
+      await this.save(c, l)
+    },
+    async drop(path) {
+      const c = await this.cache()
+      if (!c || !(await c.delete(path))) return
+      const l = await this.ledger(c)
+      delete l[path]
+      await this.save(c, l)
+    },
+    async has(path) { const c = await this.cache(); return !!(c && await c.match(path)) },
+    async clear() { try { await caches.delete(`drv-data-${await drive.fingerprint()}`) } catch {} },
   },
   async exists(path) {
     if (this.nativeStore()) {
@@ -723,6 +799,7 @@ export const drive = {
   async rm(path) {
     const r = await this.xfer("DELETE", path)
     if (!r.ok && r.status !== 404) throw new Error(`DELETE ${path}: ${r.status}`)
+    if (path.startsWith("/o/")) this.data.drop(path).catch(() => {})
   },
   // `flags`: page-side state the shell's background tasks honour (seek: the photo-search opt-in).
   async publishDisk(entries, tomb = {}, flags = {}) {

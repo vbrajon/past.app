@@ -44,6 +44,9 @@ class FilesBridge(private val act: ExplorerActivity, private val done: (String, 
                     "tempPut" -> { tempPut(p); done(cbId, JSONObject().put("ok", true).toString(), null) }
                     "tempRm" -> { File(act.cacheDir, p.getString("id")).delete(); done(cbId, JSONObject().put("ok", true).toString(), null) }
                     "publishDisk" -> { DiskSession.save(act, p); done(cbId, JSONObject().put("ok", true).toString(), null) }
+                    "sessionForget" -> { DiskSession.forget(act); done(cbId, JSONObject().put("ok", true).toString(), null) }
+                    "backgroundGet" -> done(cbId, JSONObject().put("on", DiskSession.background(act)).toString(), null)
+                    "backgroundSet" -> { DiskSession.setBackground(act, p.getBoolean("on")); done(cbId, JSONObject().put("ok", true).toString(), null) }
                     "bgStart" -> {
                         val i = Intent(act, BackupService::class.java).putExtra("title", p.optString("title", "Backup in progress"))
                         if (Build.VERSION.SDK_INT >= 26) act.startForegroundService(i) else act.startService(i)
