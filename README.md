@@ -19,13 +19,13 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - [x] **DATA-02** - Storage fs, WebDAV, S3
 - [x] **DATA-03** - File encryption
 - [x] **DATA-04** - Native mobile file picker
-- [ ] **DATA-05** - Desktop mount, CLI; binary download pending
+- [ ] **DATA-05** - Desktop mount, CLI (`past.app/cli.sh`); `npm publish pastapp` pending
 - [x] **DATA-06** - Trash, history 30 days
 - --- SYNC ---
 - [x] **SYNC-01** - Phone backup, free space
 - [x] **SYNC-02** - Cross-device refresh
 - [x] **SYNC-03** - Takeout ZIP resumable, local or Google Drive
-- [ ] **SYNC-04** - Offline, local drive
+- [ ] **SYNC-04** - Offline, local drive; desktop: `past sync` mirror, `past backup` folder
 - [x] **SYNC-05** - Sharing links, passwords, device limits
 - [ ] **SYNC-06** - Collaboration
 - --- APPS ---
