@@ -178,7 +178,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
     // working-set changes, so the working set enumerates the whole drive. The anchor digests
     // the published entries; a snapshot of the last enumeration turns the next anchor
     // mismatch into didUpdate/didDeleteItems diffs instead of a full re-import.
-    // An enumeration first pulls the journal past the published version (DriveStore.pull): a Mac's
+    // An enumeration first pulls the journal past the published version (DriveStore.pull): another device's
     // write reaches Files on the next refresh with the app closed, not at the app's next tick.
     final class Enumerator: NSObject, NSFileProviderEnumerator {
         let parent: NSFileProviderItemIdentifier

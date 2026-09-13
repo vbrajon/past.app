@@ -3,21 +3,14 @@ import Foundation
 import os.log
 import LocalAuthentication
 import UniformTypeIdentifiers
-#if os(iOS)
 import UIKit
-#else
-import AppKit
-#endif
 
 final class FilesHost: NSObject {
     private static let log = Logger(subsystem: "com.vbrajon.drive", category: "bridge")
     var emit: (String, String?, String?) -> Void = { _, _, _ in }
     fileprivate var pendingPick: String?
-    private var pumped = false
     fileprivate var pendingImport: String?
-    #if os(iOS)
     private var bgTask = UIBackgroundTaskIdentifier.invalid
-    #endif
     private var fpPrimed = false // one unconditional signal per launch primes a freshly added domain
     private let defaults = UserDefaults.standard
 
@@ -95,21 +88,17 @@ final class FilesHost: NSObject {
                     if changed || !self.fpPrimed { self.signalFP(domain, origin: p["origin"] as? String ?? "") }
                     self.ok(cbId, ["ok": true])
                 case "bgStart":
-                    #if os(iOS)
                     DispatchQueue.main.async {
                         self.bgTask = UIApplication.shared.beginBackgroundTask(withName: p["title"] as? String) {
                             UIApplication.shared.endBackgroundTask(self.bgTask)
                             self.bgTask = .invalid
                         }
                     }
-                    #endif
                     self.ok(cbId, ["ok": true])
                 case "bgEnd":
-                    #if os(iOS)
                     DispatchQueue.main.async {
                         if self.bgTask != .invalid { UIApplication.shared.endBackgroundTask(self.bgTask); self.bgTask = .invalid }
                     }
-                    #endif
                     self.ok(cbId, ["ok": true])
                 case "deviceId":
                     self.ok(cbId, ["id": self.deviceId()])
@@ -131,47 +120,20 @@ final class FilesHost: NSObject {
                     DispatchQueue.main.async { self.pickZips(cbId: cbId) }
                 case "importRead":
                     let data = try Import.read(id: p["id"] as? String ?? "", offset: p["offset"] as? Int ?? 0, length: p["length"] as? Int ?? 0)
-                    #if os(macOS)
-                    Takeout.shared.touch() // the page is on the offered zip: a plan may take minutes
-                    #endif
                     self.ok(cbId, ["body": data.base64EncodedString()])
                 case "importStart":
                     Import.start(p["items"] as? [[String: Any]] ?? [])
                     self.ok(cbId, ["ok": true])
                 case "importState":
                     Import.resume() // a plan the last launch left unfinished
-                    var st = Import.state()
-                    #if os(macOS)
-                    // Takeout's run rides along: the page shows the recap, and keeps "Importing" up while `busy`. The first
-                    // call is the unlocked page: the queue left by the last run starts here, not under the Touch ID prompt.
-                    let takeout: [String: Any]? = DispatchQueue.main.sync {
-                        if !self.pumped { self.pumped = true; Takeout.shared.pump() }
-                        return Takeout.shared.rows.isEmpty ? nil : Takeout.shared.snapshot()
-                    }
-                    if let takeout { st = (st ?? [:]).merging(takeout) { a, _ in a } }
-                    #endif
-                    if let st { self.ok(cbId, st) } else { self.emit(cbId, "null", nil) } // JSONSerialization refuses a bare null
+                    if let st = Import.state() { self.ok(cbId, st) } else { self.emit(cbId, "null", nil) } // JSONSerialization refuses a bare null
                 case "importCancel":
-                    #if os(macOS)
-                    if p["all"] as? Bool == true { Import.cancel(); Takeout.shared.clear() } else { Import.clearIfFinished(); Takeout.shared.next(ok: true) }
-                    #else
-                    if p["all"] as? Bool == true { Import.cancel() } else { Import.clearIfFinished() }
-                    #endif
+                    Import.clearIfFinished()
                     self.ok(cbId, ["ok": true])
                 case "indexNow": // the page's "Index photos now": the shell's indexer, in the foreground, once
                     self.ok(cbId, ["started": Index.kick()])
                 case "indexState":
                     self.ok(cbId, Index.state)
-                #if os(macOS)
-                case "importLinks":
-                    self.ok(cbId, ["queued": Takeout.shared.add(p["urls"] as? [String] ?? [])])
-                case "takeoutNext":
-                    Takeout.shared.next(ok: p["ok"] as? Bool ?? true, why: p["why"] as? String, stats: p["stats"] as? [String: Int], id: p["id"] as? String)
-                    self.ok(cbId, ["ok": true])
-                case "takeoutPrefetch":
-                    Takeout.shared.prefetch()
-                    self.ok(cbId, ["ok": true])
-                #endif
                 default:
                     self.emit(cbId, nil, "unknown op: \(op)")
                 }
@@ -181,7 +143,6 @@ final class FilesHost: NSObject {
         }
     }
 
-    #if os(iOS)
     private func pickTree(cbId: String) {
         pendingPick = cbId
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
@@ -197,21 +158,6 @@ final class FilesHost: NSObject {
         picker.allowsMultipleSelection = true
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first { $0.isKeyWindow }?.rootViewController?.present(picker, animated: true)
     }
-    #else
-    private func panel(_ types: [UTType], dirs: Bool, cbId: String, _ then: @escaping ([URL]) -> Void) {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = dirs
-        panel.canChooseFiles = !dirs
-        panel.allowsMultipleSelection = !dirs
-        panel.allowedContentTypes = types
-        panel.begin { r in
-            if r == .OK, !panel.urls.isEmpty { then(panel.urls) } else { self.emit(cbId, nil, "cancelled") }
-        }
-    }
-    private func pickTree(cbId: String) { panel([.folder], dirs: true, cbId: cbId) { self.adoptTree($0[0], cbId: cbId) } }
-    // Takeout zips: copied into the app, the same as the iOS picker's copies.
-    private func pickZips(cbId: String) { panel([.zip], dirs: false, cbId: cbId) { urls in DispatchQueue.global().async { self.ok(cbId, Import.adopt(urls, copy: true)) } } }
-    #endif
 
     /// A picked folder becomes a sync tree: a security-scoped bookmark the extension can resolve too.
     fileprivate func adoptTree(_ url: URL, cbId: String?) {
@@ -301,13 +247,7 @@ final class FilesHost: NSObject {
     // (Secure Enclave enforces Face ID at read; re-enrollment invalidates the item).
     private static let sessionService = "com.vbrajon.drive.session"
     private static func sessionQuery() -> [String: Any] {
-        var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                kSecAttrService as String: sessionService,
-                                kSecAttrAccount as String: "unlock"]
-        #if os(macOS)
-        q[kSecUseDataProtectionKeychain as String] = true // access control needs the iOS-style keychain
-        #endif
-        return q
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: sessionService, kSecAttrAccount as String: "unlock"]
     }
     private static func sessionSave(_ p: [String: Any]) -> OSStatus {
         guard let code = p["code"] as? String,
@@ -372,12 +312,11 @@ final class FilesHost: NSObject {
     private func err(_ m: String) -> NSError { NSError(domain: "drive", code: 1, userInfo: [NSLocalizedDescriptionKey: m]) }
 }
 
-#if os(iOS)
 extension FilesHost: UIDocumentPickerDelegate {
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         if let cb = pendingImport {
             pendingImport = nil
-            DispatchQueue.global().async { self.ok(cb, Import.adopt(urls, copy: false)) }
+            DispatchQueue.global().async { self.ok(cb, Import.adopt(urls)) }
             return
         }
         let cbId = pendingPick; pendingPick = nil
@@ -391,4 +330,3 @@ extension FilesHost: UIDocumentPickerDelegate {
         emit(cbId ?? "", nil, "cancelled")
     }
 }
-#endif

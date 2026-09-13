@@ -2,15 +2,13 @@ import Compression
 import Foundation
 import os.log
 import UserNotifications
-#if os(iOS)
 import BackgroundTasks
 import UIKit
-#endif
 
 /// Takeout import, the shell's half. The page planned (www/apps/import-zip.js, `nativePlan`) and handed flat
 /// items — zip, entry offsets, destination, sidecar, twin hashes, the entry a new version supersedes. This
-/// inflates, seals, PUTs and journals each one like Backup: in the foreground right away (`kick`), then on iOS
-/// as a BGProcessingTask whenever the system lets the app run (a Mac app simply keeps running), a local
+/// inflates, seals, PUTs and journals each one like Backup: in the foreground right away (`kick`), then as a
+/// BGProcessingTask whenever the system lets the app run, a local
 /// notification at the end. plan.json is the checkpoint — one save per item, a killed run resumes at the next.
 /// Every rule stayed in the page.
 enum Import {
@@ -23,10 +21,8 @@ enum Import {
     }
     static var planFile: URL { dir.appendingPathComponent("plan.json") }
     private static let lock = NSLock()
-    private static var cancelled = false // pause: the task expired, the user cancelled — stop after this item
-    private static var dropped = false // the user cancelled: nothing is written back
+    private static var cancelled = false // pause: the task expired — stop after this item
 
-    #if os(iOS)
     static func register() {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: taskId, using: nil) { task in
             guard let task = task as? BGProcessingTask else { return }
@@ -46,19 +42,16 @@ enum Import {
         req.requiresNetworkConnectivity = true
         try? BGTaskScheduler.shared.submit(req)
     }
-    #endif
 
     // ---- bridge (Files.swift) ----
 
-    /// The picked zips become this batch; the previous one goes. iOS hands temp copies (moved), the Mac panel
-    /// the user's own files (copied).
-    static func adopt(_ urls: [URL], copy: Bool) -> [[String: Any]] {
+    /// The picked zips become this batch; the previous one goes. The picker hands temp copies: moved, not copied.
+    static func adopt(_ urls: [URL]) -> [[String: Any]] {
         clear()
         return urls.enumerated().compactMap { i, url in
             let id = "\(i)-\(url.lastPathComponent)"
             var dst = dir.appendingPathComponent(id)
-            let placed: Void? = copy ? (try? FileManager.default.copyItem(at: url, to: dst)) : (try? FileManager.default.moveItem(at: url, to: dst))
-            guard placed != nil else { return nil }
+            guard (try? FileManager.default.moveItem(at: url, to: dst)) != nil else { return nil }
             var v = URLResourceValues()
             v.isExcludedFromBackup = true
             try? dst.setResourceValues(v)
@@ -78,7 +71,6 @@ enum Import {
     /// so the workers never idle on a tail. An empty batch is a zip with nothing new: nothing to append.
     static func start(_ items: [[String: Any]]) {
         cancelled = false
-        dropped = false
         work.lock()
         var plan = load()?["items"] as? [[String: Any]] ?? []
         if plan.allSatisfy({ $0["done"] as? Bool == true }) { plan = [] } // a finished plan is over: the new one starts the count afresh
@@ -114,13 +106,6 @@ enum Import {
         kick()
     }
 
-    /// Stop: nothing is written back, the zips go.
-    static func cancel() {
-        cancelled = true
-        dropped = true
-        clear()
-        work.lock(); work.broadcast(); work.unlock()
-    }
     /// The page read the end: the finished plan goes, with its zips. A plan still running - a zip the shell just
     /// appended - stays, as does a zip offered but not yet planned.
     static func clearIfFinished() {
@@ -135,16 +120,10 @@ enum Import {
     /// Foreground run: the app is alive; the background grace period covers the user leaving mid-item.
     static func kick() {
         DispatchQueue.global().async {
-            #if os(iOS)
             var bg = UIBackgroundTaskIdentifier.invalid
             DispatchQueue.main.sync { bg = UIApplication.shared.beginBackgroundTask(withName: "import") { UIApplication.shared.endBackgroundTask(bg); bg = .invalid } }
             _ = run()
             DispatchQueue.main.async { if bg != .invalid { UIApplication.shared.endBackgroundTask(bg); bg = .invalid } }
-            #else
-            let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Takeout import")
-            _ = run()
-            ProcessInfo.processInfo.endActivity(activity)
-            #endif
         }
     }
 
@@ -342,7 +321,7 @@ enum Import {
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
     private static func save(_ plan: [String: Any]) {
-        guard !dropped, let data = try? JSONSerialization.data(withJSONObject: plan) else { return }
+        guard let data = try? JSONSerialization.data(withJSONObject: plan) else { return }
         try? data.write(to: planFile, options: .atomic)
     }
     private static func clear() { try? FileManager.default.removeItem(at: dir) }

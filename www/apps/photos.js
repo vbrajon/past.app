@@ -741,7 +741,7 @@ const seekReady = import("./seek.js").then((m) => {
   return seek
 }).catch(() => null)
 register("photos", app)
-// The iOS and Mac shells index natively (ios/Drive/Index.swift): the iPhone on the charger, the Mac while idle; the palette can start it now.
+// The iOS shell indexes natively (ios/Drive/Index.swift): the iPhone on the charger; the palette can start it now.
 // Progress is polled from the shell; the chunks it writes fold in through the usual sync kicks.
 function seekPending() {
   let n = 0

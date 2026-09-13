@@ -45,7 +45,7 @@ const drivePath = (p: string) => `/${p.replace(/^\/+|\/+$/g, "")}`
 
 async function serve() {
   const PORT = Number(process.env.PORT ?? 8090)
-  const ORIGINS = (process.env.ORIGINS ?? process.env.ORIGIN ?? `http://localhost:${PORT},https://localhost,https://drive.localhost`).split(",").map((s) => s.trim())
+  const ORIGINS = (process.env.ORIGINS ?? `http://localhost:${PORT},https://localhost,https://drive.localhost`).split(",").map((s) => s.trim())
   const store = openStore()
   const WWW = new URL("../", import.meta.url).pathname
   const MIME: Record<string, string> = {
@@ -486,17 +486,12 @@ switch (cmd) {
     let done = 0
     for (let at = 0; at < all.length; at += 512) {
       const slice = all.slice(at, at + 512)
-      const urls = await Promise.all(slice.map(([, e]) => drive.url("GET", `/o/${e.o}`)))
-      let i = 0
-      await Promise.all(Array.from({ length: 16 }, async () => {
-        while (i < slice.length) {
-          const n = i++
-          const r = await fetch(urls[n], { headers: { range: "bytes=0-0" } }).catch(() => null)
-          if (r?.status === 404) ghosts.push(slice[n])
-          done++
-          if (done % 250 === 0) process.stderr.write(`\r ${done}/${all.length} objects probed  `)
-        }
-      }))
+      await Promise.all(slice.map(([, e]) => drive.url("GET", `/o/${e.o}`))) // one POST /sign for the slice
+      await parallel(slice, 16, async (x) => {
+        const r = await fetch(await drive.url("GET", `/o/${x[1].o}`), { headers: { range: "bytes=0-0" } }).catch(() => null)
+        if (r?.status === 404) ghosts.push(x)
+        if (++done % 250 === 0) process.stderr.write(`\r ${done}/${all.length} objects probed  `)
+      })
     }
     process.stderr.write("\r")
     console.log(`${all.length} entries, ${ghosts.length} with no bytes`)

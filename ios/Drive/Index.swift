@@ -1,6 +1,4 @@
-#if os(iOS)
 import BackgroundTasks
-#endif
 import CoreML
 import Foundation
 import ImageIO
@@ -8,10 +6,9 @@ import Security
 import Vision
 import os.log
 
-/// Background photo indexing: the seek index (www/apps/seek.js) built natively by the shells. A WKWebView cannot hold
-/// the vision tower plus the thumb decode loop, so the iOS shell does it as a BGProcessingTask (on power, at iOS's
-/// discretion — typically overnight), the Mac shell on an NSBackgroundActivityScheduler while it runs, either on
-/// demand (`Index.kick`, the palette's "Index photos now"). Same bytes as the page would write: per photo five
+/// Background photo indexing: the seek index (www/apps/seek.js) built natively by the shell. A WKWebView cannot hold
+/// the vision tower plus the thumb decode loop, so the shell does it as a BGProcessingTask (on power, at iOS's
+/// discretion — typically overnight) or on demand (`Index.kick`, the palette's "Index photos now"). Same bytes as the page would write: per photo five
 /// SigLIP2 views (full + quadrants, SeekVision.mlpackage, tools/seek-vision-coreml.py) quantized to per-row int8
 /// into gzip+DRV1 `s/<key>` chunks, and Apple Vision's recognized text into `ocr/<key>` chunks; the page folds both
 /// at its next sync. Desktop browsers keep building the same index through seek.js: two writers, one format,
@@ -30,7 +27,6 @@ enum Index {
     private(set) static var state: [String: Any] = [:] // { indexed, pending, ocrPending, running, note } for the page
     private static var running = false
 
-    #if os(iOS)
     static func register() {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: taskId, using: nil) { task in
             schedule()
@@ -50,21 +46,8 @@ enum Index {
         req.requiresExternalPower = true // a model over the whole library: on the charger, never the battery
         try? BGTaskScheduler.shared.submit(req)
     }
-    #else
-    /// A Mac app keeps running: index a minute after launch, then every half hour while the system is idle enough.
-    private static let activity = NSBackgroundActivityScheduler(identifier: taskId)
-    static func register() {
-        activity.repeats = true
-        activity.interval = 1800
-        activity.tolerance = 600
-        activity.qualityOfService = .utility
-        // `shouldDefer` may only be asked while the block runs: `done` waits for the run, or fires now when one is on already.
-        activity.schedule { done in if !kick(shouldStop: { activity.shouldDefer }, finished: { done(.finished) }) { done(.finished) } }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 60) { _ = kick() }
-    }
-    #endif
 
-    /// A run outside the iOS task (the page asked, the Mac scheduler fired): one at a time, on a utility queue.
+    /// A run outside the task (the page asked): one at a time, on a utility queue.
     static func kick(shouldStop: @escaping () -> Bool = { false }, finished: @escaping () -> Void = {}) -> Bool {
         lock.lock(); defer { lock.unlock() }
         if running { return false }
