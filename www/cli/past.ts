@@ -8,6 +8,8 @@
 //   past mv <from> <to>          a file or a folder; `to` an existing folder = into it
 //   past sync <dir>              a local mirror of the drive, decrypted; run again for the changes. What Leaving promises
 //   past backup <dir> [prefix]   a local folder into the drive; run again for the new and changed files
+//   past import [zip|url…]       Takeout archives into the drive, photos and sidecars first, videos last (--no-videos: not at all).
+//                                No argument: waits for the bookmarklet (`past import --bookmarklet`) clicked on takeout.google.com
 //   past mount [dir]             the drive as a local WebDAV volume: Finder, Explorer, Nautilus. macOS mounts it at dir (a temp dir, removed on Ctrl-C).
 //                                Whole reads stay in ~/.cache/past, sealed: with the authorizer unreachable the volume still opens, read-only, on what is there
 //   past trash [--empty]         what waits in the trash (30 days); --empty deletes it for good
@@ -36,7 +38,7 @@ const SESSION = join(HOME, "session.json")
 drive.paused = () => false
 
 function usage(): never {
-  console.error("usage: past login <origin> <code> | ls [path] | get <path> [dest] | put <file> [path] | rm <path> | mv <from> <to> | sync <dir> | backup <dir> [prefix] | mount [dir]\n       past trash [--empty] | restore <path> | share <path> [password] [devices] | shares | unshare <sid> | fsck [--fix] | logout | serve")
+  console.error("usage: past login <origin> <code> | ls [path] | get <path> [dest] | put <file> [path] | rm <path> | mv <from> <to> | sync <dir> | backup <dir> [prefix] | mount [dir]\n       past import [zip|url…] [--no-videos] | import --bookmarklet | trash [--empty] | restore <path> | share <path> [password] [devices] | shares | unshare <sid> | fsck [--fix] | logout | serve")
   process.exit(2)
 }
 
@@ -210,17 +212,53 @@ async function parallel<T>(list: T[], n: number, fn: (x: T) => Promise<void>) {
 
 // Seal a stream to a temp file, PUT it as a fresh object: the `put` record to journal. Sealing before the upload
 // gives the store a Content-Length (a WebDAV box refuses chunked bodies) at the cost of the file's size on disk once.
-async function upload(body: ReadableStream<Uint8Array>, path: string, mtime: number) {
+async function putStream(path: string, body: ReadableStream<Uint8Array>) {
   const tmp = join(tmpdir(), `past-${crypto.randomUUID()}`)
   const w = Bun.file(tmp).writer()
   try {
     const { size, key, h } = await drive.sealStream(body, (b: Uint8Array) => { w.write(b) })
     await w.end()
-    const id = drive.randId()
-    const r = await drive.xfer("PUT", `/o/${id}`, Bun.file(tmp))
-    if (!r.ok) throw new Error(`PUT o/${id}: ${r.status}`)
-    return { op: "put", id, o: id, path, size, h, mtime, k: key }
+    const r = await drive.xfer("PUT", path, Bun.file(tmp))
+    if (!r.ok) throw new Error(`PUT ${path}: ${r.status}`)
+    return { size, k: key, h }
   } finally { unlinkSync(tmp) }
+}
+drive.putStream = putStream // the Takeout engine (apps/import-zip.js) seals through here: a video never sits in RAM
+async function upload(body: ReadableStream<Uint8Array>, path: string, mtime: number) {
+  const id = drive.randId()
+  const { size, k, h } = await putStream(`/o/${id}`, body)
+  return { op: "put", id, o: id, path, size, h, mtime, k }
+}
+
+// A Takeout archive by URL: the bookmarklet's signed link, read by Range like a local zip. The first request tells
+// whether the link works without the session and answers ranges (206): what selective reading depends on.
+async function urlZip(url: string, name: string) {
+  const r = await fetch(url, { headers: { range: "bytes=0-0" } })
+  await r.body?.cancel()
+  if (/accounts\.google\.com/.test(r.url)) throw new Error("the link needs the Google session: download the zip in the browser instead")
+  if (r.status !== 206) throw new Error(`no Range support (${r.status}): download the zip in the browser instead`)
+  const size = Number(r.headers.get("content-range")?.split("/")[1])
+  const file = name || r.headers.get("content-disposition")?.match(/filename="?([^";]+)/)?.[1] || new URL(url).pathname.split("/").pop() || "takeout.zip"
+  const slice = (a = 0, b = size) => ({
+    size: b - a,
+    stream: () => new ReadableStream<Uint8Array>({ async start(c) { const s = await fetch(url, { headers: { range: `bytes=${a}-${b - 1}` } }); if (s.status !== 206 || !s.body) { c.error(new Error(`GET ${file}: ${s.status}`)); return } for await (const x of s.body) c.enqueue(x); c.close() } }),
+    arrayBuffer: async () => { const s = await fetch(url, { headers: { range: `bytes=${a}-${b - 1}` } }); if (s.status !== 206) throw new Error(`GET ${file}: ${s.status}`); return s.arrayBuffer() },
+  })
+  return { name: file, size, slice }
+}
+
+const VIDEO = /\.(mov|mp4|m4v|avi|3gp|mkv|webm)$/i
+// Takeout zips into the drive: local files, or the bookmarklet's links. Photos, sidecars and Drive files first, videos
+// last (`--no-videos` leaves them for another run); what the drive has is skipped, so a killed run resumes.
+async function importTakeout(zips: { name: string; size: number; slice: (a?: number, b?: number) => unknown }[], videos: boolean) {
+  const { planTakeout, importTakeout } = await import("../apps/import-zip.js")
+  const plan = await planTakeout(drive, zips)
+  const items = plan.items.filter((it: { path: string }) => videos || !VIDEO.test(it.path)).sort((a: { path: string }, b: { path: string }) => Number(VIDEO.test(a.path)) - Number(VIDEO.test(b.path)))
+  const skipped = plan.items.length - items.length
+  console.error(`${zips.length} zip${zips.length === 1 ? "" : "s"}: ${items.length} to import, ${plan.present} already on the drive${skipped ? `, ${skipped} videos left for later` : ""}`)
+  const r = await importTakeout(drive, plan, { items, onProgress: ({ done, total, bytes, name }: { done: number; total: number; bytes: number; name: string }) => process.stderr.write(`\r${done}/${total} · ${pretty(bytes)} · ${name.split("/").pop()?.slice(0, 40).padEnd(40)}`) })
+  console.error(`\n${r.imported} imported · ${pretty(r.bytes)} in ${Math.round(r.seconds)} s${r.restored ? ` · ${r.restored} restored` : ""}${r.same ? ` · ${r.same} same bytes` : ""}${r.linked ? ` · ${r.linked} album links` : ""}${r.bundled ? ` · ${r.bundled} sidecar bundles` : ""}`)
+  for (const e of r.errors) console.error(`  ${e}`)
 }
 
 // A WebDAV server on the loopback, the drive decrypted on the way through: the OS's own client (Finder, the Windows
@@ -638,6 +676,46 @@ switch (cmd) {
     if (st.shares[sid]?.op !== "share") { console.error(`no such link: ${sid}`); process.exit(1) }
     await drive.unshare(sid)
     console.log(`${sid} revoked`)
+    break
+  }
+  // past import <zip|url>… [--no-videos]     Takeout archives, local or by link
+  // past import [--no-videos]                waits for the bookmarklet's links on 127.0.0.1:18092, then imports them
+  // past import --bookmarklet                the bookmarklet, as a javascript: URL to keep as a bookmark
+  case "import": {
+    if (args.includes("--bookmarklet")) {
+      const src = new Bun.Transpiler({ loader: "js", minifyWhitespace: true }).transformSync(readFileSync(new URL("./takeout.js", import.meta.url), "utf8"))
+      console.log(`javascript:${encodeURIComponent(src.trim())}`)
+      break
+    }
+    const videos = !args.includes("--no-videos")
+    const srcs = args.filter((a) => !a.startsWith("--"))
+    await open()
+    if (srcs.length) {
+      await importTakeout(await Promise.all(srcs.map((s) => /^https?:\/\//.test(s) ? urlZip(s, "") : Bun.file(s))), videos)
+      break
+    }
+    // The bookmarklet posts from https://takeout.google.com to this loopback: CORS plus the private-network preflight.
+    const cors = { "access-control-allow-origin": "https://takeout.google.com", "access-control-allow-methods": "POST", "access-control-allow-private-network": "true" }
+    const { promise, resolve } = Promise.withResolvers<{ url: string; name: string }[]>()
+    const server = Bun.serve({
+      port: 18092, hostname: "127.0.0.1",
+      async fetch(req) {
+        if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors })
+        if (req.method !== "POST") return new Response(null, { status: 405, headers: cors })
+        resolve(await req.json())
+        return new Response("ok", { headers: cors })
+      },
+    })
+    console.error("waiting for the bookmarklet on http://127.0.0.1:18092 (past import --bookmarklet prints it): open your export on takeout.google.com and click it")
+    const links = await promise
+    server.stop()
+    console.error(`${links.length} link${links.length === 1 ? "" : "s"} received`)
+    const zips = []
+    for (const l of links) {
+      try { zips.push(await urlZip(l.url, l.name)) }
+      catch (e) { console.error(`${l.name || l.url.slice(0, 60)}: ${e instanceof Error ? e.message : e}`) }
+    }
+    if (zips.length) await importTakeout(zips, videos)
     break
   }
   case "mount": await mount(args[0]); break
