@@ -163,5 +163,16 @@ test("import takeout: local zip photos first, then links by Range through the li
     expect((await past("get", "photos/2023/v.mp4", join(work, "v.mp4"))).exit).toBe(0)
     expect(Buffer.compare(readFileSync(join(work, "v.mp4")), video)).toBe(0)
     expect((await past("import", zip, "--plan")).out.trim()).toMatch(new RegExp(`^done +${zip}$`))
+    // Two parts, both starting with the same archive_browser.html at the same offset (as Takeout parts do), one imported
+    // and one not: --plan keeps them apart, with the album link the second one adds.
+    const d2 = join(dir, "p2"); mkdirSync(join(d2, "Takeout/Google Photos/Album X"), { recursive: true }); mkdirSync(join(d2, "Takeout/Google Photos/Photos from 2024"), { recursive: true })
+    writeFileSync(join(d2, "Takeout/archive_browser.html"), "<html>"); writeFileSync(join(dir, "Takeout/archive_browser.html"), "<html>")
+    const b = crypto.getRandomValues(new Uint8Array(2000))
+    writeFileSync(join(d2, "Takeout/Google Photos/Photos from 2024/b.jpg"), b); writeFileSync(join(d2, "Takeout/Google Photos/Album X/b.jpg"), b)
+    for (const at of [dir, d2]) expect(Bun.spawnSync(["zip", "-q", "-D", "-r", "part.zip", "Takeout/archive_browser.html", "Takeout"], { cwd: at }).exitCode).toBe(0)
+    const p1 = join(dir, "part.zip"), p2 = join(d2, "part.zip")
+    const lines = (await past("import", p1, p2, "--plan")).out.trim().split("\n")
+    expect(lines[0]).toMatch(new RegExp(`^missing 1 of 4 files \\(6 B\\), the sidecar bundle +${p1}$`)) // archive_browser.html is new to this zip name; the bundle is per zip
+    expect(lines[1]).toMatch(new RegExp(`^missing 2 of 3 files \\(2.0 KB\\), 1 album links, the sidecar bundle +${p2}$`))
   } finally { server.kill(); rmSync(dir, { recursive: true, force: true }) }
 })
