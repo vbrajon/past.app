@@ -164,7 +164,7 @@ export async function planTakeout(drv, blobs) {
       plan.push(a)
       photos.set(a.src, a)
     }
-    links.push({ e: a.e, name: a.name, path: `/Albums/${a.key.split("/")[1]}/${a.name}`, src: a.src, link: true })
+    links.push({ blob: a.blob, e: a.e, name: a.name, path: `/Albums/${a.key.split("/")[1]}/${a.name}`, src: a.src, link: true })
   }
   for (const it of plan) {
     const base = it.path

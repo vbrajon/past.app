@@ -258,8 +258,7 @@ async function importTakeout(zips: { name: string; size: number; slice: (a?: num
   console.error(`${zips.length} zip${zips.length === 1 ? "" : "s"}: ${items.length} to import, ${plan.present} already on the drive${skipped ? `, ${skipped} videos left for later` : ""}`)
   if (dry) { // per zip: media, album links and the sidecar bundle the drive lacks (by path and size, not by content). "done" = nothing left in it
     for (const z of zips) {
-      const listed = await zipList(z), key = (e: { name: string; lho: number }) => `${e.lho} ${e.name}`
-      const keys = new Set(listed.map(key)), mine = plan.items.filter((it: { e: { name: string; lho: number } }) => keys.has(key(it.e)))
+      const listed = await zipList(z), mine = plan.items.filter((it: { blob: unknown }) => it.blob === z)
       const media = mine.filter((it: { link?: boolean }) => !it.link), links = mine.length - media.length
       const bundle = plan.bundles.some((b: { blob: unknown }) => b.blob === z)
       const files = listed.filter((e: { name: string }) => !e.name.endsWith("/") && !/\.json$/i.test(e.name)).length
