@@ -143,6 +143,7 @@ test("import takeout: local zip photos first, then links by Range through the li
     expect(Buffer.compare(readFileSync(join(work, "a.jpg")), photo)).toBe(0)
     expect(statSync(join(work, "a.jpg")).mtimeMs).toBe(1690000000000)
     expect((await past("ls", "gdrive")).out.trim()).toBe("5 B  doc.txt")
+    expect((await past("import", zip, "--plan")).out.trim()).toBe(`1 of      3 to import    68.4 KB  ${zip}`) // the video; a.jpg and doc.txt are there, the .json is bundled
     // The listener: a Range-serving origin stands in for Google's signed link.
     const files = Bun.serve({ port: 0, fetch(req) {
       const f = Bun.file(zip), m = req.headers.get("range")?.match(/^bytes=(\d+)-(\d*)$/)
@@ -152,7 +153,7 @@ test("import takeout: local zip photos first, then links by Range through the li
     } })
     const run = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), "import"], { cwd: work, env: { ...process.env, XDG_CONFIG_HOME: cfg, XDG_CACHE_HOME: cache }, stdout: "pipe", stderr: "pipe" })
     while (true) { try { if ((await fetch("http://127.0.0.1:18092/", { method: "OPTIONS" })).status === 204) break } catch {} } // the listener binds within the spawn; a refused connect returns at once
-    const posted = await fetch("http://127.0.0.1:18092/", { method: "POST", body: JSON.stringify([{ url: `http://127.0.0.1:${files.port}/x`, name: "" }]) })
+    const posted = await fetch("http://127.0.0.1:18092/", { method: "POST", body: JSON.stringify([{ url: `http://127.0.0.1:${files.port}/x` }]) })
     expect([posted.status, posted.headers.get("access-control-allow-origin")]).toEqual([200, "https://takeout.google.com"])
     const err = await new Response(run.stderr).text()
     expect(await run.exited).toBe(0)
