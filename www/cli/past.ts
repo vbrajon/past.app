@@ -9,7 +9,7 @@
 //   past sync <dir>              a local mirror of the drive, decrypted; run again for the changes. What Leaving promises
 //   past backup <dir> [prefix]   a local folder into the drive; run again for the new and changed files
 //   past import [zip|url…]       Takeout archives into the drive, photos and sidecars first, videos last (--no-videos: not at all).
-//                                No argument: waits for the bookmarklet (`past import --bookmarklet`) clicked on takeout.google.com
+//                                --plan reads the directories only and says, per zip, what the drive still lacks. No argument: waits for the bookmarklet (`past import --bookmarklet`) clicked on takeout.google.com
 //   past mount [dir]             the drive as a local WebDAV volume: Finder, Explorer, Nautilus. macOS mounts it at dir (a temp dir, removed on Ctrl-C).
 //                                Whole reads stay in ~/.cache/past, sealed: with the authorizer unreachable the volume still opens, read-only, on what is there
 //   past trash [--empty]         what waits in the trash (30 days); --empty deletes it for good
@@ -38,7 +38,7 @@ const SESSION = join(HOME, "session.json")
 drive.paused = () => false
 
 function usage(): never {
-  console.error("usage: past login <origin> <code> | ls [path] | get <path> [dest] | put <file> [path] | rm <path> | mv <from> <to> | sync <dir> | backup <dir> [prefix] | mount [dir]\n       past import [zip|url…] [--no-videos] | import --bookmarklet | trash [--empty] | restore <path> | share <path> [password] [devices] | shares | unshare <sid> | fsck [--fix] | logout | serve")
+  console.error("usage: past login <origin> <code> | ls [path] | get <path> [dest] | put <file> [path] | rm <path> | mv <from> <to> | sync <dir> | backup <dir> [prefix] | mount [dir]\n       past import [zip|url…] [--no-videos] [--plan] | import --bookmarklet | trash [--empty] | restore <path> | share <path> [password] [devices] | shares | unshare <sid> | fsck [--fix] | logout | serve")
   process.exit(2)
 }
 
@@ -250,12 +250,20 @@ async function urlZip(url: string, name: string) {
 const VIDEO = /\.(mov|mp4|m4v|avi|3gp|mkv|webm)$/i
 // Takeout zips into the drive: local files, or the bookmarklet's links. Photos, sidecars and Drive files first, videos
 // last (`--no-videos` leaves them for another run); what the drive has is skipped, so a killed run resumes.
-async function importTakeout(zips: { name: string; size: number; slice: (a?: number, b?: number) => unknown }[], videos: boolean) {
-  const { planTakeout, importTakeout } = await import("../apps/import-zip.js")
+async function importTakeout(zips: { name: string; size: number; slice: (a?: number, b?: number) => unknown }[], { videos, plan: dry }: { videos: boolean; plan: boolean }) {
+  const { planTakeout, importTakeout, zipList } = await import("../apps/import-zip.js")
   const plan = await planTakeout(drive, zips)
   const items = plan.items.filter((it: { path: string }) => videos || !VIDEO.test(it.path)).sort((a: { path: string }, b: { path: string }) => Number(VIDEO.test(a.path)) - Number(VIDEO.test(b.path)))
   const skipped = plan.items.length - items.length
   console.error(`${zips.length} zip${zips.length === 1 ? "" : "s"}: ${items.length} to import, ${plan.present} already on the drive${skipped ? `, ${skipped} videos left for later` : ""}`)
+  if (dry) { // per zip: the files it holds, and how many the drive lacks - a run that stopped shows where
+    for (const z of zips) {
+      const todo = plan.items.filter((it: { blob: unknown; link?: boolean }) => it.blob === z && !it.link)
+      const files = (await zipList(z)).filter((e: { name: string }) => !e.name.endsWith("/") && !/\.json$/i.test(e.name)).length
+      console.log(`${String(todo.length).padStart(6)} of ${String(files).padStart(6)} to import  ${pretty(todo.reduce((s: number, it: { e: { size: number } }) => s + it.e.size, 0)).padStart(9)}  ${z.name}`)
+    }
+    return
+  }
   const r = await importTakeout(drive, plan, { items, onProgress: ({ done, total, bytes, name }: { done: number; total: number; bytes: number; name: string }) => process.stderr.write(`\r${done}/${total} · ${pretty(bytes)} · ${name.split("/").pop()?.slice(0, 40).padEnd(40)}`) })
   console.error(`\n${r.imported} imported · ${pretty(r.bytes)} in ${Math.round(r.seconds)} s${r.restored ? ` · ${r.restored} restored` : ""}${r.same ? ` · ${r.same} same bytes` : ""}${r.linked ? ` · ${r.linked} album links` : ""}${r.bundled ? ` · ${r.bundled} sidecar bundles` : ""}`)
   for (const e of r.errors) console.error(`  ${e}`)
@@ -687,16 +695,16 @@ switch (cmd) {
       console.log(`javascript:${encodeURIComponent(src.trim())}`)
       break
     }
-    const videos = !args.includes("--no-videos")
+    const opts = { videos: !args.includes("--no-videos"), plan: args.includes("--plan") }
     const srcs = args.filter((a) => !a.startsWith("--"))
     await open()
     if (srcs.length) {
-      await importTakeout(await Promise.all(srcs.map((s) => /^https?:\/\//.test(s) ? urlZip(s, "") : Bun.file(s))), videos)
+      await importTakeout(await Promise.all(srcs.map((s) => /^https?:\/\//.test(s) ? urlZip(s, "") : Bun.file(s))), opts)
       break
     }
     // The bookmarklet posts from https://takeout.google.com to this loopback: CORS plus the private-network preflight.
     const cors = { "access-control-allow-origin": "https://takeout.google.com", "access-control-allow-methods": "POST", "access-control-allow-private-network": "true" }
-    const { promise, resolve } = Promise.withResolvers<{ url: string; name: string }[]>()
+    const { promise, resolve } = Promise.withResolvers<{ url: string }[]>()
     const server = Bun.serve({
       port: 18092, hostname: "127.0.0.1",
       async fetch(req) {
@@ -712,10 +720,10 @@ switch (cmd) {
     console.error(`${links.length} link${links.length === 1 ? "" : "s"} received`)
     const zips = []
     for (const l of links) {
-      try { zips.push(await urlZip(l.url, l.name)) }
-      catch (e) { console.error(`${l.name || l.url.slice(0, 60)}: ${e instanceof Error ? e.message : e}`) }
+      try { zips.push(await urlZip(l.url, "")) }
+      catch (e) { console.error(`${l.url.slice(0, 60)}: ${e instanceof Error ? e.message : e}`) }
     }
-    if (zips.length) await importTakeout(zips, videos)
+    if (zips.length) await importTakeout(zips, opts)
     break
   }
   case "mount": await mount(args[0]); break
