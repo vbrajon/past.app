@@ -123,3 +123,43 @@ test("sync mirrors by object id, renames on mv, removes only its own files; back
   expect((await past("put", "hello.txt", "offline.txt")).exit).not.toBe(0)
   expect(existsSync(join(work, "a.txt"))).toBe(false)
 })
+
+// Takeout: a local zip, photos and sidecars before videos, `--no-videos` leaves them; then the bookmarklet's path: links
+// posted to the listener, the zip read by Range from a plain HTTP server, the videos this time. A killed run resumes.
+test("import takeout: local zip photos first, then links by Range through the listener", async () => {
+  const server = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), "serve"], { cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
+  while (true) { try { if ((await fetch(`${origin}/health`)).ok) break } catch {} }
+  const dir = mkdtempSync(join(tmpdir(), "takeout-"))
+  const photo = crypto.getRandomValues(new Uint8Array(3000)), video = crypto.getRandomValues(new Uint8Array(70000))
+  for (const [rel, bytes] of Object.entries({ "Takeout/Google Photos/Photos from 2023/a.jpg": photo, "Takeout/Google Photos/Photos from 2023/a.jpg.json": '{"photoTakenTime":{"timestamp":"1690000000"}}', "Takeout/Google Photos/Photos from 2023/v.mp4": video, "Takeout/Drive/doc.txt": "hello" })) {
+    mkdirSync(join(dir, rel, ".."), { recursive: true }); writeFileSync(join(dir, rel), bytes)
+  }
+  expect(Bun.spawnSync(["zip", "-r", "-q", "takeout.zip", "Takeout"], { cwd: dir }).exitCode).toBe(0)
+  const zip = join(dir, "takeout.zip")
+  try {
+    expect((await past("import", zip, "--no-videos")).err).toContain("2 to import, 0 already on the drive, 1 videos left for later")
+    expect((await past("ls", "photos/2023")).out.trim()).toBe("2.9 KB  a.jpg")
+    expect((await past("get", "photos/2023/a.jpg", join(work, "a.jpg"))).exit).toBe(0)
+    expect(Buffer.compare(readFileSync(join(work, "a.jpg")), photo)).toBe(0)
+    expect(statSync(join(work, "a.jpg")).mtimeMs).toBe(1690000000000)
+    expect((await past("ls", "gdrive")).out.trim()).toBe("5 B  doc.txt")
+    // The listener: a Range-serving origin stands in for Google's signed link.
+    const files = Bun.serve({ port: 0, fetch(req) {
+      const f = Bun.file(zip), m = req.headers.get("range")?.match(/^bytes=(\d+)-(\d*)$/)
+      if (!m) return new Response(f)
+      const a = Number(m[1]), b = m[2] ? Number(m[2]) + 1 : f.size
+      return new Response(f.slice(a, b), { status: 206, headers: { "content-range": `bytes ${a}-${b - 1}/${f.size}`, "content-disposition": 'attachment; filename="takeout-001.zip"' } })
+    } })
+    const run = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), "import"], { cwd: work, env: { ...process.env, XDG_CONFIG_HOME: cfg, XDG_CACHE_HOME: cache }, stdout: "pipe", stderr: "pipe" })
+    while (true) { try { if ((await fetch("http://127.0.0.1:18092/", { method: "OPTIONS" })).status === 204) break } catch {} } // the listener binds within the spawn; a refused connect returns at once
+    const posted = await fetch("http://127.0.0.1:18092/", { method: "POST", body: JSON.stringify([{ url: `http://127.0.0.1:${files.port}/x`, name: "" }]) })
+    expect([posted.status, posted.headers.get("access-control-allow-origin")]).toEqual([200, "https://takeout.google.com"])
+    const err = await new Response(run.stderr).text()
+    expect(await run.exited).toBe(0)
+    expect(err).toContain("1 link received")
+    expect(err).toContain("1 to import, 2 already on the drive") // the video; photo and doc are there
+    files.stop()
+    expect((await past("get", "photos/2023/v.mp4", join(work, "v.mp4"))).exit).toBe(0)
+    expect(Buffer.compare(readFileSync(join(work, "v.mp4")), video)).toBe(0)
+  } finally { server.kill(); rmSync(dir, { recursive: true, force: true }) }
+})

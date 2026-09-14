@@ -98,12 +98,16 @@ async function sidecarMeta(blob, e) {
   } catch { return {} }
 }
 
-// ---- DRV1 seal from a stream: sealed 64 KiB chunks become Blob parts, so a multi-GB video never lives in
-// memory (browsers spill big Blobs to disk). The same pass yields `h`, the plaintext sha-256 ----
-async function sealStream(drv, stream) {
+// ---- DRV1 seal from a stream, then PUT. In a browser the sealed 64 KiB chunks become Blob parts (big Blobs spill
+// to disk), so a multi-GB video never lives in memory; a runtime whose Blobs stay in RAM (the CLI under Bun) hands
+// `drv.putStream` instead, sealing to a file. The same pass yields `h`, the plaintext sha-256 ----
+async function putStream(drv, path, stream) {
+  if (drv.putStream) return drv.putStream(path, stream)
   const parts = []
   const { size, key, h } = await drv.sealStream(stream, (bytes) => { parts.push(bytes) })
-  return { sealed: new Blob(parts), size, k: key, h }
+  const r = await drv.xfer("PUT", path, new Blob(parts))
+  if (!r.ok) throw new Error(`PUT ${path}: ${r.status}`)
+  return { size, k: key, h }
 }
 async function hashStream(drv, stream) {
   const hash = drv.sha256()
@@ -194,10 +198,8 @@ export async function putBundles(drv, plan) {
       lines.push(JSON.stringify({ name: e.name, json }))
     }
     const plain = new TextEncoder().encode(lines.join("\n"))
-    const { sealed, size, k, h } = await sealStream(drv, new Blob([plain]).stream())
     const id = drv.randId()
-    const r = await drv.xfer("PUT", `/o/${id}`, sealed)
-    if (!r.ok) throw new Error(`PUT ${b.path}: ${r.status}`)
+    const { size, k, h } = await putStream(drv, `/o/${id}`, new Blob([plain]).stream())
     await drv.journal({ op: "put", id, o: id, path: b.path, size, h, mtime: b.blob.lastModified ?? Date.now(), k })
     n++
   }
@@ -229,10 +231,8 @@ export async function importTakeout(drv, plan, { items = plan.items, parallel = 
       } else {
         const s = it.meta ? null : it.key && sidecar(it)
         const meta = it.meta ?? (s ? await sidecarMeta(s.blob, s.e) : {})
-        const { sealed, size, k, h } = await sealStream(drv, await zipStream(blob, e))
         const id = drv.randId()
-        const r = await drv.xfer("PUT", `/o/${id}`, sealed)
-        if (!r.ok) throw new Error(`PUT: ${r.status}`)
+        const { size, k, h } = await putStream(drv, `/o/${id}`, await zipStream(blob, e))
         const old = byPath.get(path)
         if (old) await drv.journal({ op: "rm", id: old.id })
         const rec = { op: "put", id, o: id, path, size, h, mtime: meta.t ?? e.mtime, k, ...meta }
