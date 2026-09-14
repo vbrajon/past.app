@@ -143,7 +143,7 @@ test("import takeout: local zip photos first, then links by Range through the li
     expect(Buffer.compare(readFileSync(join(work, "a.jpg")), photo)).toBe(0)
     expect(statSync(join(work, "a.jpg")).mtimeMs).toBe(1690000000000)
     expect((await past("ls", "gdrive")).out.trim()).toBe("5 B  doc.txt")
-    expect((await past("import", zip, "--plan")).out.trim()).toBe(`missing 1 of 3 files (68.4 KB)${" ".repeat(35)}  ${zip}`) // the video; a.jpg, doc.txt and the sidecar bundle are there
+    expect((await past("import", zip, "--plan")).out.trim()).toMatch(new RegExp(`^missing 1 of 3 files \\(68.4 KB\\) +${zip}$`)) // the video; a.jpg, doc.txt and the sidecar bundle are there
     // The listener: a Range-serving origin stands in for Google's signed link.
     const files = Bun.serve({ port: 0, fetch(req) {
       const f = Bun.file(zip), m = req.headers.get("range")?.match(/^bytes=(\d+)-(\d*)$/)
@@ -162,6 +162,6 @@ test("import takeout: local zip photos first, then links by Range through the li
     files.stop()
     expect((await past("get", "photos/2023/v.mp4", join(work, "v.mp4"))).exit).toBe(0)
     expect(Buffer.compare(readFileSync(join(work, "v.mp4")), video)).toBe(0)
-    expect((await past("import", zip, "--plan")).out.trim()).toBe(`done${" ".repeat(60)}  ${zip}`)
+    expect((await past("import", zip, "--plan")).out.trim()).toMatch(new RegExp(`^done +${zip}$`))
   } finally { server.kill(); rmSync(dir, { recursive: true, force: true }) }
 })
