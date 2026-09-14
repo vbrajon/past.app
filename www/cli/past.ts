@@ -256,11 +256,15 @@ async function importTakeout(zips: { name: string; size: number; slice: (a?: num
   const items = plan.items.filter((it: { path: string }) => videos || !VIDEO.test(it.path)).sort((a: { path: string }, b: { path: string }) => Number(VIDEO.test(a.path)) - Number(VIDEO.test(b.path)))
   const skipped = plan.items.length - items.length
   console.error(`${zips.length} zip${zips.length === 1 ? "" : "s"}: ${items.length} to import, ${plan.present} already on the drive${skipped ? `, ${skipped} videos left for later` : ""}`)
-  if (dry) { // per zip: the files it holds, and how many the drive lacks - a run that stopped shows where
+  if (dry) { // per zip: media, album links and the sidecar bundle the drive lacks (by path and size, not by content). "done" = nothing left in it
     for (const z of zips) {
-      const todo = plan.items.filter((it: { blob: unknown; link?: boolean }) => it.blob === z && !it.link)
-      const files = (await zipList(z)).filter((e: { name: string }) => !e.name.endsWith("/") && !/\.json$/i.test(e.name)).length
-      console.log(`${String(todo.length).padStart(6)} of ${String(files).padStart(6)} to import  ${pretty(todo.reduce((s: number, it: { e: { size: number } }) => s + it.e.size, 0)).padStart(9)}  ${z.name}`)
+      const listed = await zipList(z), key = (e: { name: string; lho: number }) => `${e.lho} ${e.name}`
+      const keys = new Set(listed.map(key)), mine = plan.items.filter((it: { e: { name: string; lho: number } }) => keys.has(key(it.e)))
+      const media = mine.filter((it: { link?: boolean }) => !it.link), links = mine.length - media.length
+      const bundle = plan.bundles.some((b: { blob: unknown }) => b.blob === z)
+      const files = listed.filter((e: { name: string }) => !e.name.endsWith("/") && !/\.json$/i.test(e.name)).length
+      const what = [media.length && `${media.length} of ${files} files (${pretty(media.reduce((s: number, it: { e: { size: number } }) => s + it.e.size, 0))})`, links && `${links} album links`, bundle && "the sidecar bundle"].filter(Boolean)
+      console.log(`${(what.length ? `missing ${what.join(", ")}` : "done").padEnd(64)}  ${z.name}`)
     }
     return
   }
