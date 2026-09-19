@@ -219,7 +219,9 @@ export async function putBundles(drv, plan, onBundle = () => {}) {
 // The bundles come first because they are what the zip can never be asked for twice: an import of 300 GB is hours
 // long and may be stopped (a killed run, an expired session), and everything Google said about the export must
 // already be on the drive when it is. They cost a few MB against hours of media. The web path does the same.
-export async function importTakeout(drv, plan, { items = plan.items, parallel = 4, onProgress = () => {}, onBundle = () => {} } = {}) {
+// `thumb(id, name, stream)` — a runtime that can make a thumbnail (the CLI: sips, ffmpeg) gets the plaintext a second
+// time, teed, and answers { ph, tk } once t/<id> is on the store; the record carries both, as a web import's does.
+export async function importTakeout(drv, plan, { items = plan.items, parallel = 4, onProgress = () => {}, onBundle = () => {}, thumb = null } = {}) {
   const { sidecar, byPath } = plan
   // name:size → record of the year entry, on the drive or written in this run: what a link copies
   const sources = new Map([...plan.photos].filter(([, v]) => !v.e).map(([ns, e]) => [ns, e]))
@@ -244,10 +246,12 @@ export async function importTakeout(drv, plan, { items = plan.items, parallel = 
         const s = it.meta ? null : it.key && sidecar(it)
         const meta = it.meta ?? (s ? await sidecarMeta(s.blob, s.e) : {})
         const id = drv.randId()
-        const { size, k, h } = await putStream(drv, `/o/${id}`, await zipStream(blob, e))
+        let src = await zipStream(blob, e), th = null
+        if (thumb && MEDIA.test(path)) { const [a, b] = src.tee(); src = a; th = thumb(id, path, b).catch(() => null) }
+        const { size, k, h } = await putStream(drv, `/o/${id}`, src)
         const old = byPath.get(path)
         if (old) await drv.journal({ op: "rm", id: old.id })
-        const rec = { op: "put", id, o: id, path, size, h, mtime: meta.t ?? e.mtime, k, ...meta }
+        const rec = { op: "put", id, o: id, path, size, h, mtime: meta.t ?? e.mtime, k, ...meta, ...(await th) }
         await drv.journal(rec)
         byPath.set(path, rec)
         if (it.src) sources.set(it.src, rec)
