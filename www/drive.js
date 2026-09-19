@@ -12,7 +12,7 @@ if (typeof localStorage === "undefined") {
 }
 
 // Authorizer client: passkey (PRF) → master key → DRV1 + store.
-// S3: presigned URLs. fs: same-origin /o/. webdav: shell bridge (Mac off) or /o/.
+// S3: presigned URLs. fs: same-origin /o/. webdav: the shells' store bridge, or /o/.
 //
 // Substrate sections (§), coupled ONLY through token/mk/storeInfo:
 //   § session, § passkey ceremonies, § recovery — produce token + mk
