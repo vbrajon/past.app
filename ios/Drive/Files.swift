@@ -11,7 +11,8 @@ final class FilesHost: NSObject {
     fileprivate var pendingPick: String?
     fileprivate var pendingImport: String?
     private var bgTask = UIBackgroundTaskIdentifier.invalid
-    private var fpPrimed = false // one unconditional signal per launch primes a freshly added domain
+    private var fpPrimed = false // one unconditional signal per launch
+    private var fpAdded = false // the domain, added on this launch's first publish
     private let defaults = UserDefaults.standard
 
     func handle(op: String, json: String, cbId: String) {
@@ -65,8 +66,7 @@ final class FilesHost: NSObject {
                         log.notice("publishDisk: origin \(was, privacy: .public) → \(now, privacy: .public): domain reset")
                         try? FileManager.default.removeItem(at: DiskSession.fpSnapshot)
                         DiskSession.save(p)
-                        self.defaults.removeObject(forKey: "fpOrigin")
-                        NSFileProviderManager.remove(domain) { _ in NSFileProviderManager.add(domain) { _ in self.signalFP(domain, origin: now) } }
+                        NSFileProviderManager.remove(domain) { _ in self.fpAdded = false; self.signalFP(domain) }
                         self.ok(cbId, ["ok": true])
                         return
                     }
@@ -85,7 +85,7 @@ final class FilesHost: NSObject {
                     DiskSession.save(p)
                     let tops = Set(new.values.compactMap { (($0 as? [String: Any])?["path"] as? String)?.split(separator: "/").first.map(String.init) })
                     log.notice("publishDisk: \(new.count) entries, top=\(tops.sorted().joined(separator: ","), privacy: .public), changed=\(changed)")
-                    if changed || !self.fpPrimed { self.signalFP(domain, origin: p["origin"] as? String ?? "") }
+                    if changed || !self.fpPrimed { self.signalFP(domain) }
                     self.ok(cbId, ["ok": true])
                 case "bgStart":
                     DispatchQueue.main.async {
@@ -281,24 +281,33 @@ final class FilesHost: NSObject {
         }
     }
 
-    // Wake the Files replica. Right after install or a reset the domain is still registering:
-    // the manager is nil or the signal fails, and publishDisk only recurs on a journal change —
-    // so retry here until it lands. A domain that never saw this origin gets one full reimport:
-    // fileproviderd may have enumerated it before the first publish and hold that as the truth.
-    private func signalFP(_ domain: NSFileProviderDomain, origin: String, attempt: Int = 0) {
+    // Wake the Files replica. The domain exists only once a session does: added here, on the first
+    // publish of a launch, never at app start — fileproviderd enumerates a domain as soon as it is
+    // added, and with no session in the app group (every fresh install) it records "Past is empty"
+    // as the truth and sits on it. One-shot `fpReset2`: a domain an older build enumerated empty goes
+    // with its replica. Right after an add the manager is nil or the signal fails, and publishDisk
+    // only recurs on a journal change — so retry here until it lands. No reimport: a domain is
+    // recreated whenever its drive changes (the origin branch of publishDisk), never diffed across drives.
+    private func signalFP(_ domain: NSFileProviderDomain, attempt: Int = 0) {
         let log = Logger(subsystem: "com.vbrajon.drive", category: "fp")
-        let retry = { if attempt < 8 { DispatchQueue.global().asyncAfter(deadline: .now() + 2) { self.signalFP(domain, origin: origin, attempt: attempt + 1) } } }
+        let retry = { if attempt < 8 { DispatchQueue.global().asyncAfter(deadline: .now() + 2) { self.signalFP(domain, attempt: attempt + 1) } } }
+        if !fpAdded {
+            fpAdded = true
+            let add = {
+                NSFileProviderManager.add(domain) { err in
+                    if let err { log.notice("add: \((err as NSError).domain, privacy: .public) \((err as NSError).code) \(err.localizedDescription, privacy: .public)"); self.fpAdded = false; return retry() }
+                    self.signalFP(domain, attempt: attempt)
+                }
+            }
+            if defaults.bool(forKey: "fpReset2") { add() } else { NSFileProviderManager.remove(domain) { _ in self.defaults.set(true, forKey: "fpReset2"); add() } }
+            return
+        }
         guard let mgr = NSFileProviderManager(for: domain) else { log.notice("signal: no manager yet (\(attempt))"); return retry() }
+        mgr.signalErrorResolved(NSFileProviderError(.notAuthenticated)) { _ in }
         mgr.signalEnumerator(for: .workingSet) { err in
             if let err { log.notice("signal workingSet failed (\(attempt)): \(err.localizedDescription, privacy: .public)"); return retry() }
             self.fpPrimed = true
             mgr.signalEnumerator(for: .rootContainer) { _ in }
-            if self.defaults.string(forKey: "fpOrigin") != origin {
-                mgr.reimportItems(below: .rootContainer) { err in
-                    log.notice("reimport for \(origin, privacy: .public): \(err?.localizedDescription ?? "ok", privacy: .public)")
-                    if err == nil { self.defaults.set(origin, forKey: "fpOrigin") }
-                }
-            }
         }
     }
     private func ok(_ cbId: String, _ obj: Any) {

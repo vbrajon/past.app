@@ -27,6 +27,8 @@ export type Plan = { sub: string; customer: string }
 export type Invite = { at: number; handle?: string }
 export type Household = { plan: Plan | null; payer: string | null; members: string[]; invites: Record<string, Invite>; ended: number | null }
 const USAGE_MS = 24 * 3600_000
+const DIRS_PER_STEP = 8 // PROPFINDs per alarm, well under the invocation's subrequest cap
+type Measure = { queue: string[]; bytes: number; files: number; at: number } // a walk in progress
 export const CLAIM_MS = 7 * 86400_000
 export const GRACE_MS = 14 * 86400_000 // subscription over → read-only this long, then the bytes go
 export const MEMBERS_MAX = 9 // the payer and nine more: "up to ten people"
@@ -194,15 +196,34 @@ export class Authz extends DurableObject<Env> {
     for (const [t, inv] of Object.entries(invites)) if (inv.handle === handle) delete invites[t]
     await this.ctx.storage.put({ invites, members })
   }
-  // Bytes and files on the sub-account, measured at most once a day unless asked fresh: one walk, no client trust.
+  // Bytes and files on the sub-account, measured at most once a day: a walk of the box, no client trust. A walk is
+  // one PROPFIND per directory and a drive has dozens — more than one invocation may make — so it runs under the alarm,
+  // DIRS_PER_STEP directories a step, its queue and its tally in storage (`measure`); the figure lands as `usage` when
+  // the queue is empty. `usage()` answers what is in hand and starts a walk when it is stale or asked `fresh`.
   async usage(fresh = false): Promise<Usage | null> {
     const p = await this.ctx.storage.get<Placement>("placement")
     if (!p) return null
-    const cached = await this.ctx.storage.get<Usage>("usage")
-    if (cached && !fresh && Date.now() - cached.at < USAGE_MS) return cached
-    const u: Usage = { bytes: 0, files: 0, at: Date.now() }
-    for (const e of await webdavStore({ ...p, info: { kind: "fs" } }).list("")) { u.bytes += e.size; u.files++ }
-    await this.ctx.storage.put("usage", u)
-    return u
+    const cached = (await this.ctx.storage.get<Usage>("usage")) ?? null
+    const stale = !cached || Date.now() - cached.at >= USAGE_MS
+    if ((fresh || stale) && !(await this.ctx.storage.get<Measure>("measure"))) {
+      await this.ctx.storage.put("measure", { queue: [""], bytes: 0, files: 0, at: Date.now() } satisfies Measure)
+      await this.ctx.storage.setAlarm(Date.now())
+    }
+    return cached
+  }
+  async alarm(): Promise<void> {
+    const [p, m] = await Promise.all([this.ctx.storage.get<Placement>("placement"), this.ctx.storage.get<Measure>("measure")])
+    if (!p || !m) return
+    const store = webdavStore({ ...p, info: { kind: "fs" } })
+    try {
+      for (let i = 0; i < DIRS_PER_STEP && m.queue.length; i++) {
+        const { files, dirs } = await store.step(m.queue.pop()!)
+        for (const e of files) { m.bytes += e.size; m.files++ }
+        m.queue.push(...dirs)
+      }
+    } catch { await this.ctx.storage.delete("measure"); return } // the box did not answer: the next stale read asks again
+    if (m.queue.length) { await this.ctx.storage.put("measure", m); await this.ctx.storage.setAlarm(Date.now() + 100); return }
+    await this.ctx.storage.put("usage", { bytes: m.bytes, files: m.files, at: m.at } satisfies Usage)
+    await this.ctx.storage.delete("measure")
   }
 }

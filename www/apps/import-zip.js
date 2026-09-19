@@ -187,27 +187,39 @@ export async function planTakeout(drv, blobs) {
 // file's origin folder (album, WhatsApp Images, Photos from YYYY) and size; then one line per JSON in Google
 // Photos, `{ name, json }` — sidecars with their people, description, device, views, and each album's
 // metadata.json. A later pass (a tool, a meta record) can mine them; the records stay lean.
-export async function putBundles(drv, plan) {
+// Read many at a time: a sidecar is a few hundred bytes, so over a signed link the cost is the round trip and
+// nothing else. Serially, an export's 26 000 of them take an hour before the first photo moves (measured: 2 000
+// at 60 ms = 246 s); sixteen in flight make that minutes. Order is kept — the bundle reads like the zip.
+const SIDECARS = 16
+export async function putBundles(drv, plan, onBundle = () => {}) {
   let n = 0
   for (const b of plan.bundles) {
     const lines = [JSON.stringify({ zip: b.blob.name, size: b.blob.size, files: b.listed.filter((e) => !e.name.endsWith("/")).map((e) => [e.name, e.size, e.mtime]) })]
-    for (const e of b.jsons) {
+    const read = async (e) => {
       const text = await new Response(await zipStream(b.blob, e)).text()
-      let json
-      try { json = JSON.parse(text) } catch { json = { raw: text } }
-      lines.push(JSON.stringify({ name: e.name, json }))
+      try { return JSON.stringify({ name: e.name, json: JSON.parse(text) }) } catch { return JSON.stringify({ name: e.name, json: { raw: text } }) }
     }
+    const rows = new Array(b.jsons.length)
+    let next = 0, got = 0 // sixteen in flight finish out of order: the index claimed would make the count go backwards
+    await Promise.all(Array.from({ length: Math.min(SIDECARS, b.jsons.length) }, async () => {
+      while (next < b.jsons.length) { const i = next++; rows[i] = await read(b.jsons[i]); onBundle({ done: n, total: plan.bundles.length, name: b.path, read: ++got, sidecars: b.jsons.length }) }
+    }))
+    lines.push(...rows)
     const plain = new TextEncoder().encode(lines.join("\n"))
     const id = drv.randId()
     const { size, k, h } = await putStream(drv, `/o/${id}`, new Blob([plain]).stream())
     await drv.journal({ op: "put", id, o: id, path: b.path, size, h, mtime: b.blob.lastModified ?? Date.now(), k })
     n++
+    onBundle({ done: n, total: plan.bundles.length, name: b.path, read: b.jsons.length, sidecars: b.jsons.length, written: true })
   }
   return n
 }
 
-// ---- import: pool the uploads over `items` (default: the whole plan), then write the links ----
-export async function importTakeout(drv, plan, { items = plan.items, parallel = 4, onProgress = () => {} } = {}) {
+// ---- import: the bundles first, then the uploads pooled over `items`, then the links ----
+// The bundles come first because they are what the zip can never be asked for twice: an import of 300 GB is hours
+// long and may be stopped (a killed run, an expired session), and everything Google said about the export must
+// already be on the drive when it is. They cost a few MB against hours of media. The web path does the same.
+export async function importTakeout(drv, plan, { items = plan.items, parallel = 4, onProgress = () => {}, onBundle = () => {} } = {}) {
   const { sidecar, byPath } = plan
   // name:size → record of the year entry, on the drive or written in this run: what a link copies
   const sources = new Map([...plan.photos].filter(([, v]) => !v.e).map(([ns, e]) => [ns, e]))
@@ -242,10 +254,13 @@ export async function importTakeout(drv, plan, { items = plan.items, parallel = 
         bytes += size
       }
     } catch (err) {
+      if (err.fatal) throw err // the source is gone (an expired session): 20 000 items failing one by one is not a result
       errors.push(`${e.name}: ${err.message}`)
     }
     step(e.name)
   }
+  let bundled = 0
+  try { bundled = await putBundles(drv, plan, onBundle) } catch (err) { errors.push(`sidecars: ${err.message}`) }
   const uploads = items.filter((it) => !it.link)
   let next = 0
   await Promise.all(Array.from({ length: Math.min(parallel, uploads.length) }, async () => {
@@ -258,8 +273,6 @@ export async function importTakeout(drv, plan, { items = plan.items, parallel = 
     else errors.push(`${it.path}: its photo was not imported`)
     step(it.path)
   }
-  let bundled = 0
-  try { bundled = await putBundles(drv, plan) } catch (err) { errors.push(`sidecars: ${err.message}`) }
   return { imported: done - errors.length - restored - same - linked, restored, same, linked, bundled, errors, bytes, seconds: (Date.now() - t0) / 1000 }
 }
 

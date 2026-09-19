@@ -22,7 +22,7 @@ targets:
       path: Drive/Info.plist
       properties:
         CFBundleDisplayName: Past
-        UILaunchScreen: {}
+        UILaunchScreen: { UIColorName: LaunchBackground }
         NSPhotoLibraryUsageDescription: Encrypted backup of your photos to your drive, and verified local space freeing.
         NSFaceIDUsageDescription: Unlock your drive.
         NSAppTransportSecurity:

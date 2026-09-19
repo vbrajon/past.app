@@ -218,7 +218,10 @@ export function playStream(video, { path, size, k, signal, onProgress }) {
         info = await moov
         if (stopped || buffers.size) return pump()
         tracks = info && playableTracks(info)
-        if (!tracks) return fail(Object.assign(new Error("unsupported codec"), { fallback: true }))
+        if (!tracks) return fail(Object.assign(new Error(`unsupported codec: ${info ? info.tracks.map((t) => t.codec).join(" ") : "no moov"}`), { fallback: true }))
+        // WebKit's MediaSource ignores the track's matrix and the remux hands every browser an unrotated track: the
+        // element turns instead (app.css). A poster would turn with it — the still beneath the player stands in.
+        if (info.rotation) { video.dataset.rotate = info.rotation; video.removeAttribute("poster") }
         if (ms.readyState !== "open") {
           if (reattached) return fail(Object.assign(new Error("media source closed"), { fallback: true }))
           reattached = true

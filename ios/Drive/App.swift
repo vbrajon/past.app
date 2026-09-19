@@ -27,7 +27,7 @@ enum Drive {
 }
 let driveBg = UIColor { t in
     t.userInterfaceStyle == .dark
-        ? UIColor(red: 12/255, green: 12/255, blue: 11/255, alpha: 1)
+        ? UIColor.black
         : UIColor(red: 239/255, green: 236/255, blue: 230/255, alpha: 1)
 }
 
@@ -35,19 +35,8 @@ let driveBg = UIColor { t in
 struct DriveApp: App {
     @Environment(\.scenePhase) private var phase
     init() {
-        let keep = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("drive"), displayName: "Past")
         NSFileProviderManager.remove(NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("disk"), displayName: "Drive")) { _ in }
-        // One-shot: drop the replica + job queue poisoned by pre-pagination extension builds
-        // (stale delete/fetch jobs kept the domain in a permanent sync-error state).
-        if !UserDefaults.standard.bool(forKey: "fpReset1") {
-            NSFileProviderManager.remove(keep) { _ in
-                NSFileProviderManager.add(keep) { err in
-                    if err == nil { UserDefaults.standard.set(true, forKey: "fpReset1") }
-                }
-            }
-        } else {
-            NSFileProviderManager.add(keep) { _ in }
-        }
+        // The Files domain is not added here: FilesHost.signalFP adds it on the first publishDisk, once a session exists.
         Backup.register()
         Import.register()
         Index.register()
@@ -78,50 +67,26 @@ struct WebShell: UIViewRepresentable {
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.applicationNameForUserAgent = "DriveShell"
+        // Service workers run only for app-bound domains (WKAppBoundDomains): sw.js keeps the page and
+        // its modules on the device, so a killed app reopens offline. Bridges stay on those domains too.
+        config.limitsNavigationsToAppBoundDomains = true
         config.userContentController.add(context.coordinator, name: "webauthn")
         config.userContentController.add(context.coordinator, name: "photos")
         config.userContentController.add(context.coordinator, name: "store")
         config.userContentController.add(context.coordinator, name: "files")
-        config.userContentController.add(context.coordinator, name: "diag")
-        config.userContentController.addUserScript(WKUserScript(source: """
-        (() => {
-          const send = (m) => { try { webkit.messageHandlers.diag.postMessage({ id: "diag", msg: String(m).slice(0, 400) }) } catch {} };
-          addEventListener("error", (e) => send("error " + (e.message || "") + " @" + (e.filename || "") + ":" + (e.lineno || "")), true);
-          addEventListener("unhandledrejection", (e) => send("reject " + (e.reason && (e.reason.stack || e.reason.message) || e.reason)));
-          addEventListener("pagehide", () => send("pagehide"));
-          const ce = console.error.bind(console); console.error = (...a) => { send("console " + a.join(" ")); ce(...a) };
-          const on = (v) => {
-            if (v.__diag) return; v.__diag = 1;
-            for (const t of ["error", "stalled", "waiting", "emptied", "abort", "ended", "loadedmetadata"])
-              v.addEventListener(t, () => send("video " + t + " err=" + (v.error && v.error.code) + " t=" + v.currentTime.toFixed(1) + " net=" + v.networkState + " ready=" + v.readyState));
-          };
-          new MutationObserver(() => document.querySelectorAll("video").forEach(on)).observe(document.documentElement, { childList: true, subtree: true });
-          addEventListener("DOMContentLoaded", () => document.querySelectorAll("video").forEach(on));
-          const want = new URLSearchParams(location.search).get("diagplay");
-          if (want) {
-            const tick = setInterval(() => {
-              const v = document.querySelector("video");
-              if (!v) {
-                const tile = document.querySelector("[data-act='photo'][data-id='" + want + "']");
-                if (tile) tile.click(); else send("waiting for tile " + want + " tiles=" + document.querySelectorAll("[data-act='photo']").length);
-                return;
-              }
-              if (v.paused) v.play().catch((e) => send("play rejected " + e));
-              const b = []; for (let i = 0; i < v.buffered.length; i++) b.push(v.buffered.start(i).toFixed(1) + "-" + v.buffered.end(i).toFixed(1));
-              send("tick t=" + v.currentTime.toFixed(1) + " paused=" + v.paused + " ready=" + v.readyState + " buf=[" + b.join(",") + "]");
-            }, 2000);
-            addEventListener("pagehide", () => clearInterval(tick));
-          }
-          send("boot " + location.href);
-        })()
-        """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
         let view = WKWebView(frame: .zero, configuration: config)
         view.uiDelegate = context.coordinator
         view.navigationDelegate = context.coordinator
-        view.isOpaque = true
+        #if DEBUG
+        view.isInspectable = true // Safari › Develop › <device> › Drive: timelines, heap, console
+        #endif
+        // Opaque, WebKit paints white until the page's first frame whatever the colour set here; translucent it shows
+        // driveBg, and the page's html carries the same colour inline, so no frame is ever white.
+        view.isOpaque = false
         view.backgroundColor = driveBg
         view.scrollView.backgroundColor = driveBg
         view.scrollView.contentInsetAdjustmentBehavior = .never
+        view.scrollView.bounces = false // the page is the app: its own views scroll, the shell never rubber-bands
         view.scrollView.minimumZoomScale = 1
         view.scrollView.maximumZoomScale = 1
         view.scrollView.bouncesZoom = false
@@ -150,16 +115,7 @@ struct WebShell: UIViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            print("DRIVE-DIAG webcontent terminated footprint=\(footprintMB())MB")
             webView.reload()
-        }
-        private func footprintMB() -> Int {
-            var info = task_vm_info_data_t()
-            var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
-            let ok = withUnsafeMutablePointer(to: &info) {
-                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
-            }
-            return ok == KERN_SUCCESS ? Int(info.phys_footprint) / 1_048_576 : -1
         }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             showLoadError(webView, error)
@@ -182,7 +138,6 @@ struct WebShell: UIViewRepresentable {
             let emit: (String, String?, String?) -> Void = { [weak self] id, ok, err in self?.emitTo(id, ok: ok, err: err) }
             switch message.name {
             case "files": if let op = body["op"] { files.handle(op: op, json: body["json"] ?? "null", cbId: id) }
-            case "diag": print("DRIVE-DIAG \(body["msg"] ?? "") footprint=\(footprintMB())MB")
             case "store": if let json = body["json"] { StoreBridge.op(json: json, cbId: id, emit: emit) }
             case "photos":
                 guard let op = body["op"] else { return }

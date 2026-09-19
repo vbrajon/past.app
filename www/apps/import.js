@@ -1,6 +1,6 @@
 // Import: Google Takeout zips, read locally, sealed, uploaded (import-zip.js does the reading and planning).
 import { drive } from "../drive.js"
-import { VIDEO, attended, dispatch, esc, failed, mediaBusy, owned, pretty, refreshDrive, register, render, state } from "../app.js"
+import { VIDEO, attended, dispatch, esc, failed, mediaBusy, owned, painted, pretty, refreshDrive, register, render, state } from "../app.js"
 
 // Pick or drop zips → plan from the central directories (no bytes read) → a sheet lists
 // Photos/<year>, Drive and the rest with counts and bytes; ticked groups import in that
@@ -67,7 +67,7 @@ async function importTick() {
   }
   const now = st && !st.finished ? st : null
   const sig = now ? JSON.stringify(now) : ""
-  if (sig !== importSig) { importSig = sig; importState = now; render() }
+  if (sig !== importSig) { importSig = sig; importState = now; painted.app = ""; render() }
 }
 
 const pickZip = Object.assign(document.createElement("input"), { type: "file", multiple: true, accept: ".zip,application/zip", hidden: true })
@@ -113,7 +113,7 @@ async function previewTakeout(files) {
     // Photos newest year first, then Albums (links to them), Drive, the rest: the import runs in this order.
     const groups = [...by.values()].sort((a, b) => groupRank(a.key) - groupRank(b.key) || b.key.localeCompare(a.key))
     takeout = { plan, zips: files.length, groups }
-    if (state.app !== "import") dispatch({ type: "go", app: "import" })
+    if (state.app !== "settings" || state.path !== "/takeout") dispatch({ type: "go", app: "settings", path: "/takeout" })
     dispatch({ type: "sheet", sheet: { kind: "import" } })
   } catch (e) { alert(e.message) }
   finally { dispatch({ type: "busy", text: "" }) }
@@ -125,18 +125,15 @@ document.addEventListener("change", (e) => {
   dispatch({ type: "sheet", sheet: { kind: "import" } })
 })
 
-// What the palette says about a running shell import.
+// What the search says about a running shell import.
 const importLine = (st) => `${st.done}/${st.total} files${st.failed ? ` · ${st.failed} failed` : ""}`
-// The Takeout page: upload a zip.
-function paintTakeout(main) {
-  main.innerHTML = `<div class="takeout">
-    <div class="row"><button class="alt" data-act="takeout-pick">Upload a zip</button><span class="meta">or drop it anywhere on this window</span></div>
+// Takeout is a page behind Settings: one row, the zip; a running import shows its progress there and in the search.
+const takeoutHTML = () => `<div class="section"><h2>Google Takeout</h2>
+    <div class="row"><div class="body"><div class="name">Import a Takeout</div><div class="meta">${importState ? `Importing · ${importLine(importState)}` : "Photos, videos and albums from Google's zips — upload one here or drop it anywhere on this window. Already on the drive is skipped."}</div></div><button class="alt" data-act="takeout-pick">Upload a zip</button></div>
   </div>`
-}
 const app = {
-  title: "Takeout",
-  paint: paintTakeout,
-  commands: () => (drive.link || state.app === "import" ? [] : [{ name: importState ? `Importing · ${importLine(importState)}` : "Import Takeout", act: "import-takeout" }]),
+  pages: () => (drive.link ? {} : { takeout: { title: "Takeout", meta: () => (importState ? `Importing · ${importLine(importState)}` : "Google Takeout zips into Photos"), html: takeoutHTML } }),
+  commands: () => (importState ? [{ name: `Importing · ${importLine(importState)}`, act: "import-takeout" }] : []), // the search only says how far a running import is
   tick: importTick,
   sheet(s) {
     if (s.kind !== "import") return null
@@ -153,7 +150,7 @@ const app = {
       <div class="row"><button class="go" data-act="import-go"${n ? "" : " disabled"}>Import ${n} files · ${pretty(bytes)}</button><button class="alt" data-act="import-cancel">Cancel</button></div>`
   },
   act(act) {
-    if (act === "import-takeout") { dispatch({ type: "go", app: "import" }); importTick(); return true }
+    if (act === "import-takeout") { dispatch({ type: "go", app: "settings", path: "/takeout" }); importTick(); return true }
     if (act === "takeout-pick") { if (drive.hasFiles()) pickNative(); else pickZip.click(); return true }
     if (act === "import-cancel") {
       takeout = null

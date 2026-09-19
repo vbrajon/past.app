@@ -191,7 +191,7 @@ export function videoTrack(buf) {
     const samples = samplesOf(src, stbl)
     const sync = stss(src, stbl)
     const stsd = find(src, "stsd", stbl.o, stbl.o + stbl.size)
-    return { samples, sync: sync || samples.map((s) => s.i), codec: codecOf(src, stsd) }
+    return { samples, sync: sync || samples.map((s) => s.i), codec: codecOf(src, stsd), rotation: tkhd(src, trak).rotation }
   }
 }
 
@@ -244,11 +244,16 @@ function mdhd(buf, mdia) {
   return { timescale: u32(buf, p + 8), duration: u32(buf, p + 12) }
 }
 
-function tkhdId(buf, trak) {
+// tkhd: the track id and the display matrix as the quarter turn it means (0, 90, 180, 270) — a phone held
+// upright records a landscape sensor and says "turn me". Row-vector form, [x' y'] = [x y]·[[a b] [c d]], the
+// same shape as CSS matrix(a, b, c, d): atan2(b, a) is the angle rotate() applies.
+function tkhd(buf, trak) {
   const b = find(buf, "tkhd", ...payload(buf, trak))
-  if (!b) return 1
+  if (!b) return { id: 1, rotation: 0 }
   const ver = buf[b.o + b.hdr], p = full(buf, b)
-  return u32(buf, p + (ver === 1 ? 16 : 8))
+  const m = p + (ver === 1 ? 32 : 20) + 16
+  const deg = m + 8 <= b.o + b.size ? Math.round((Math.atan2(u32(buf, m + 4) | 0, u32(buf, m) | 0) * 180) / Math.PI) : 0
+  return { id: u32(buf, p + (ver === 1 ? 16 : 8)), rotation: [90, 180, -90].includes(deg) ? (deg + 360) % 360 : 0 }
 }
 
 function timedSamples(buf, stbl) {
@@ -296,7 +301,7 @@ export function movie(buf) {
     const codec = codecOf(src, stsd)
     const media = mdhd(src, mdia)
     tracks.push({
-      id: tkhdId(src, trak),
+      ...tkhd(src, trak),
       type,
       timescale: media.timescale,
       duration: media.duration || (samples.at(-1).dts + samples.at(-1).dur),
@@ -312,7 +317,7 @@ export function movie(buf) {
   }
   if (!tracks.length) return null
   const duration = Math.max(...tracks.map((t) => t.duration / t.timescale))
-  return { duration, tracks, src }
+  return { duration, tracks, src, rotation: tracks.find((t) => t.type === "video")?.rotation ?? 0 }
 }
 
 const enc = new TextEncoder()
@@ -390,18 +395,26 @@ function mdiaOf(track) {
   return box("mdia", concat([mdhdBox, hdlr, minfOf(track)]))
 }
 
+// The identity matrix of an mvhd or tkhd: three 16.16 rows, the last 2.30.
+const IDENTITY = concat([u32b(0x10000), u32b(0), u32b(0), u32b(0), u32b(0x10000), u32b(0), u32b(0), u32b(0), u32b(0x40000000)])
+
+// The source tkhd with its matrix reset: Chrome turns a track by its matrix, WebKit's MediaSource does not,
+// so no browser gets to — the player turns the element by the track's `rotation` (video.js, app.css).
 function tkhdOf(track) {
   const src = track.src, trak = track.trak
-  const tkhd = slice(src, find(src, "tkhd", trak.o, trak.o + trak.size))
-  if (tkhd) return tkhd
-  const matrix = concat([u32b(0x10000), u32b(0), u32b(0), u32b(0), u32b(0x10000), u32b(0), u32b(0), u32b(0), u32b(0x40000000)])
-  return fullBox("tkhd", 3, concat([u32b(0), u32b(0), u32b(track.id), u32b(0), u32b(0), new Uint8Array(8), u16b(0), u16b(0), u16b(track.type === "audio" ? 0x0100 : 0), u16b(0), matrix, u32b(0), u32b(0)]))
+  const b = find(src, "tkhd", trak.o, trak.o + trak.size)
+  if (b) {
+    const tkhd = src.slice(b.o, b.o + b.size)
+    const at = b.hdr + 4 + (tkhd[b.hdr] === 1 ? 32 : 20) + 16
+    if (at + IDENTITY.length <= tkhd.length) tkhd.set(IDENTITY, at)
+    return tkhd
+  }
+  return fullBox("tkhd", 3, concat([u32b(0), u32b(0), u32b(track.id), u32b(0), u32b(0), new Uint8Array(8), u16b(0), u16b(0), u16b(track.type === "audio" ? 0x0100 : 0), u16b(0), IDENTITY, u32b(0), u32b(0)]))
 }
 
 export function initSegment(tracks) {
   const next = Math.max(...tracks.map((t) => t.id)) + 1
-  const matrix = concat([u32b(0x10000), u32b(0), u32b(0), u32b(0), u32b(0x10000), u32b(0), u32b(0), u32b(0), u32b(0x40000000)])
-  const mvhd = fullBox("mvhd", 0, concat([u32b(0), u32b(0), u32b(1000), u32b(0), u32b(0x10000), u16b(0x0100), u16b(0), new Uint8Array(8), matrix, new Uint8Array(24), u32b(next)]))
+  const mvhd = fullBox("mvhd", 0, concat([u32b(0), u32b(0), u32b(1000), u32b(0), u32b(0x10000), u16b(0x0100), u16b(0), new Uint8Array(8), IDENTITY, new Uint8Array(24), u32b(next)]))
   const traks = tracks.map((t) => box("trak", concat([tkhdOf(t), mdiaOf(t)])))
   const trex = tracks.map((t) => fullBox("trex", 0, concat([u32b(t.id), u32b(1), u32b(0), u32b(0), u32b(0)])))
   const moov = box("moov", concat([mvhd, ...traks, box("mvex", concat(trex))]))

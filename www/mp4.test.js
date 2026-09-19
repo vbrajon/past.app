@@ -76,7 +76,7 @@ function handmadeMoov() {
   const mdhd = fullBox("mdhd", concat([u32(0), u32(0), u32(10), u32(30), new Uint8Array([0x55, 0xc4, 0, 0])]))
   const hdlr = fullBox("hdlr", concat([u32(0), enc.encode("vide"), new Uint8Array(12)]))
   const mdia = box("mdia", concat([mdhd, hdlr, box("minf", stbl)]))
-  const tkhd = fullBox("tkhd", concat([u32(0), u32(0), u32(1), u32(0), u32(30), new Uint8Array(44)]))
+  const tkhd = fullBox("tkhd", concat([u32(0), u32(0), u32(1), u32(0), u32(30), new Uint8Array(60)])) // reserved, matrix, width, height
   return box("moov", box("trak", concat([tkhd, mdia])))
 }
 
@@ -107,6 +107,24 @@ test("init and media segments are fragmented MP4", () => {
   const seg = mediaSegment(t, t.samples, payload, 1)
   expect(boxes(seg).map((b) => b.type)).toEqual(["moof", "mdat"])
   expect(seg.length).toBeGreaterThan(8 + 60)
+})
+
+// A phone held upright: the tkhd matrix says "turn me a quarter". The track reports it, and the init segment
+// hands out an identity matrix — the player turns the element, no browser turns the track on its own.
+test("a portrait track's rotation is read and its init segment matrix reset", () => {
+  const src = handmadeMoov()
+  const tkhd = boxes(src, 16)[0] // moov(8) › trak(8) › tkhd
+  const matrix = concat([u32(0), u32(0x10000), u32(0), u32(-0x10000 >>> 0), u32(0), u32(0), u32(0), u32(0), u32(0x40000000)])
+  const turned = concat([src.subarray(0, tkhd.o + 12 + 20 + 16), matrix, src.subarray(tkhd.o + 12 + 20 + 16 + 36)])
+  expect(movie(src).rotation).toBe(0)
+  expect(videoTrack(turned).rotation).toBe(90)
+  const info = movie(turned)
+  expect(info.rotation).toBe(90)
+  const init = initSegment(info.tracks)
+  const moov = boxes(init)[1]
+  const trak = boxes(init, moov.o + moov.hdr, moov.o + moov.size).find((x) => x.type === "trak")
+  const out = boxes(init, trak.o + 8, trak.o + trak.size)[0]
+  expect([...init.subarray(out.o + 12 + 20 + 16, out.o + 12 + 20 + 16 + 36)]).toEqual([...concat([u32(0x10000), u32(0), u32(0), u32(0), u32(0x10000), u32(0), u32(0), u32(0), u32(0x40000000)])])
 })
 
 // What a phone writes: a QuickTime sound entry (version 1, esds inside `wave`) and an hvcC.

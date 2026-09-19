@@ -199,7 +199,7 @@ export const drive = {
     return (this._remint ??= (async () => {
       const code = this._deviceCode
       this.token = null // recover adopts the token only when none is held
-      try { await this.recover(code) } catch (e) { this._deviceCode = null; throw e } finally { this._remint = null }
+      try { await this.recover(code) } catch (e) { if (e?.status === 401) this._deviceCode = null; throw e } finally { this._remint = null } // a dead network keeps the code: `wake` asks again
     })())
   },
   adoptStore(info) { if (info) this.storeInfo = info },
@@ -535,8 +535,11 @@ export const drive = {
     })
   },
   // Quick unlock: a machine recovery code per device ("device code"), never shown,
-  // kept biometry-bound in the shell keychain. Face ID trades it for a fresh 1h
-  // token via POST /recover. Tied to this device's passkey (`for`): revoking either kills both.
+  // kept biometry-bound in the shell keychain. Its envelope stays on the disk too (like the passkey's,
+  // `driveLocal`): Face ID opens the drive at once, offline or not, and the cached index paints before
+  // the network says a word. POST /recover then buys the hour token — `_remint`, which every
+  // authorizer call waits for (api); a revoked code answers 401 there and the lock follows.
+  // Tied to this device's passkey (`for`): revoking either kills both.
   deviceCodeId() { return `code:device-${this.deviceId()}` },
   async nativeProvision() {
     if (!this.hasFiles() || !this.mk || this._viaNative) return
@@ -547,6 +550,10 @@ export const drive = {
     try { await this.nativeCall("sessionSave", { code }) }
     catch (e) { await this.revoke(this.deviceCodeId()).catch(() => {}); throw e }
     this._deviceCode = code
+    await this.keepDeviceEnvelope(code)
+  },
+  async keepDeviceEnvelope(code) {
+    try { localStorage.setItem(K("driveDevice"), await this.sealMK(new TextEncoder().encode(this.normalizeCode(code)))) } catch {}
   },
   async nativeUnlock() {
     if (!this.hasFiles()) return false
@@ -557,10 +564,24 @@ export const drive = {
       throw e
     }
     if (!s?.code) return false
+    let env = null
+    try { env = localStorage.getItem(K("driveDevice")) } catch {}
+    if (env) {
+      try { this.mk = await this.unwrapMK(env, new TextEncoder().encode(this.normalizeCode(s.code))) } catch { env = null }
+    }
+    if (env) {
+      this._viaNative = true
+      this._deviceCode = s.code
+      this.remint().catch((e) => { // the token, behind: an api call waits for it; offline, `wake` asks again
+        if (e?.status === 401) { try { localStorage.removeItem(K("driveDevice")) } catch {} } // revoked (api locked the drive): the next unlock asks the server, which says so, then the passkey
+      })
+      return true
+    }
     try {
       await this.recover(s.code)
       this._viaNative = true
       this._deviceCode = s.code
+      await this.keepDeviceEnvelope(s.code)
       return true
     } catch (e) {
       if (e?.status === 401) return false // device code revoked: fall back to passkey, then re-provision
@@ -664,6 +685,17 @@ export const drive = {
         try { return await drive.decrypt(new Uint8Array(await hit.arrayBuffer())) } catch { c.delete(key); return null } // another key, or the pre-sealed clear form
       },
       async put(key, bytes) { await c.put(key, new Response(await drive.encrypt(bytes))) },
+      async keys() { return (await c.keys()).map((r) => new URL(r.url).pathname) }, // what is held, in one call: a read per key would decrypt the lot
+      // Bytes held, sealed. A read per entry sizes a small cache exactly; a big one (thousands of thumbs) is sized from
+      // a sample of SAMPLE entries — thumbs are alike, and the figure is for a Settings row, not a ledger.
+      async size() {
+        const keys = await c.keys()
+        const SAMPLE = 200
+        const pick = keys.length > SAMPLE * 10 ? keys.filter((_, i) => i % Math.ceil(keys.length / SAMPLE) === 0) : keys
+        let n = 0
+        for (const r of pick) { const h = await c.match(r); n += (await h?.blob())?.size || 0 }
+        return Math.round(n * keys.length / Math.max(1, pick.length))
+      },
       delete: (key) => c.delete(key),
     }
   },
@@ -947,8 +979,10 @@ export const drive = {
   },
   // Records after `version`, in order (bounded parallel GETs). The whole delta is signed in
   // one POST /sign before the first GET: a boot with 40 records cost 40 round trips otherwise.
-  async journalSince(version) {
-    const keys = (await this.ls("/j", version ? `/j/${version}` : "")).map((o) => o.path.slice(3)).filter((k) => k > version).sort()
+  // `last`: the newest N only — a page of history, not the whole import behind it.
+  async journalSince(version, last = Infinity) {
+    let keys = (await this.ls("/j", version ? `/j/${version}` : "")).map((o) => o.path.slice(3)).filter((k) => k > version).sort()
+    if (keys.length > last) keys = keys.slice(-last)
     await Promise.all(keys.map((k) => this.url("GET", `/j/${k}`).catch(() => {})))
     const out = []
     await each(keys, async (k, i) => { out[i] = [k, json.dec(await this.get(`/j/${k}`))] })
@@ -956,11 +990,24 @@ export const drive = {
   },
   // Drive state: .index + journal delta on top. Truth ALWAYS comes from the store;
   // a client cache (other account, stale tab) must never seed compaction.
-  // `onIndex(st)` fires once the index is in, before the delta: the app paints, the replay follows.
-  async loadDrive(onIndex) {
+  // `onPaint({ entries, trash, version })`: the device `cached` index at once, no network in the way; again
+  // with the records past it (one listing, before the index is asked for) when there are any; without a
+  // cache, the index once it is in. The store's own replay follows and is what returns.
+  async loadDrive(onPaint, cached = null) {
     const st = { entries: {}, tomb: {}, shares: {}, trash: {}, maintAt: "" }
+    const ms = (k) => Number(k.split("-")[0]) || 0
     let version = ""
     let hadIndex = false
+    let head = null // the records past the cache, in hand before the index
+    if (cached?.entries) {
+      const view = { entries: { ...cached.entries }, trash: { ...cached.trash }, version: cached.version }
+      onPaint?.(view)
+      head = await this.journalSince(cached.version)
+      if (head.length) {
+        for (const [k, rec] of head) { this.apply(view, rec, ms(k)); view.version = k }
+        onPaint?.(view)
+      }
+    }
     try {
       const idx = json.dec(await gunzip(await this.get("/.index")))
       st.entries = idx.entries
@@ -975,9 +1022,11 @@ export const drive = {
       // error must NOT: the boot would compact a partial view over the real index.
       if ((e.status && e.status !== 404) || e instanceof TypeError) throw e
     }
-    if (hadIndex) onIndex?.(st)
-    const delta = await this.journalSince(version)
-    for (const [k, rec] of delta) { this.apply(st, rec, Number(k.split("-")[0]) || 0); version = k }
+    if (hadIndex && !head) onPaint?.(st)
+    // An index at or past the cache: its delta is a tail of the one in hand. Behind it (this device
+    // synced since the last compaction): the records between are not in hand, list again.
+    const delta = head && version >= cached.version ? head.filter(([k]) => k > version) : await this.journalSince(version)
+    for (const [k, rec] of delta) { this.apply(st, rec, ms(k)); version = k }
     // Heal duplicates compacted into .index before path uniqueness existed:
     // insertion order = replay order, so the last id per path is the newest.
     const seen = {}

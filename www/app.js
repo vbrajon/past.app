@@ -28,30 +28,35 @@ const healthReady = fetch(`${BASE}/health`).then((r) => r.json()).then((h) => {
 // section. An app registration may provide: title, paint(main), place() → header
 // text/html, chrome(hdr) → bool (took the header over), act(act, el) →
 // bool (consumed), input(e), escape(), extra() → after every shell paint,
-// commands() → palette entries, warm() → the palette is about to open,
+// commands() → search chips (acts of the moment), settings() → html section for the Settings screen, pages() → { id: { title, meta(), html(), fill(main), open() } } behind it,
+// footer() → html under the Files root (the drive's gauge), warm() → the search is about to open,
 // sheet(s) → html for its own sheet kinds, find(id) → photo record, tick() → after each sync tick,
 // flags() → page-side state the shells honour (publishDisk, with the journal version the File Provider pulls from), lightbox(overlay, id, video, signal) → adds to the viewer; `signal` aborts when it closes.
 const apps = {}
 // A module the page loads after this one (a hosting layer's, never named here) registers the same way.
-const urlApp = () => (location.pathname.slice(BASE.length).replace(/\/$/, "") || "/").slice(1)
-// The URL names the open app from the first paint on — a refresh of /photos never paints Files on
-// the way. A segment no module claims is kept (its module may still be loading) until § boot
-// reports every one of them in; `pending` is what the shell paints meanwhile.
+// The URL names the open app and its path: /photos, /photos/Photos-Pro, /settings/takeout. A refresh of /photos
+// never paints Files on the way. A segment no module claims is kept (its module may still be loading) until
+// § boot reports every one of them in; `pending` is what the shell paints meanwhile.
+const urlApp = () => decodeURIComponent((location.pathname.slice(BASE.length).replace(/\/$/, "") || "/").slice(1))
 const routeApp = () => {
-  const name = urlApp()
-  return !name || name === "drive" || name.startsWith("s/") ? "files" : name
+  const name = urlApp().split("/")[0]
+  return !name || name === "drive" || name === "s" ? "files" : name
 }
+const routePath = () => { const i = urlApp().indexOf("/"); return routeApp() === "files" || i < 0 ? "/" : urlApp().slice(i) }
 function syncUrl() {
-  const have = urlApp(), at = !have || have === "files" || have === "drive" ? "" : have
-  const want = state.app === "files" ? "" : state.app
-  if (at === want || have.startsWith("s/")) return
-  history.pushState(null, "", `${BASE}/${want}` + location.search + location.hash)
+  const have = urlApp()
+  if (have.startsWith("s/")) return
+  const at = !have || have === "files" || have === "drive" ? "" : have
+  const want = state.app === "files" ? "" : state.app + (state.path === "/" ? "" : state.path)
+  if (at === want) return
+  history.pushState(null, "", `${BASE}/${encodeURI(want)}` + location.search + location.hash)
 }
 export function register(name, app) {
   apps[name] = app
   if (state.app === name) painted.app = ""
   render()
 }
+export const contributions = (hook) => Object.values(apps).map((a) => a[hook]?.() ?? "").filter(Boolean) // what every app answers to one hook
 // Every module script has run: a URL naming no app is a dead address, and Files answers it.
 function settleApps() {
   if (state.app === "files" || apps[state.app]) { render(); return }
@@ -69,14 +74,14 @@ export const state = {
   canPasskey: false,
   creds: HEALTH.creds ?? 0,
   app: routeApp(), // the URL names it; its module registers under that name
-  path: "/",
+  path: routePath(),
   sel: "", // selected file id — wide Files preview pane
   palette: false,
   pq: null, // in-app header search: null = closed, string = open query
   query: "",
   busy: "",
   entries: {},
-  sheet: null, // dialogs: { kind: "share", src, rec? } | { kind: "shares" } | { kind: "activity", events? } | { kind: "revert", at, entries }
+  sheet: null, // dialogs: { kind: "share", src, rec? } | { kind: "revert", at, entries }; the rest are pages (Settings)
   past: null, // time travel: { at, entries, view } — painted read-only instead of now
 }
 
@@ -105,7 +110,7 @@ function cancelled(e) {
 export function dispatch(a) {
   switch (a.type) {
     case "go":
-      if (a.app) state.app = a.app
+      if (a.app && a.app !== state.app) { state.app = a.app; state.path = "/" } // the path is the app's own: another app starts at its root
       if (a.path != null) state.path = a.path
       state.sel = ""
       state.palette = false
@@ -119,7 +124,7 @@ export function dispatch(a) {
     case "up":
       // Wide Files with a preview open: Back closes the pane first, the columns stay.
       if (state.app === "files" && state.sel && wide()) { state.sel = ""; state.palette = false; break }
-      if (state.app === "files" && state.path !== "/") {
+      if (state.path !== "/") { // a folder up — or an app's own page back to its root (Settings)
         const p = state.path.split("/").filter(Boolean)
         p.pop()
         state.path = p.length ? "/" + p.join("/") : "/"
@@ -204,16 +209,19 @@ const ICONS = {
   search: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.2"/><path d="M15.2 15.2 20 20"/></svg>`,
   back: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5 7 12l7.5 7"/></svg>`,
   share: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M8 8l4-4 4 4"/><path d="M5 13v5.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V13"/></svg>`,
+  download: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M8 11l4 4 4-4"/><path d="M5 15v3.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V15"/></svg>`,
   shared: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3.5 7a2 2 0 0 1 2-2h3.6a2 2 0 0 1 1.6.8l.9 1.2h6.9a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 16.5v-5M9.5 14l2.5-2.5 2.5 2.5" stroke-linecap="round"/></svg>`,
   trash: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.8 12.5h9.4L17.5 7M10 10.5v6M14 10.5v6"/></svg>`,
 }
 
 export function icon(name) { return ICONS[name] || ICONS.file }
 
+// The search's own hits: where to go (every screen), what to do here and now (quick acts on the folder in view, the
+// trash, a backup) — as chips, like the photo search's facets. Everything that is set once lives in Settings.
 function paletteHits(query, entries) {
   const q = query.trim().toLowerCase()
   const go = Object.entries(apps)
-    .filter(([, a]) => a.title) // command-only modules (import, shares) have no screen to go to
+    .filter(([, a]) => a.title) // command-only modules (shares, members) have no screen to go to
     .map(([name, a]) => ({ name: a.title, app: name }))
     .filter((x) => !q || x.name.toLowerCase().includes(q))
   const files = [] // only under a query: an empty field lists nothing, the folders are a tap away
@@ -222,29 +230,27 @@ function paletteHits(query, entries) {
     const name = path.split("/").pop() || ""
     if (!path.toLowerCase().includes(q) && !name.toLowerCase().includes(q)) continue
     files.push({ id, path, name, size: e.size })
-    if (files.length >= 8) break
+    if (files.length >= 100) break // a screenful and more; the pane scrolls, a narrower word finds the rest
   }
-  const n = Object.keys(shares).length
+  // Three kinds, in the order a hand reaches for them: what applies to the folder in view, where to go, then what
+  // the drive can do anywhere. `here` is the folder's own name, so its acts read as sentences about it.
+  const here = state.app === "files" && state.path !== "/" ? state.path.split("/").pop() : ""
+  const mine = drive.link || state.past || !here ? [] : [
+    ...(readOnlyAt(state.path) ? [] : [{ name: `Share ${here}`, act: "share-folder" }, { name: `Delete ${here}`, act: "rm-folder" }]),
+    pins().includes(state.path) ? { name: `Stop keeping ${here} offline`, act: "unpin" } : { name: `Keep ${here} offline`, act: "pin" },
+  ].filter((x) => !q || x.name.toLowerCase().includes(q))
   const cmds = drive.link ? [] : state.past ? [
     { name: "Back to now", act: "back-now" },
     { name: `Revert everything to ${pastLabel(state.past.at)}`, act: "revert" },
   ] : [
-    ...(state.app === "files" && state.path !== "/" && !readOnlyAt(state.path) ? [{ name: `Share folder ${state.path}`, act: "share-folder" }, { name: `Delete folder ${state.path}`, act: "rm-folder" }] : []),
-    ...(state.app === "files" && state.path !== "/" ? [pins().includes(state.path) ? { name: `Stop keeping ${state.path} offline`, act: "unpin" } : { name: `Keep ${state.path} offline`, act: "pin" }] : []),
-    { name: "Clear offline originals", act: "clear-data" },
-    { name: "Activity", act: "activity" },
-    { name: n ? `Shares (${n})` : "Shares", act: "shares" },
-    ...(Object.keys(trash).length ? [{ name: `Trash (${Object.keys(trash).length})`, act: "trash" }, { name: `Empty Trash (${Object.keys(trash).length})`, act: "empty-trash" }] : []),
     { name: "Upload", act: "upload" },
     ...(drive.hasPhotos() && !showcase ? [{ name: "Backup photos", act: "backup" }, { name: "Free up space", act: "freeup" }] : []),
-    ...(drive.hasFiles() ? [{ name: "Add sync folder", act: "sync-folder" }, { name: `Background backup & index: ${bgOn ? "on" : "off"}`, act: "background" }] : []),
-    { name: "Add passkey", act: "enroll" },
-    { name: "Recovery code", act: "recovery" },
-    { name: "Add a computer", act: "computer" },
-    { name: "Log out", act: "logout" },
+    { name: "Activity", act: "activity" },
+    { name: "Shares", n: Object.keys(shares).length, act: "shares" },
+    ...(Object.keys(trash).length ? [{ name: "Trash", n: Object.keys(trash).length, act: "trash" }, { name: "Empty Trash", act: "empty-trash" }] : []),
     ...Object.values(apps).flatMap((a) => a.commands?.() ?? []),
   ].filter((x) => !q || x.name.toLowerCase().includes(q))
-  return { go, files, cmds }
+  return { go, files, cmds, mine, here }
 }
 
 export function render() {
@@ -302,7 +308,7 @@ function paintShell() {
   paintChrome($app.querySelector(".hdr"))
   const main = $app.querySelector("#main")
   const paint = apps[state.app]?.paint ?? (state.app === "files" ? paintFiles : null)
-  if (painted.app !== state.app || !paint || (state.app === "files" && (painted.path !== state.path || painted.sel !== state.sel)) || painted.entries !== state.entries) {
+  if (painted.app !== state.app || !paint || painted.path !== state.path || painted.sel !== state.sel || painted.entries !== state.entries) {
     painted.app = paint ? state.app : ""
     painted.path = state.path
     painted.sel = state.sel
@@ -321,42 +327,46 @@ function paintShell() {
 export const searchBar = (cls, value, placeholder, off, clear) => `<div class="bar">${icon("search")}<input class="${cls}" type="search" placeholder="${placeholder}" autocomplete="off" value="${esc(value)}" /><span class="n"></span><button class="ghost clear" data-act="${clear}" aria-label="Clear">✕</button><button class="cancel" data-act="${off}">Cancel</button></div>`
 function paintChrome(hdr) {
   if (apps[state.app]?.chrome?.(hdr)) return
+  hdr.className = "hdr"
+  if (state.palette) { // open: the field covers the header, the hits fill the pane below (paintPalette)
+    if (hdr.querySelector(".q")) return
+    hdr.innerHTML = searchBar("q", state.query, "Search", "palette-off", "palette-clear")
+    if (!framed || deckQ.get("scene") === "search") hdr.querySelector(".q")?.focus({ preventScroll: true }) // a deck frame never grabs focus (the keys belong to the deck) — except a search scene, whose point is the field
+    return
+  }
   const back = state.app !== "files" || state.path !== "/" || !!(state.sel && wide())
   const place = apps[state.app]?.place?.() ?? ""
-  hdr.className = "hdr"
   hdr.innerHTML = `
     <button class="ghost" data-act="up">${back ? icon("back") : slot(20)}</button>
     <div class="ttl">
       <span class="app">${esc(apps[state.app]?.title ?? "Past")}</span>
       <span class="place">${place}</span>
     </div>
-    <div class="acts">${state.palette ? "" : `<button class="ghost" data-act="search" aria-label="Search">${icon("search")}</button>`}</div>`
+    <div class="acts"><button class="ghost" data-act="search" aria-label="Search">${icon("search")}</button></div>`
 }
 
+// The search pane: the same surface as the photo search (photos.js) — the field in the header, what it finds under it.
+// Chips for the screens and the acts, rows for the files a query names.
 function paintPalette(overlay) {
   if (!state.palette) {
     if (painted.pal) { overlay.innerHTML = ""; painted.pal = false; painted.query = "" }
     return
   }
   const h = paletteHits(state.query, state.entries)
-  const hits = `${h.go.length ? `<div class="grp">Go to</div>` : ""}
-    ${h.go.map((x, i) => `<button class="${i === 0 && !state.query ? "hit on" : "hit"}" data-act="go" data-app="${x.app}"><span>${esc(x.name)}</span></button>`).join("")}
+  const chips = (title, rows) => rows.length ? `<div class="facet"><div class="meta">${title}</div><div class="chips">${rows.map((x) => `<button class="chip" data-act="${esc(x.act ?? "go")}"${x.app ? ` data-app="${esc(x.app)}"` : ""}>${esc(x.name)}${x.n ? ` <span>${x.n}</span>` : ""}</button>`).join("")}</div></div>` : ""
+  const hits = `<div class="facets">${chips(h.here ? `In ${h.here}` : "", h.mine)}${h.mine.length ? `<hr>` : ""}${chips("Go to", h.go)}${chips("Do", h.cmds)}</div>
     ${h.files.length ? `<div class="grp">Files</div>` : ""}
-    ${h.files.map((f) => `<button class="hit" data-act="open-file" data-id="${esc(f.id)}" data-name="${esc(f.name)}"><span>${esc(f.name)}<span class="in">${f.path.split("/").slice(1, -1).map(esc).join(`<span class="sep">›</span>`)}</span></span><span class="k">${pretty(f.size)}</span></button>`).join("")}
-    ${h.cmds.length ? `<div class="grp">Commands</div>` : ""}
-    ${h.cmds.map((c) => `<button class="hit" data-act="${esc(c.act)}"><span>${esc(c.name)}</span></button>`).join("")}
-    `
-  if (painted.pal && overlay.querySelector(".palette")) {
-    overlay.querySelector(".hits").innerHTML = hits.trim() // the bar stays: the field keeps its text and focus
+    ${h.files.map((f) => `<button class="hit" data-act="open-file" data-id="${esc(f.id)}" data-name="${esc(f.name)}"><span>${esc(f.name)}<span class="in">${f.path.split("/").slice(1, -1).map(esc).join(`<span class="sep">›</span>`)}</span></span><span class="k">${pretty(f.size)}</span></button>`).join("")}`
+  const n = overlay.parentNode.querySelector(".hdr .bar .n")
+  if (n) n.textContent = state.query.trim() ? String(h.files.length + h.cmds.length + h.mine.length + h.go.length) : "" // the count rides the field, beside ✕
+  if (painted.pal && overlay.querySelector(".searchpane")) {
+    overlay.querySelector(".hits").innerHTML = hits.trim()
     painted.query = state.query
     return
   }
   painted.pal = true
   painted.query = state.query
-  overlay.innerHTML = `<div class="scrim" data-act="palette-off"></div>
-    <div class="palette"><div class="hits">${hits.trim()}</div>${searchBar("q", state.query, "Search", "palette-off", "palette-clear")}</div>`
-  // A deck frame never grabs focus (the keys belong to the deck) — except a search scene, whose point is the field.
-  if (!framed || deckQ.get("scene") === "search") overlay.querySelector(".q")?.focus({ preventScroll: true })
+  overlay.innerHTML = `<div class="view searchpane"><div class="hits">${hits.trim()}</div></div>`
 }
 
 // --- § services: session, thumbs, sync, backup — shared by every app ---
@@ -365,11 +375,9 @@ async function doUnlock(auto = false) {
   if (unlocking) return
   unlocking = true
   dispatch({ type: "err", err: "" })
-  await healthReady // create-vs-unlock branches on creds/recovery
-  await passkeyReady
   pending = null
   try {
-    if (drive.hasFiles() && !nativeMiss) {
+    if (drive.hasFiles() && !nativeMiss) { // the device code opens the drive on its own: no round trip before Face ID
       try {
         if (await drive.nativeUnlock()) {
           await finishUnlock()
@@ -382,6 +390,8 @@ async function doUnlock(auto = false) {
       }
       if (auto) return
     }
+    await healthReady // create-vs-unlock branches on creds/recovery
+    await passkeyReady
     if (!state.canPasskey) {
       if (!auto) dispatch({ type: "session", session: "code" })
       return
@@ -488,7 +498,7 @@ async function finishUnlock() {
   if (drive.hasFiles()) drive.nativeCall("backgroundGet").then((r) => { bgOn = !!r.on }, () => {})
   if (offerEnroll) { offerEnroll = false; void offerPasskey() }
 }
-let bgOn = true // shells: unattended backup/index/replica allowed (the key in the enclave keychain)
+export let bgOn = true // shells: unattended backup/index/replica allowed (the key in the enclave keychain)
 
 async function boot() {
   const fp = await drive.fingerprint()
@@ -500,17 +510,25 @@ async function boot() {
   indexStore = await drive.sealed("drv-index")
   let cached = null
   try { cached = JSON.parse(new TextDecoder().decode(await indexStore.match("/index"))) } catch {}
-  if (cached?.entries) { trash = cached.trash ?? {}; adopt(cached.entries); performance.mark("boot:cache-paint") } // instant paint, same view as the store truth below (no late /Trash pop-in)
-  // No cache: paint the index as soon as it is in (its own map: the replay mutates the store's, and photos()
-  // caches by identity); the journal delta replays under the busy pill and repaints.
-  const res = await drive.loadDrive(cached?.entries ? null : (idx) => { trash = idx.trash; adopt({ ...idx.entries }); performance.mark("boot:index-paint") })
+  listThumbs().catch(() => {}) // one /ls of t/ gates every thumb read: asked now, beside the index, not after the first tile
+  // The device cache paints at once and the busy pill goes; the store's newest records repaint it before any
+  // index download; without a cache, the index once it is in. Its own map: the replay mutates the store's, and
+  // photos() caches by identity. The store's own replay follows and repaints only when it says otherwise.
+  let painted = ""
+  const res = await drive.loadDrive((view) => {
+    trash = view.trash
+    painted = view.version
+    state.busy = ""
+    adopt({ ...view.entries })
+    performance.mark(cached?.entries ? "boot:cache-paint" : "boot:index-paint")
+  }, cached)
   driveVersion = res.version
   tombstones = res.tomb
   shares = res.shares
   trash = res.trash
   maintAt = res.maintAt
-  // Same (non-empty) version as the painted cache: keep object identity (thumb blob URLs live on).
-  adopt(cached?.entries && cached.version && cached.version === res.version ? cached.entries : res.entries)
+  // Same (non-empty) version as painted: keep object identity (thumb blob URLs live on).
+  adopt(painted && painted === res.version ? owned : res.entries)
   void saveIndex(owned, res.version)
   drive.publishDisk?.(owned, tombstones, flags())?.catch(() => {})
   // Compact when the delta grew, and at least once a day: that run snapshots and retires.
@@ -565,13 +583,6 @@ function sheetHTML(s) {
       <div class="meta">${shareMeta(s.rec)}</div>
       <div class="row"><button class="go" data-act="share-copy">Copy</button>${navigator.share ? `<button class="go" data-act="share-native">Share…</button>` : ""}<button class="alt" data-act="sheet-off">Done</button></div>`
   }
-  if (s.kind === "activity") {
-    const rows = (s.events ?? []).map((e) => `<div class="row"><div class="body"><div class="name">${esc(e.text)}</div><div class="meta">${esc(e.when)}</div></div>
-      <button class="alt" data-act="view-at" data-at="${e.at - 1}">Before</button></div>`)
-    return `<h2>Activity</h2>
-      ${s.events ? rows.join("") || `<div class="meta">Nothing in the last ${ACTIVITY_DAYS} days.</div>` : `<div class="meta">Loading…</div>`}
-      <div class="row"><input id="ac-at" type="datetime-local" /><button class="alt" data-act="view-at-input">View at</button></div>`
-  }
   if (s.kind === "revert") {
     const recs = drive.revertRecords(owned, s.entries)
     const puts = recs.filter((r) => r.op === "put").length
@@ -580,14 +591,7 @@ function sheetHTML(s) {
       <div class="meta">${puts} file${puts === 1 ? "" : "s"} restored or moved back, ${rms} moved to Trash. Everything stays in Activity; nothing is destroyed.</div>
       <div class="row"><button class="go" data-act="revert-go">Revert</button><button class="alt" data-act="sheet-off">Cancel</button></div>`
   }
-  const rows = Object.entries(shares).map(([key, r]) => r.op === "follow"
-    ? `<div class="row">${icon("shared")}<div class="body"><div class="name">${esc(r.name)}</div><div class="meta">followed · ${esc(new URL(r.host).host)}</div></div>
-        <button class="alt" data-act="go-path" data-path="/Shared">Open</button><button class="alt" data-act="unshare" data-key="${esc(key)}">Unfollow</button></div>`
-    : `<div class="row">${icon("share")}<div class="body"><div class="name">${esc(shareName(r))}</div><div class="meta" data-stats="${esc(r.sid)}">${shareMeta(r)}</div></div>
-        <button class="alt" data-act="share-open" data-sid="${esc(r.sid)}">Link</button><button class="alt" data-act="unshare" data-key="${esc(key)}">Delete</button></div>`)
-  return `<h2>Shares</h2>
-    ${rows.join("") || `<div class="meta">No links yet. Share a folder from Search, or a file from its preview.</div>`}
-    <div class="row"><input id="sh-follow" placeholder="Paste a link to follow" /><input id="sh-follow-pw" type="password" autocomplete="off" placeholder="Password" style="flex:0 0 110px" /><button class="go" data-act="follow-go">Follow</button></div>`
+  return ""
 }
 
 function paintSheet(root) {
@@ -595,13 +599,43 @@ function paintSheet(root) {
   painted.sheet = state.sheet
   if (!state.sheet) { root.innerHTML = ""; return }
   root.innerHTML = `<div class="scrim" data-act="sheet-off"></div><div class="sheet">${sheetHTML(state.sheet)}</div>`
-  if (state.sheet.kind === "shares") fillShareStats(root)
-  if (state.sheet.kind === "activity" && !state.sheet.events) fillActivity(state.sheet)
+}
+
+// Settings pages the core owns: the drive's own log and its links. Each is a section id → { title, html(), fill(main) }.
+let activity = null // the last ACTIVITY_DAYS' events, read on entry to the page
+export const pages = {
+  activity: {
+    title: "Activity",
+    meta: () => `What changed in the last ${ACTIVITY_DAYS} days; any moment of the drive, as it was`,
+    open() { fillActivity() }, // the log as of now; what is in hand paints first
+    html() {
+      const rows = (activity ?? []).map((e) => `<div class="row"><div class="body"><div class="name">${esc(e.text)}</div><div class="meta">${esc(e.when)}</div></div>
+        <button class="alt" data-act="view-at" data-at="${e.at - 1}">Before</button></div>`)
+      return `<div class="section"><h2>Last ${ACTIVITY_DAYS} days${activity?.length >= ACTIVITY_MAX ? " · the newest" : ""}</h2>${activity ? rows.join("") || `<div class="row"><div class="meta">Nothing yet.</div></div>` : `<div class="row"><div class="meta">Loading…</div></div>`}</div>
+        <div class="section"><h2>As it was</h2><div class="row"><input id="ac-at" type="datetime-local" /><button class="alt" data-act="view-at-input">View at</button></div></div>`
+    },
+    fill() { if (!activity) fillActivity() }, // a direct landing (reload): nothing in hand yet
+  },
+  shares: {
+    title: "Shares",
+    meta: () => { const n = Object.keys(shares).length; return n ? `${n} link${n === 1 ? "" : "s"}` : "Links to folders and files, links you follow" },
+    html() {
+      const rows = Object.entries(shares).map(([key, r]) => r.op === "follow"
+        ? `<div class="row">${icon("shared")}<div class="body"><div class="name">${esc(r.name)}</div><div class="meta">followed · ${esc(new URL(r.host).host)}</div></div>
+            <button class="alt" data-act="go-path" data-path="/Shared">Open</button><button class="alt" data-act="unshare" data-key="${esc(key)}">Unfollow</button></div>`
+        : `<div class="row">${icon("share")}<div class="body"><div class="name">${esc(shareName(r))}</div><div class="meta" data-stats="${esc(r.sid)}">${shareMeta(r)}</div></div>
+            <button class="alt" data-act="share-open" data-sid="${esc(r.sid)}">Link</button><button class="alt" data-act="unshare" data-key="${esc(key)}">Delete</button></div>`)
+      return `<div class="section"><h2>Links</h2>${rows.join("") || `<div class="row"><div class="meta">No links yet. Share a folder from Search, or a file from its preview.</div></div>`}</div>
+        <div class="section"><h2>Follow a link</h2><div class="row"><input id="sh-follow" placeholder="Paste a link to follow" /><input id="sh-follow-pw" type="password" autocomplete="off" placeholder="Password" style="flex:0 0 110px" /><button class="go" data-act="follow-go">Follow</button></div></div>`
+    },
+    fill(main) { fillShareStats(main) },
+  },
 }
 
 // --- § history: the journal is the log; a snapshot + the journal is any past state ---
 
 const ACTIVITY_DAYS = 7
+const ACTIVITY_MAX = 200 // the newest records of the window: an import is thousands, a page is a screen or two
 
 function pastLabel(at) {
   return new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
@@ -624,18 +658,22 @@ function describe(rec) {
   return ""
 }
 
-async function fillActivity(sheet) {
+let activityBusy = false
+async function fillActivity() {
+  if (activityBusy) return
+  activityBusy = true
   try {
-    const recs = await drive.journalSince(String(Date.now() - ACTIVITY_DAYS * 864e5))
-    const events = []
+    const recs = await drive.journalSince(String(Date.now() - ACTIVITY_DAYS * 864e5), ACTIVITY_MAX)
+    activity = []
     for (const [k, rec] of recs.reverse()) {
       const text = describe(rec)
       if (!text) continue // meta patches (placeholders, keys) are plumbing, not events
       const at = Number(k.split("-")[0])
-      events.push({ at, text, when: pastLabel(at) })
+      activity.push({ at, text, when: pastLabel(at) })
     }
-    if (state.sheet === sheet) dispatch({ type: "sheet", sheet: { ...sheet, events } })
-  } catch (e) { if (state.sheet === sheet) dispatch({ type: "sheet", sheet: { ...sheet, events: [{ at: 0, text: e.message, when: "" }] } }) }
+  } catch (e) { activity = [{ at: 0, text: e.message, when: "" }] }
+  finally { activityBusy = false }
+  if (state.path === "/activity") { painted.app = ""; render() } // the page, if it is up
 }
 
 // Time travel: paint the drive as it was at `at`, read-only, with per-file Restore and a
@@ -715,7 +753,7 @@ async function doUnshare(key) {
     else await drive.unshare(s.sid)
     applyRec(owned, { op: s.op === "follow" ? "unfollow" : "unshare", sid: s.sid })
     await mountFollows()
-    dispatch({ type: "sheet", sheet: { kind: "shares" } })
+    painted.app = ""; render()
   } catch (e) { alert(e.message) }
 }
 
@@ -745,7 +783,7 @@ async function upload(event) {
       const h = drive.hash(bytes)
       const when = f.lastModified || Date.now()
       const path = IMAGE.test(f.name)
-        ? `/photos/${new Date(when).getFullYear()}/${f.name}`
+        ? `${galleryAt()}/${new Date(when).getFullYear()}/${f.name}`
         : `${state.path === "/" ? "" : state.path.replace(/\/$/, "")}/${f.name}`
       const twin = Object.values(owned).find((e) => e.size === bytes.length && e.h === h)
       if (twin?.path === path) continue
@@ -759,6 +797,17 @@ async function upload(event) {
   }
   dispatch({ type: "busy", text: "" })
   if (linked.length) alert(`Same bytes already on the drive, linked without upload:\n${linked.join("\n")}`)
+}
+// The drive's own photos folder, in its casing (/photos written here, /Photos imported): the default gallery.
+export function photosFolder() {
+  const p = Object.values(state.entries).find((e) => /^\/photos\//i.test(e.path || ""))?.path
+  return p ? p.slice(0, p.indexOf("/", 1)) : "/photos"
+}
+// Where a picture lands: the gallery open, the gallery folder Files is in, else the drive's own — by year under it.
+function galleryAt() {
+  if (state.app === "photos" && state.path !== "/") return state.path
+  const root = "/" + (state.path.split("/")[1] || "")
+  return state.app === "files" && GALLERY.test(root) ? root : photosFolder()
 }
 
 // Thumb cache: sealed under the MK like the index, disposable, wiped with the account.
@@ -880,8 +929,9 @@ function rememberThumb(o) {
   thumbMinted.add(o)
   thumbHave?.add(o)
 }
-export async function listThumbs() {
-  if (thumbHave) return thumbHave
+export async function listThumbs(fresh = false) {
+  if (thumbHave && !fresh) return thumbHave
+  if (fresh) thumbHaveP = null
   thumbHaveP ||= drive.ls("/t").then((rows) => {
     thumbHave = new Set(rows.map((o) => o.path.slice(3)))
     for (const o of thumbMinted) thumbHave.add(o)
@@ -924,8 +974,10 @@ function warmAtRest() {
   }
   // A busy store (429/503) leaves the pass unfinished: come back for the rest rather than
   // waiting for the next unlock. The search tower starts only once nothing is left to warm.
+  thumbsAllHere = false
   const pass = () => warmThumbs(media).then((left) => {
     if (left) { setTimeout(pass, 60_000); return }
+    thumbsAllHere = true // every stored thumb is on the device: the index may read them now
     apps.photos?.mint?.() // the backlog of thumbs that do not exist yet, gallery open or not
     apps.photos?.kick?.()
     apps.photos?.warm?.()
@@ -933,6 +985,7 @@ function warmAtRest() {
   pass()
 }
 let warming = null
+let thumbsAllHere = false // the warm pass ran to its end since the last unlock or sync of new entries
 export function warmThumbs(list) {
   warming ??= warmAll(list).catch(() => 0).finally(() => { warming = null })
   return warming
@@ -942,20 +995,23 @@ const SLICE = 512 // POST /sign takes 1..512 items (authz.ts): a 500-photo drive
 async function warmAll(list) {
   const have = await listThumbs()
   const cache = await thumbCache()
+  const held = new Set(cache ? await cache.keys().catch(() => []) : []) // one call, not a read and a decrypt per thumb the device already holds
   const cold = []
   for (const p of list) {
     if (!have.has(p.o) || warmed.has(p.o)) continue
-    const hit = cache && await cache.match(`/t/${p.o}`)
-    if (!hit) { cold.push(p); continue }
+    if (!held.has(`/t/${p.o}`)) { cold.push(p); continue }
     warmed.add(p.o)
-    if (!p.ph) await stagePh(p, hit)
+    if (!p.ph) await stagePh(p, await cache.match(`/t/${p.o}`))
   }
+  // The grid's own reads come first: while tiles wait (apps.photos.pending), the pass holds its slot.
+  const idle = async () => { while (apps.photos?.pending?.()) await new Promise((r) => setTimeout(r, 200)) }
   for (let at = 0; at < cold.length && !drive.paused(); at += SLICE) {
     const slice = cold.slice(at, at + SLICE)
     await Promise.all(slice.map((p) => drive.url("GET", `/t/${p.o}`).catch(() => {}))) // fills the cap cache in one go
     let i = 0
     await Promise.all(Array.from({ length: Math.min(4, slice.length) }, async () => {
       while (i < slice.length && !drive.paused()) {
+        await idle()
         const p = slice[i++]
         try {
           const bytes = await thumbOnlyBytes(p)
@@ -971,6 +1027,7 @@ async function warmAll(list) {
   }
   return cold.filter((p) => !warmed.has(p.o)).length
 }
+export const thumbsWarm = () => thumbsAllHere // every stored thumb is on this device — never true between two tries of the pass
 // The blur placeholder from thumb bytes already in hand: one 8 px decode, journalled in batch.
 async function stagePh(p, bytes) {
   if (!p?.id || p.ph) return
@@ -1048,10 +1105,23 @@ async function decodeSamples(codec, datas) {
   return []
 }
 const decodeSample = async (codec, data) => (data?.length ? (await decodeSamples(codec, [data]))[0] ?? null : null)
-async function frameToJpeg(frame, max) {
-  const s = Math.min(1, max / Math.max(frame.displayWidth, frame.displayHeight))
-  const canvas = new OffscreenCanvas(Math.round(frame.displayWidth * s) || 1, Math.round(frame.displayHeight * s) || 1)
-  canvas.getContext("2d").drawImage(frame, 0, 0, canvas.width, canvas.height)
+// A decoded frame as the film shows it: WebCodecs hands over the sensor's picture, the track says how far it turns.
+function picture(frame, rotation) {
+  const w = frame.displayWidth ?? frame.width, h = frame.displayHeight ?? frame.height
+  if (!rotation) return { src: frame, w, h }
+  const quarter = rotation % 180 !== 0
+  const c = new OffscreenCanvas(quarter ? h : w, quarter ? w : h)
+  const ctx = c.getContext("2d")
+  ctx.translate(c.width / 2, c.height / 2)
+  ctx.rotate((rotation * Math.PI) / 180)
+  ctx.drawImage(frame, -w / 2, -h / 2)
+  return { src: c, w: c.width, h: c.height }
+}
+async function frameToJpeg(frame, max, rotation) {
+  const { src, w, h } = picture(frame, rotation)
+  const s = Math.min(1, max / Math.max(w, h))
+  const canvas = new OffscreenCanvas(Math.round(w * s) || 1, Math.round(h * s) || 1)
+  canvas.getContext("2d").drawImage(src, 0, 0, canvas.width, canvas.height)
   frame.close()
   return new Uint8Array(await (await canvas.convertToBlob({ type: "image/jpeg", quality: 0.7 })).arrayBuffer())
 }
@@ -1080,7 +1150,7 @@ async function genVideoThumbNow(p) {
     const data = await drive.plainRange(idx.path, s.off, s.off + s.size, { size: p.size, k: p.k })
     const frame = await decodeSample(idx.track.codec, data)
     if (!frame) return null
-    const bytes = await frameToJpeg(frame, 384)
+    const bytes = await frameToJpeg(frame, 384, idx.track.rotation)
     await storeThumb(p, bytes)
     return bytes
   } catch { return null }
@@ -1141,11 +1211,11 @@ async function mintStrip(p, signal, onCell) {
   const ctx = sheet.getContext("2d")
   const cells = []
   for (let i = 0; i < frames.length; i++) {
-    const frame = frames[i]
-    const side = Math.min(frame.displayWidth, frame.displayHeight)
-    ctx.drawImage(frame, (frame.displayWidth - side) / 2, (frame.displayHeight - side) / 2, side, side, 0, i * CELL, CELL, CELL)
-    const cell = await squareJpeg(frame, frame.displayWidth, frame.displayHeight)
-    frame.close()
+    const { src, w, h } = picture(frames[i], idx.track.rotation)
+    const side = Math.min(w, h)
+    ctx.drawImage(src, (w - side) / 2, (h - side) / 2, side, side, 0, i * CELL, CELL, CELL)
+    const cell = await squareJpeg(src, w, h)
+    frames[i].close()
     cells.push(cell)
     onCell?.(i, cell)
   }
@@ -1185,18 +1255,25 @@ async function capturePoster(el, p) {
   try {
     if (await thumbOnlyBytes(p)) return
     const bmp = await createImageBitmap(el)
-    const t = await scaleBlob(bmp, 384, 0.7)
+    const t = await scaleBlob(picture(bmp, Number(el.dataset.rotate) || 0).src, 384, 0.7) // the element turns; its frames do not
     bmp.close()
     const bytes = new Uint8Array(await t.arrayBuffer())
     await storeThumb(p, bytes)
   } catch {}
 }
 function why(e) {
+  if ((e?.status === 503 && drive.paused()) || e?.name === "TypeError") return "Not on this device" // api() says 503 offline; a presigned fetch dies raw
   if (e?.status === 503 || e?.status === 429) return "Storage busy, try again"
   if (e?.name === "OperationError" || e?.code === 3 || e?.code === 4) return "Couldn't open this video"
   const s = (e?.message || e?.name || (typeof e === "string" ? e : "")).trim()
   if (/DRV1/.test(s)) return "Couldn't open this video"
   return s || "Couldn't open"
+}
+// What the viewer could not show, said in its frame: a picture missing offline is not a dialog to dismiss.
+function note(overlay, e) {
+  const box = overlay.querySelector(".media")
+  if (!box || box.querySelector(".note")) return
+  box.insertAdjacentHTML("beforeend", `<div class="note">${esc(why(e))}</div>`)
 }
 const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`
 // The strip is laid out empty at once; each cell drops into its slot as it arrives. A phone
@@ -1285,7 +1362,7 @@ async function playVideo(overlay, id, e, name, warm, signal) {
   v.playsInline = true
   v.setAttribute("playsinline", "")
   if (warm?.url) v.poster = warm.url
-  v.onerror = () => { if (live()) alert(why(v.error)) }
+  v.onerror = () => { if (live()) note(overlay, v.error) }
   v.onloadeddata = () => {
     if (!live()) return
     v.classList.add("on")
@@ -1309,6 +1386,7 @@ async function playVideo(overlay, id, e, name, warm, signal) {
       if (!err?.fallback) throw err
       if (!live()) return
       // Not an MSE codec: the whole object, with the poster and the progress bar standing in.
+      console.error(`video ${name}: whole file (${err.message})`) // console.error: the iOS shell forwards it to its log
       await playBlob(v, { ...opts, type: videoType(name) })
     }
     if (!live()) return
@@ -1318,7 +1396,7 @@ async function playVideo(overlay, id, e, name, warm, signal) {
     void fillStrip(p, bar, signal, live)
   } catch (err) {
     if (err?.name === "AbortError" || !live()) return
-    alert(why(err))
+    note(overlay, err)
   }
 }
 
@@ -1427,8 +1505,11 @@ function readOnlyAt(path) {
   return path !== "/" && Object.values(state.entries).some((e) => (e.mount || e.trash || e.past) && (e.path === path || e.path.startsWith(path.replace(/\/$/, "") + "/")))
 }
 
-// Delete = a journal rm; the entry waits in trash for RETENTION, its object untouched.
+// Delete = a journal rm; the entry waits in trash for RETENTION, its object untouched. Nothing selected is not a
+// delete: a folder whose files are all already in the trash used to journal an empty rm and still say "Moved to
+// Trash", which is how a delete that did nothing looked like one that worked.
 async function doDelete(ids) {
+  if (!ids.length) throw new Error("Nothing here to delete: the files under it are already in the Trash")
   const rec = { op: "rm", ids }
   await drive.journal(rec)
   const entries = { ...owned }
@@ -1453,11 +1534,13 @@ async function doRestore(id) {
 
 // Delete permanently / Empty Trash: the entries leave the trash and their bytes go now (drive.purge).
 async function doPurge(ids) {
-  const what = ids.length === 1 ? trash[ids[0]].path.split("/").pop() : `${ids.length} items`
+  const known = ids.filter((id) => trash[id]) // a stale palette (another device emptied it) names ids the trash lost
+  if (!known.length) throw new Error("The Trash is already empty")
+  const what = known.length === 1 ? trash[known[0]].path.split("/").pop() : `${known.length} items`
   if (!confirm(`Delete ${what} permanently? This cannot be undone.`)) return
   dispatch({ type: "busy", text: "Deleting…" })
   try {
-    const rec = await drive.purge({ entries: owned, trash }, ids)
+    const rec = await drive.purge({ entries: owned, trash }, known)
     const entries = { ...owned }
     applyRec(entries, rec)
     state.sel = ""
@@ -1494,7 +1577,7 @@ async function localThumb(bytes, path) {
     if (s && s.off + s.size <= bytes.length) {
       const frame = await decodeSample(track.codec, bytes.subarray(s.off, s.off + s.size))
       if (frame) {
-        const jpeg = await frameToJpeg(frame, 384)
+        const jpeg = await frameToJpeg(frame, 384, track.rotation)
         bmp = await createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }))
         const ph = phOf(bmp)
         bmp.close()
@@ -1648,7 +1731,7 @@ async function queued() {
 }
 // Pinned folders: every original under them is on the device — fetched here one by one, never evicted.
 const PINS = `drivePinned${BASE ? `@${BASE}` : ""}`
-const pins = () => { try { return JSON.parse(localStorage.getItem(PINS) || "[]") } catch { return [] } }
+export const pins = () => { try { return JSON.parse(localStorage.getItem(PINS) || "[]") } catch { return [] } }
 let pinBusy = false
 async function pinTick() {
   const at = pins()
@@ -1662,12 +1745,12 @@ setInterval(() => wake(), 15_000) // the journal listed every 15 s while the pag
 document.addEventListener("visibilitychange", () => { if (!document.hidden) wake() })
 addEventListener("drive-journal", () => syncTick()) // the shell's Files extension just wrote the journal
 addEventListener("online", () => { drive._pauseUntil = 0; wake() }) // back on the network: the backoff a dead link piled up goes, the tick runs now
-// An offline unlock left the MK without a token and the store unread: once the authorizer answers again the passkey
-// signs in for real (Face ID asked only when the network is truly back), the store truth replaces the cached paint,
-// then the tick runs.
+// An offline unlock left the MK without a token and the store unread: once the authorizer answers again the device
+// code (a shell) or the passkey signs in for real (Face ID asked only when the network is truly back), the store
+// truth replaces the cached paint, then the tick runs.
 async function wake() {
-  if (drive.mk && !drive.token && !document.hidden && !drive.paused()) {
-    try { await fetch(`${BASE}/health`); await drive.unlock(); await boot() } catch { return }
+  if (drive.mk && !drive.token && !drive._remint && !document.hidden && !drive.paused()) {
+    try { await fetch(`${BASE}/health`); await (drive._deviceCode ? drive.remint() : drive.unlock()); await boot() } catch { return }
   }
   await queued()
   syncTick()
@@ -1697,6 +1780,7 @@ export async function attended(run) {
 export const failed = (errors) => (errors.length ? `\nFailed:\n${errors.slice(0, 5).join("\n")}${errors.length > 5 ? `\n…and ${errors.length - 5} more` : ""}` : "")
 
 export let mediaBusy = false // one photo pipeline at a time: a second tap must not stack a run
+export const backup = { total: 0, left: 0, at: 0 } // the camera roll against the drive, as of the last pass: what the footer says
 // `auto` (unattended, see autoMedia): no palette, no dialogs — the busy pill is the only trace.
 async function doBackup(auto = false) {
   if (!auto) dispatch({ type: "palette", open: false })
@@ -1707,6 +1791,7 @@ async function doBackup(auto = false) {
     const list = (await drive.photosCall("photosList")) || []
     const have = new Set(Object.values(state.entries).map((e) => e.path))
     const todo = list.filter((a) => { const p = photoPath(a); return !have.has(p) && !(tombstones[p] > (a.mtime || 0)) })
+    Object.assign(backup, { total: list.length, left: todo.length, at: Date.now() })
     // Weak-RTT networks: latency dominates, so keep 4 items in flight (journal
     // writers never collide by design) and repaint in batches, not per photo.
     const CONC = 4
@@ -1740,7 +1825,8 @@ async function doBackup(auto = false) {
           if (cancelled(e)) throw e
           failed.push(`${a.name}: ${e.message}`) // flaky network: keep going, report at the end
         }
-        dispatch({ type: "busy", text: `Backing up ${++done}/${todo.length}` })
+        backup.left = todo.length - ++done
+        dispatch({ type: "busy", text: `Backing up ${done}/${todo.length}` })
         if (done % 8 === 0) adopt({ ...owned, ...batch })
       }
     }))
@@ -1891,12 +1977,14 @@ function isOnPath(path, cwd) {
   return cwd === path || cwd.startsWith(path + "/")
 }
 
+// A root folder named Photos — or Photos-Pro, Photos 2019 — is a gallery: the Photos app opens on it, and its glyph says so.
+const GALLERY = /^\/photos\b[^/]*$/i
 function glyph(r) {
   if (!r.dir) return icon("file")
   if (r.path === "/Trash") return icon("trash")
   if (r.mount) return icon("shared")
+  if (GALLERY.test(r.path) && apps.photos) return icon("photos")
   const n = r.name.toLowerCase()
-  if (n === "photos") return icon("photos")
   if (n === "notes") return icon("notes")
   if (n === "music") return icon("music")
   if (n === "videos" || n === "video") return icon("videos")
@@ -1916,49 +2004,56 @@ function rowHTML(r, on) {
 
 // --- file preview: pane on wide, overlay on phone; thumbs/ph reused, originals only on demand ---
 
+const HTML = /\.html?$/i
 function kindOf(name) {
   if (IMAGE.test(name)) return "image"
   if (VIDEO.test(name)) return "video"
   if (AUDIO.test(name)) return "audio"
   if (PDF.test(name)) return "pdf"
+  if (HTML.test(name)) return "html"
   if (TEXT.test(name)) return "text"
   return "file"
 }
 
+// The preview's chrome is the app's header: Back (an overlay) or nothing (a pane), the name and its meta as the title,
+// the acts on the right. The body below holds the file: a photo card that opens the viewer, a player, a page, the text.
 function previewHTML(id, closable = false) {
   const e = state.entries[id]
   if (!e) return ""
   const name = (e.path || "").split("/").pop() || ""
   const kind = kindOf(name)
   const when = e.mtime ? new Date(e.mtime).toLocaleDateString() : ""
-  // image/video open the full original in the lightbox; blur ph paints instantly, thumb crossfades in
-  const media = (kind === "image" || kind === "video")
-    ? `<div class="th t${tint(id)}" data-act="photo" data-id="${esc(id)}">${e.ph ? `<img class="blur" src="${phUrl(e)}" alt="">` : ""}${kind === "video" ? `<div class="pv-glyph">${icon("videos")}</div>` : ""}<img data-fid="${esc(id)}" decoding="async" alt=""></div>`
-    : `<div class="th t${tint(id)}"><div class="pv-glyph">${glyph({ dir: false, name })}</div></div>`
+  // A picture starts as its blur, a video as its thumb (fillPreview), the rest on the bare background: a tinted card
+  // with a glyph that a text replaces a moment later would only blink. A file nothing here can show keeps the glyph.
+  const media = kind === "image"
+    ? `<div class="th t${tint(id)}" data-act="photo" data-id="${esc(id)}">${e.ph ? `<img class="blur" src="${phUrl(e)}" alt="">` : ""}<img data-fid="${esc(id)}" decoding="async" alt=""></div>`
+    : kind === "file" ? `<div class="th t${tint(id)}"><div class="pv-glyph">${glyph({ dir: false, name })}</div></div>`
+    : ""
+  const acts = e.trash ? `<button class="alt" data-act="restore" data-id="${esc(id)}">Restore</button><button class="alt" data-act="purge" data-id="${esc(id)}">Delete</button>`
+    : e.past ? `<button class="alt" data-act="restore-past" data-id="${esc(id)}">Restore</button>`
+    : drive.mk && !e.mount ? `<button class="ghost" data-act="share-file" data-id="${esc(id)}" aria-label="Share">${icon("share")}</button><button class="ghost" data-act="rm" data-id="${esc(id)}" aria-label="Delete">${icon("trash")}</button>` : ""
   return `<div class="pv" data-id="${esc(id)}">
-    <div class="pv-body">${media}</div>
-    <div class="pv-head">
-      <div class="body"><div class="pv-name">${esc(name)}</div><div class="pv-meta">${esc(pretty(e.size))}${when ? " · " + esc(when) : ""}</div></div>
-      ${e.trash ? `<button class="go" data-act="restore" data-id="${esc(id)}">Restore</button><button class="alt" data-act="purge" data-id="${esc(id)}">Delete permanently</button>`
-      : e.past ? `<button class="go" data-act="restore-past" data-id="${esc(id)}">Restore</button>`
-      : drive.mk && !e.mount ? `<button class="go" data-act="share-file" data-id="${esc(id)}">Share</button><button class="alt" data-act="rm" data-id="${esc(id)}">Delete</button>` : ""}
-      <button class="go" data-act="download" data-id="${esc(id)}" data-name="${esc(name)}">Download</button>
-      ${closable ? `<button class="ghost" data-act="pv-close" aria-label="Close">✕</button>` : ""}
+    <div class="hdr">
+      ${closable ? `<button class="ghost" data-act="pv-close" aria-label="Back">${icon("back")}</button>` : slot(20)}
+      <div class="ttl"><span class="app">${esc(name)}</span><span class="place">${esc(pretty(e.size))}${when ? " · " + esc(when) : ""}</span></div>
+      <div class="acts">${acts}<button class="ghost" data-act="download" data-id="${esc(id)}" data-name="${esc(name)}" aria-label="Download">${icon("download")}</button></div>
     </div>
+    <div class="pv-body">${media}</div>
   </div>`
 }
 
-// Fill the async part of a painted preview: thumb for images (cache-first, backfills
-// t/<id> via genThumb), existing t/ for videos (never decode the original here), original
-// fetch for text/pdf/audio — only on explicit selection.
+// Fill the async part of a painted preview: thumb for images (cache-first, backfills t/<id> via genThumb); the
+// player for a video (the same streaming path as the viewer) or a sound; the original for text, html and pdf —
+// only on explicit selection. A read that fails says so in the body: a card that stays blank tells nothing.
 async function fillPreview(root, id) {
   const e = state.entries[id]
   if (!root || !e) return
   const name = (e.path || "").split("/").pop() || ""
   const kind = kindOf(name)
+  const body = () => { const b = root.querySelector(`.pv[data-id="${CSS.escape(id)}"] .pv-body`); return b?.isConnected ? b : null }
   try {
-    if (kind === "image" || kind === "video") {
-      const bytes = kind === "video" ? await thumbOnlyBytes({ id, o: e.o }) : await thumbBytes({ id, o: e.o })
+    if (kind === "image") {
+      const bytes = await thumbBytes({ id, o: e.o })
       if (!bytes) return
       const img = root.querySelector(`.pv[data-id="${CSS.escape(id)}"] img[data-fid]`)
       if (!img?.isConnected) return
@@ -1967,14 +2062,69 @@ async function fillPreview(root, id) {
       return
     }
     if (kind === "file") return
-    if (kind === "text" && (e.size ?? 0) > 262144) return // oversized text keeps the tint card
+    if (kind === "video") {
+      const b = body()
+      if (!b) return
+      // WebKit paints nothing from a MediaSource until playback is asked for: the stored thumb stands in as the
+      // poster until the first frame (playStream drops it when the clip turns: it would turn with it).
+      b.innerHTML = `<div class="pv-video"><video class="pv-player" controls autoplay playsinline preload="metadata"></video></div>`
+      const box = b.firstElementChild, v = box.firstElementChild
+      const gone = new AbortController()
+      new MutationObserver((_, mo) => { if (!v.isConnected) { mo.disconnect(); gone.abort(); v.pause(); v.removeAttribute("src"); v.load() } }).observe(root, { childList: true, subtree: true })
+      thumbOnlyBytes({ id, o: e.o }).then((t) => { if (t && v.isConnected && !v.dataset.rotate && v.paused) v.poster = URL.createObjectURL(new Blob([t], { type: "image/jpeg" })) }).catch(() => {})
+      bindFullscreen(box, v)
+      const opts = { path: `/o/${e.o}`, size: e.size, k: e.k, type: videoType(name), signal: gone.signal }
+      try {
+        const stream = playStream(v, opts) // the MediaSource src is attached synchronously: the tap that selected the file is still the gesture
+        if (v.src) v.play().catch(() => {})
+        await stream
+      } catch (err) { if (err?.fallback) await playBlob(v, opts); else throw err }
+      return
+    }
+    if (kind === "audio") {
+      const b = body()
+      if (!b) return
+      // The player is asked to play before its bytes arrive: the tap that selected the file is the gesture playback is granted to.
+      b.innerHTML = `<div class="pv-sound"><div class="pv-glyph">${icon("music")}</div><audio class="pv-player" controls autoplay></audio></div>`
+      const a = b.querySelector("audio")
+      a.play().catch(() => {})
+      const bytes = await drive.get(`/o/${e.o}`)
+      if (a.isConnected) a.src = URL.createObjectURL(new Blob([bytes], { type: `audio/${name.split(".").pop().toLowerCase().replace("mp3", "mpeg").replace("m4a", "mp4")}` }))
+      return
+    }
+    if (kind === "text" && (e.size ?? 0) > 262144) { const b = body(); if (b) b.innerHTML = `<div class="pv-note">Too big to show here · Download</div>`; return }
     const bytes = await drive.get(`/o/${e.o}`)
-    const body = root.querySelector(`.pv[data-id="${CSS.escape(id)}"] .pv-body`)
-    if (!body?.isConnected) return
-    if (kind === "text") body.innerHTML = `<pre class="pv-text">${esc(new TextDecoder().decode(bytes))}</pre>`
-    else if (kind === "pdf") body.innerHTML = `<iframe class="pv-frame" src="${URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }))}"></iframe>`
-    else body.innerHTML = `<audio controls src="${URL.createObjectURL(new Blob([bytes]))}"></audio>`
-  } catch {}
+    const b = body()
+    if (!b) return
+    if (kind === "text") b.innerHTML = `<pre class="pv-text">${esc(new TextDecoder().decode(bytes))}</pre>`
+    else if (kind === "pdf") b.innerHTML = `<iframe class="pv-frame" src="${URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }))}"></iframe>`
+    else if (kind === "html") {
+      // A page from the drive runs nothing and reaches nothing: no scripts, no origin, no forms, no navigation
+      // (sandbox with no allowance), and a policy that blocks every network load — what is inline shows, the rest is blank.
+      const doc = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:">${new TextDecoder().decode(bytes)}`
+      const f = document.createElement("iframe")
+      f.className = "pv-frame"
+      f.setAttribute("sandbox", "")
+      f.srcdoc = doc
+      b.replaceChildren(f)
+    }
+  } catch (err) {
+    const b = body()
+    if (b) b.innerHTML = `<div class="pv-note">Could not open ${esc(name)}<div>${esc(err?.status === 404 ? "Not on the store" : err?.message || "")}</div></div>`
+  }
+}
+// The player's own fullscreen button fullscreens the <video>, where the UA sheet undoes the turn a clip needs
+// (video.js data-rotate): the box goes fullscreen instead, the clip turned inside it. A phone follows the picture:
+// a landscape film locks the screen landscape, a portrait one portrait, until fullscreen ends.
+function bindFullscreen(box, v) {
+  box.addEventListener("fullscreenchange", () => {
+    const on = document.fullscreenElement
+    if (on === v && v.dataset.rotate) { document.exitFullscreen().then(() => box.requestFullscreen()).catch(() => {}); return }
+    if (!on) { screen.orientation?.unlock?.(); return }
+    const turned = v.dataset.rotate === "90" || v.dataset.rotate === "270"
+    const landscape = turned ? v.videoHeight > v.videoWidth : v.videoWidth > v.videoHeight
+    screen.orientation?.lock?.(landscape ? "landscape" : "portrait").catch(() => {})
+  })
 }
 
 function paintFiles(main) {
@@ -1984,11 +2134,12 @@ function paintFiles(main) {
   const split = isWide && (cs.length > 1 || sel)
   const prev = [...main.querySelectorAll("#files-split .pane")].map((p) => p.scrollTop)
   const panes = cs.map((c) => c.rows.map((r) => rowHTML(r, r.dir ? isOnPath(r.path, state.path) : r.id === sel)).join(""))
+  const footer = state.path === "/" && !drive.link && !state.past ? contributions("footer").join("") : ""
   main.innerHTML = `<div class="view"><div class="${split ? "split" : ""}" id="files-split">
     ${split
       ? panes.map((p) => `<div class="pane">${p}</div>`).join("") + (sel ? `<div class="pane pv-pane">${previewHTML(sel)}</div>` : "")
       : panes[0]}
-  </div></div>`
+  </div></div>${footer ? `<div class="foot">${footer}</div>` : ""}`
   const el = main.querySelector("#files-split")
   if (prev.length) requestAnimationFrame(() => [...el.querySelectorAll(".pane")].forEach((p, i) => { p.scrollTop = prev[i] || 0 }))
   if (sel) fillPreview(el, sel)
@@ -2074,7 +2225,7 @@ async function openPhoto(id, overlay) {
     if (warm?.live) void playLive(overlay, id, warm.live, signal) // the still is in: its motion can have the bandwidth now
   } catch (err) {
     if (err?.name === "AbortError") return
-    alert(why(err))
+    note(overlay, err)
   }
 }
 
@@ -2100,7 +2251,8 @@ function openFile(id) {
   overlay.innerHTML = previewHTML(id, true)
   overlay.addEventListener("click", (e) => {
     const t = e.target.closest("[data-act]")
-    if (!t) { if (e.target === overlay) overlay.remove(); return }
+    if (!t) return
+    overlay.replaceChildren() // the player's element leaves the tree: its stream stops (fillPreview watches it)
     overlay.remove()
     if (t.dataset.act !== "pv-close") onAct(t)
   })
@@ -2166,17 +2318,20 @@ function onAct(t) {
   if (act === "up") { dispatch({ type: "up" }); return }
   if (act === "search") { for (const a of Object.values(apps)) a.warm?.(); dispatch({ type: "palette", open: true }); return }
   if (act === "palette-off") { dispatch({ type: "palette", open: false }); return }
-  if (act === "palette-clear") { const q = document.querySelector(".palette .q"); if (q) { q.value = ""; q.focus() } dispatch({ type: "query", value: "" }); return }
+  if (act === "palette-clear") { const q = document.querySelector(".hdr .q"); if (q) { q.value = ""; q.focus() } dispatch({ type: "query", value: "" }); return }
   if (act === "go") { dispatch({ type: "go", app: t.dataset.app, path: t.dataset.app === "files" ? "/" : undefined }); return }
   if (act === "upload") { dispatch({ type: "palette", open: false }); document.getElementById("pick").click(); return }
   // The lock screen's `host/<handle>` line: another drive — a handle on this origin, or the full address of a self-hosted
   // one. The page moves there; on past.app the worker's handle cookie makes it this device's drive from then on
   // (drive.past.app/ redirects to it), so a shell that landed on the demo leaves it for good. Log out first: the palette has no switch.
+  // The iOS shell is bound to past.app (WKAppBoundDomains, the price of its offline page): handles only there.
   if (act === "switch-drive") {
-    const v = prompt("Drive address, or a handle on this one", location.origin + BASE)?.trim()
+    const shell = !!window.webkit?.messageHandlers?.files // Android's shell navigates anywhere
+    const v = prompt(shell ? "Handle on this drive" : "Drive address, or a handle on this one", shell ? "" : location.origin + BASE)?.trim()
     if (!v) return
     let to
     if (/^[a-z0-9][a-z0-9-]{0,31}$/i.test(v)) to = `${location.origin}/${v.toLowerCase()}`
+    else if (shell) { alert(`Not a handle: ${v}`); return }
     else try { to = new URL(/^https?:\/\//.test(v) ? v : `https://${v}`).href } catch { alert(`Not a drive: ${v}`); return }
     location.href = to
     return
@@ -2199,17 +2354,17 @@ function onAct(t) {
     return
   }
   if (act === "clear-data") {
-    dispatch({ type: "palette", open: false })
     try { localStorage.removeItem(PINS) } catch {}
     drive.data.clear().catch(() => {})
+    painted.app = ""; render()
     return
   }
   // Shells: on = the key sits in the enclave keychain for backup, index and the Files replica to run unattended;
   // off = Face ID is the only way to it, nothing runs without the app open. Republish so the toggle lands now.
   if (act === "background") {
-    dispatch({ type: "palette", open: false })
     bgOn = !bgOn
     drive.nativeCall("backgroundSet", { on: bgOn }).then(() => drive.publishDisk?.(owned, tombstones, flags())).catch(() => {})
+    painted.app = ""; render()
     return
   }
   if (act === "open-file") { dispatch({ type: "palette", open: false }); openBlob(t.dataset.id, t.dataset.name); return }
@@ -2217,24 +2372,26 @@ function onAct(t) {
   if (act === "share-folder") { dispatch({ type: "sheet", sheet: { kind: "share", src: { prefix: state.path } } }); return }
   if (act === "share-file") { dispatch({ type: "sheet", sheet: { kind: "share", src: { ids: [t.dataset.id] } } }); return }
   if (act === "rm") { doDelete([t.dataset.id]).catch((e) => alert(e.message)); return }
+  // Up out of the folder only once its delete has landed: a refused one leaves you where you can see why.
   if (act === "rm-folder") {
     const path = state.path
-    dispatch({ type: "go", app: "files", path: path.slice(0, path.lastIndexOf("/")) || "/" })
-    doDelete(drive.shareIds(owned, { prefix: path })).catch((e) => alert(e.message))
+    doDelete(drive.shareIds(owned, { prefix: path }))
+      .then(() => dispatch({ type: "go", app: "files", path: path.slice(0, path.lastIndexOf("/")) || "/" }))
+      .catch((e) => alert(e.message))
     return
   }
   if (act === "restore") { doRestore(t.dataset.id).catch((e) => alert(e.message)); return }
   if (act === "purge") { doPurge([t.dataset.id]).catch((e) => alert(e.message)); return }
   if (act === "empty-trash") { dispatch({ type: "palette", open: false }); doPurge(Object.keys(trash)).catch((e) => alert(e.message)); return }
   if (act === "trash") { dispatch({ type: "go", app: "files", path: "/Trash" }); return }
-  if (act === "activity") { dispatch({ type: "sheet", sheet: { kind: "activity" } }); return }
+  if (act === "activity") { activity = null; dispatch({ type: "go", app: "settings", path: "/activity" }); return }
   if (act === "view-at") { viewAt(Number(t.dataset.at)); return }
   if (act === "view-at-input") { const v = document.getElementById("ac-at").value; if (v) viewAt(new Date(v).getTime()); return }
   if (act === "back-now") { leavePast(); return }
   if (act === "revert") { dispatch({ type: "sheet", sheet: { kind: "revert", at: state.past.at, entries: state.past.entries } }); return }
   if (act === "revert-go") { doRevert(state.sheet); return }
   if (act === "restore-past") { doRestorePast(t.dataset.id).catch((e) => alert(e.message)); return }
-  if (act === "shares") { dispatch({ type: "sheet", sheet: { kind: "shares" } }); return }
+  if (act === "shares") { dispatch({ type: "go", app: "settings", path: "/shares" }); return }
   if (act === "sheet-off") { dispatch({ type: "sheet", sheet: null }); return }
   if (act === "share-create") {
     const days = Number(document.getElementById("sh-exp").value)
@@ -2260,9 +2417,8 @@ function onAct(t) {
   if (t.classList.contains("crumb") && t.dataset.path) { dispatch({ type: "go", app: "files", path: t.dataset.path }); return }
   if (t.classList.contains("q-row")) {
     if (t.dataset.dir === "1") {
-      // A root folder named like a registered app opens that app (/photos, /Photos → gallery), as its glyph promises.
-      const seg = (t.dataset.path || "").replace(/^\//, "").toLowerCase()
-      dispatch(apps[seg] && seg !== "files" ? { type: "go", app: seg } : { type: "go", app: "files", path: t.dataset.path })
+      const p = t.dataset.path || ""
+      dispatch(GALLERY.test(p) && apps.photos ? { type: "go", app: "photos", path: p } : { type: "go", app: "files", path: p })
     } else openFile(t.dataset.id)
     return
   }
@@ -2290,9 +2446,8 @@ window.addEventListener("keydown", (e) => {
   else apps[state.app]?.escape?.()
 })
 addEventListener("popstate", () => {
-  const name = urlApp()
-  if (name.startsWith("s/")) return
-  dispatch({ type: "go", app: !name || name === "drive" || name === "files" ? "files" : name, path: !name || name === "files" || name === "drive" ? "/" : undefined })
+  if (urlApp().startsWith("s/")) return
+  dispatch({ type: "go", app: routeApp(), path: routePath() })
 })
 
 document.getElementById("pick").addEventListener("change", upload)
@@ -2358,7 +2513,7 @@ async function start() {
 render() // the URL's app, locked or not, before the session answers
 void start()
 // Offline shell (sw.js): once installed, the page and its modules come from the device. Resolves under <base>,
-// one worker per account. Absent in a WKWebView (no app-bound domains): the shells stay online for the page.
+// one worker per account. The iOS shell lists past.app as app-bound (WKAppBoundDomains), so it has one too.
 if (!framed) navigator.serviceWorker?.register("sw.js").catch(() => {})
 // A module script runs while readyState is already "interactive": a microtask here would settle
 // before apps/photos.js registered, and /photos would fall back to Files. DOMContentLoaded is the

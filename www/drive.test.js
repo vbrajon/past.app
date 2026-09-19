@@ -225,6 +225,34 @@ test("share: reader follows a prefix share until revoke", async () => {
     drive.headerKey = async () => { throw new Error("head read after compaction") }
     try { await drive.publishShare(rec, compacted.entries) } finally { drive.headerKey = heads }
 
+    // A device cache paints before the journal listing answers (a held listing: the paint is already in), and
+    // its delta repaints before .index is even asked for. The truth the store replays is the same whether the
+    // cache trails the index (its delta is a tail of the one in hand) or leads it (this device synced after the
+    // last compaction: listed again); a cache already at the truth paints once.
+    await drive.journal({ op: "meta", m: { [c]: { note: "delta" } } })
+    const truth = await drive.loadDrive()
+    expect(truth.entries[c].note).toBe("delta")
+    const gets = []
+    const { get, journalSince } = drive
+    drive.get = function (path) { gets.push(path); return get.call(this, path) }
+    let release = null // holds the boot's first listing; later ones (an index behind the cache) pass
+    drive.journalSince = function (v) { return release ? journalSince.call(this, v) : new Promise((r) => { release = () => r(journalSince.call(this, v)) }) }
+    try {
+      for (const cached of [compacted, truth]) {
+        gets.length = 0
+        release = null
+        const cold = structuredClone({ entries: cached.entries, trash: cached.trash, version: cached.version })
+        const paints = []
+        const seeding = drive.loadDrive((view) => paints.push({ ...structuredClone(view), at: gets.includes("/.index") }), structuredClone(cold))
+        await Bun.sleep(0)
+        expect(paints).toEqual([{ ...cold, at: false }])
+        release()
+        const seeded = await seeding
+        const warm = { entries: truth.entries, trash: truth.trash, version: truth.version, at: false }
+        expect(paints).toEqual(cached === truth ? [warm] : [{ ...cold, at: false }, warm])
+        expect(seeded).toEqual(truth)
+      }
+    } finally { Object.assign(drive, { get, journalSince }) }
     const reader = Object.assign(Object.create(drive), { token: null, mk: null, link: null, _signQ: null })
     const m = await reader.openShare(rec.sid, rec.key)
     expect(m.name).toBe("trip")
