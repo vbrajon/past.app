@@ -92,6 +92,21 @@ const $app = document.getElementById("app")
 export const painted = { shell: "", app: "", path: "", sel: "", pal: null, query: "", entries: null }
 window.addEventListener("drive-lock", () => { closePhoto(); dispatch({ type: "session", session: "locked" }) }) // an open video keeps reading otherwise
 matchMedia("(min-width: 768px)").addEventListener("change", () => { painted.app = ""; render() }) // phone ↔ wide: columns appear or fold
+// What went wrong on this page, kept across reloads and logouts: the last DIAG_MAX errors and boots, with the drive
+// they happened on. A shell writes the same lines into its own log (Diag.swift), beside its scene changes and the
+// deaths of this process — Settings › Crashes reads both.
+const DIAG_MAX = 40
+export const diag = {
+  lines() { try { return JSON.parse(localStorage.diagLog || "[]") } catch { return [] } },
+  note(msg) {
+    const line = { at: Date.now(), msg: `${BASE || "/"} ${String(msg).slice(0, 400)}` }
+    try { localStorage.diagLog = JSON.stringify([...diag.lines().slice(1 - DIAG_MAX), line]) } catch {} // not `drive*`: forget() leaves it
+    if (drive.hasFiles()) drive.nativeCall("diagNote", { msg: line.msg }).catch(() => {})
+  },
+}
+addEventListener("error", (e) => diag.note(`error ${e.message || ""} @${(e.filename || "").split("/").pop()}:${e.lineno || 0}`), true)
+addEventListener("unhandledrejection", (e) => diag.note(`reject ${e.reason?.stack?.split("\n").slice(0, 2).join(" ") || e.reason?.message || e.reason}`))
+diag.note(`boot ${performance.getEntriesByType("navigation")[0]?.type || "?"}${document.hidden ? " hidden" : ""}`)
 
 export function wide() {
   return matchMedia("(min-width: 768px)").matches

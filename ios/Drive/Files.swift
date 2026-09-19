@@ -63,7 +63,7 @@ final class FilesHost: NSObject {
                     // about this one. A fresh domain enumerates the new tree paged, instead of fileproviderd
                     // grinding a diff that deletes and re-adds everything.
                     if let was = old?["origin"] as? String, let now = p["origin"] as? String, was != now {
-                        log.notice("publishDisk: origin \(was, privacy: .public) → \(now, privacy: .public): domain reset")
+                        Diag.note("publishDisk origin \(was) → \(now): domain reset")
                         try? FileManager.default.removeItem(at: DiskSession.fpSnapshot)
                         DiskSession.save(p)
                         NSFileProviderManager.remove(domain) { _ in self.fpAdded = false; self.signalFP(domain) }
@@ -134,6 +134,11 @@ final class FilesHost: NSObject {
                     self.ok(cbId, ["started": Index.kick()])
                 case "indexState":
                     self.ok(cbId, Index.state)
+                case "diag": // Settings › This device: load, crashes, the log
+                    self.ok(cbId, Diag.report())
+                case "diagNote": // the page's own errors, in the same log as the shell's
+                    Diag.note("page \(p["msg"] as? String ?? "")")
+                    self.ok(cbId, ["ok": true])
                 default:
                     self.emit(cbId, nil, "unknown op: \(op)")
                 }
