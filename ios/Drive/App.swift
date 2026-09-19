@@ -35,6 +35,7 @@ let driveBg = UIColor { t in
 struct DriveApp: App {
     @Environment(\.scenePhase) private var phase
     init() {
+        Diag.start()
         NSFileProviderManager.remove(NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("disk"), displayName: "Drive")) { _ in }
         // The Files domain is not added here: FilesHost.signalFP adds it on the first publishDisk, once a session exists.
         Backup.register()
@@ -51,6 +52,7 @@ struct DriveApp: App {
                 }
         }
         .onChange(of: phase) { _, now in
+            Diag.note("scene \(now)")
             if now == .background { Backup.schedule(); Import.schedule(); Index.schedule() } // refresh the requests each time we leave
         }
     }
@@ -115,6 +117,9 @@ struct WebShell: UIViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            // The page's process, not this one: iOS reclaimed it (memory, most often). The reload is what the user
+            // sees as a flash; the line is what says how much room there was.
+            Diag.note("webcontent gone footprint=\(Diag.footprintMB())MB available=\(Diag.availableMB())MB")
             webView.reload()
         }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

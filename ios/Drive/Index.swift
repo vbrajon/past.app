@@ -24,7 +24,8 @@ enum Index {
     static let image = try! NSRegularExpression(pattern: "\\.(jpe?g|png|gif|webp|heic|heif|tiff?|bmp|mov|mp4|m4v|avi)$", options: .caseInsensitive)
     private static let log = Logger(subsystem: "com.vbrajon.drive", category: "index")
     private static let lock = NSLock()
-    private(set) static var state: [String: Any] = [:] // { indexed, pending, ocrPending, running, note } for the page
+    private static var current: [String: Any] = [:]
+    static var state: [String: Any] { lock.lock(); defer { lock.unlock() }; return current } // { indexed, pending, ocrPending, running, note } for the page — read on the bridge queue while the worker writes it
     private static var running = false
 
     static func register() {
@@ -243,7 +244,7 @@ enum Index {
     }
 
     private static func publish(indexed: Int, pending: Int, ocrPending: Int, running: Bool) {
-        lock.lock(); state = ["indexed": indexed, "pending": pending, "ocrPending": ocrPending, "running": running]; lock.unlock()
+        lock.lock(); current = ["indexed": indexed, "pending": pending, "ocrPending": ocrPending, "running": running]; lock.unlock()
     }
-    private static func note(_ s: String) { log.error("\(s, privacy: .public)"); lock.lock(); state["note"] = s; lock.unlock() }
+    private static func note(_ s: String) { log.error("\(s, privacy: .public)"); lock.lock(); current["note"] = s; lock.unlock() }
 }
