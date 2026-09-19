@@ -51,6 +51,7 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - **DATA** - Journal is truth; index is a cache; no database.
 - **SYNC** - Thumbs and search first; originals later. Free-up verifies before deleting.
 - **SYNC** - Client-side import, one planner, original metadata kept.
+- **SYNC** - Takeout is read by range, never downloaded: one click is all Google counts, five per part.
 - **SYNC** - Revocation cannot erase copies already downloaded.
 - **APPS** - Models run on devices, never on the server.
 - **HOST** - Hosting stays optional; grow boxes before moving accounts.

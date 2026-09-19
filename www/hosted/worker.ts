@@ -4,7 +4,7 @@
 // this device's drive. Every other host under the apex is an alias:
 // `drive.<APEX>/<h>` → `/<h>`, `photos.<APEX>/<h>` → `/<h>/photos`.
 // `fleet.<APEX>` is the operator surface (fleet.ts).
-import { checkPath, cors, createObjects, listing, PAGE, wellKnown, type Objects } from "../server/authz"
+import { checkPath, cors, createObjects, isPage, listing, wellKnown, type Objects } from "../server/authz"
 import { webdavStore } from "../server/webdav"
 import type { BlobStore } from "../server/store"
 import { Authz, handleOf, type Env } from "./account"
@@ -162,17 +162,17 @@ export default {
     if (rest === "/members.js") return new Response(members, { headers: { "content-type": "text/javascript; charset=utf-8" } })
     if (HOUSEHOLD.test(rest)) return signup(req, env, url, (h) => planes.delete(h), handle, rest)
     // App files (app.js, drive.js, app.css, apps/*.js, icon.svg, vendor/…) are the same for every account: straight from assets.
-    if (!PAGE[rest] && !rest.startsWith("/o/") && /\.\w+$/.test(rest)) return env.ASSETS.fetch(new Request(new URL(rest, url.origin)))
+    if (!isPage(rest) && !rest.startsWith("/o/") && /\.\w+$/.test(rest)) return env.ASSETS.fetch(new Request(new URL(rest, url.origin)))
     if (env.DEMO && handle === env.DEMO) {
       // Public demo: its recovery code rides the page URL, and nothing on it can be written.
       // A deck scene (`?scene=lock` on the marketing page) drives its own unlock state: no code appended.
-      if (PAGE[rest] && env.DEMO_CODE && !url.searchParams.has("code") && !url.searchParams.has("scene")) return Response.redirect(`https://${env.APEX}/${handle}${rest === "/" ? "" : rest}?code=${env.DEMO_CODE}`, 302)
+      if (isPage(rest) && env.DEMO_CODE && !url.searchParams.has("code") && !url.searchParams.has("scene")) return Response.redirect(`https://${env.APEX}/${handle}${rest === "/" ? "" : rest}?code=${env.DEMO_CODE}`, 302)
       if (!(await readOnly(req, rest))) return Response.json({ error: "the demo is read-only" }, { status: 403 })
     }
     const inner = new URL(rest + url.search, url.origin)
     if (rest.startsWith("/o/")) return objectFetch(env, req, handle, inner)
     // Pages never touch the DO, except the claim link, which sets its cookie there.
-    if ((PAGE[rest] && !url.searchParams.has("claim")) || SHARE_PAGE.test(rest)) {
+    if ((isPage(rest) && !url.searchParams.has("claim")) || SHARE_PAGE.test(rest)) {
       if (!(await plane(env, handle))) return Response.json({ error: "no such drive" }, { status: 404 })
       const out = await page(env, url.origin, handle)
       if (handle !== env.DEMO) out.headers.append("set-cookie", `handle=${handle}; Domain=${env.APEX}; Path=/; Max-Age=31536000; Secure; SameSite=Lax`) // the demo never becomes a device's drive

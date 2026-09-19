@@ -130,9 +130,9 @@ test("household: the owner invites, a link makes one member with its own drive a
   expect((await go(`/join/pam?invite=${old}`)).status).toBe(410)
   expect((await go("/join/pam?invite=short")).status).toBe(401)
 
-  // The member's side: who pays, no inviting from there.
+  // The member's side: who pays and how full the household is, no inviting from there.
   dos.kid!.owner = true
-  expect(await (await go("/kid/members", { headers: owner })).json()).toEqual({ payer: "pam" })
+  expect(await (await go("/kid/members", { headers: owner })).json()).toEqual({ payer: "pam", usage: { bytes: 0, files: 1, at: 1 } })
   expect((await go("/kid/invite", { method: "POST", headers: owner })).status).toBe(403)
   expect((await go("/kid/billing", { method: "POST", headers: owner })).status).toBe(403)
 

@@ -11,8 +11,9 @@ const PORT = Number(process.env.PORT ?? 8091)
 const ORIGIN = `http://127.0.0.1:${PORT}`
 export const CODE = "0123-4567-89ab-cdef-0123-4567-89ab-cdef"
 
-// Files without bytes behind them, enough for the deck's Files scenes. Media come from demo-immich.ts: a
-// placeholder .mp4 would show up in Photos as a grey tile.
+// Files without bytes behind them, enough for a first Files scene; the real Music, Notes and Videos (CC-BY music from
+// incompetech, Blender/Jellyfish sample clips, hand-written notes) were put through the journal afterwards. Media come
+// from demo-immich.ts: a placeholder .mp4 would show up in Photos as a grey tile.
 function seedEntries() {
   const entries: Record<string, { o: string; path: string; size: number; mtime: number }> = {}
   let n = 0

@@ -4,7 +4,8 @@
 import { timingSafeEqual, createHmac, randomBytes } from "node:crypto"
 import type { BlobStore, Method } from "./store"
 
-export const PAGE: Record<string, true> = { "/": true, "/drive": true, "/drive/": true, "/files": true, "/files/": true, "/photos": true, "/photos/": true, "/import": true, "/import/": true }
+// The page's own URLs: an app, and the path it is on (/photos/Photos-Pro, /settings/takeout). Everything else is an asset or the API.
+export const isPage = (pathname: string) => pathname === "/" || /^\/(drive|files|photos|settings)(\/|$)/.test(pathname)
 
 export type AuthzKv = {
   get<T>(key: string): Promise<T | undefined>
@@ -495,7 +496,7 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
     const q = (k: string) => url.searchParams.get(k)
     const t0 = Date.now()
     const logReq = (status: number, extra = "") => {
-      if (req.method === "GET" && (PAGE[url.pathname] || url.pathname.startsWith("/vendor/") || /\.(js|css|html|svg)$/.test(url.pathname))) return
+      if (req.method === "GET" && (isPage(url.pathname) || url.pathname.startsWith("/vendor/") || /\.(js|css|html|svg)$/.test(url.pathname))) return
       console.log(`${new Date().toISOString()} ${req.method} ${url.pathname} -> ${status} (${Date.now() - t0}ms)${extra}`)
     }
     const shared = req.method === "OPTIONS" || (req.headers.get("authorization") ?? "").startsWith("Share ")

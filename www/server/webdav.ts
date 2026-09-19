@@ -9,7 +9,7 @@ export function webdavStore(opts: {
   pass: string
   info?: StoreInfo
   parallel?: number
-}): BlobStore {
+}): BlobStore & { step(dir: string): Promise<{ files: Entry[]; dirs: string[] }> } {
   if (!opts.url || !opts.user || !opts.pass) throw new Error("WEBDAV_URL, WEBDAV_USER, WEBDAV_PASS required")
   const base = opts.url.replace(/\/$/, "")
   const { user, pass, parallel = 8 } = opts
@@ -84,30 +84,39 @@ export function webdavStore(opts: {
           const dir = queue.pop()!
           if (seen.has(dir)) continue
           seen.add(dir)
-          const r = await fetch(dir ? href(dir) : base, {
-            method: "PROPFIND",
-            headers: { ...headers, Depth: "1", "content-type": "application/xml" },
-            body: propfindBody,
-          })
-          if (r.status === 404) continue
-          if (!r.ok) throw Object.assign(new Error(`webdav PROPFIND: ${r.status}`), { status: r.status })
-          const xml = await r.text()
-          for (const block of xml.split(/<[\w.-]*:?response[\s>]/i).slice(1)) {
-            const raw = block.match(/<[\w.-]*:?href[^>]*>([^<]+)/i)?.[1]
-            if (!raw) continue
-            const path = relKey(raw)
-            if (!path || path === dir) continue
-            if (prefix && path !== target && !path.startsWith(prefix)) continue
-            if (/<[\w.-]*:?collection\b/i.test(block)) { queue.push(path); continue }
-            out.push({
-              key: path,
-              size: Number(block.match(/<[\w.-]*:?getcontentlength[^>]*>([^<]+)/i)?.[1] ?? 0),
-              mtime: Date.parse(block.match(/<[\w.-]*:?getlastmodified[^>]*>([^<]+)/i)?.[1] ?? "") || 0,
-            })
-          }
+          const { files, dirs } = await step(dir, prefix, target)
+          out.push(...files)
+          queue.push(...dirs)
         }
         return out
       })
     },
+    step: (dir) => gate(() => step(dir, "", dir)),
+  }
+  // One directory, Depth 1: its files, and the directories under it for the caller to walk.
+  async function step(dir: string, prefix: string, target: string): Promise<{ files: Entry[]; dirs: string[] }> {
+    const files: Entry[] = [], dirs: string[] = []
+    const r = await fetch(dir ? href(dir) : base, {
+      method: "PROPFIND",
+      headers: { ...headers, Depth: "1", "content-type": "application/xml" },
+      body: propfindBody,
+    })
+    if (r.status === 404) return { files, dirs }
+    if (!r.ok) throw Object.assign(new Error(`webdav PROPFIND: ${r.status}`), { status: r.status })
+    const xml = await r.text()
+    for (const block of xml.split(/<[\w.-]*:?response[\s>]/i).slice(1)) {
+      const raw = block.match(/<[\w.-]*:?href[^>]*>([^<]+)/i)?.[1]
+      if (!raw) continue
+      const path = relKey(raw)
+      if (!path || path === dir) continue
+      if (prefix && path !== target && !path.startsWith(prefix)) continue
+      if (/<[\w.-]*:?collection\b/i.test(block)) { dirs.push(path); continue }
+      files.push({
+        key: path,
+        size: Number(block.match(/<[\w.-]*:?getcontentlength[^>]*>([^<]+)/i)?.[1] ?? 0),
+        mtime: Date.parse(block.match(/<[\w.-]*:?getlastmodified[^>]*>([^<]+)/i)?.[1] ?? "") || 0,
+      })
+    }
+    return { files, dirs }
   }
 }

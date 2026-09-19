@@ -8,8 +8,10 @@
 //   past mv <from> <to>          a file or a folder; `to` an existing folder = into it
 //   past sync <dir>              a local mirror of the drive, decrypted; run again for the changes. What Leaving promises
 //   past backup <dir> [prefix]   a local folder into the drive; run again for the new and changed files
-//   past import [zip|url…]       Takeout archives into the drive, photos and sidecars first, videos last (--no-videos: not at all).
-//                                --plan reads the directories only and says, per zip, what the drive still lacks. No argument: waits for the bookmarklet (`past import --bookmarklet`) clicked on takeout.google.com
+//   past import <zip…>           Takeout archives already on this disk into the drive; --plan says, per zip, what the drive still lacks
+//   past import --takeout [browser [profile]]  the export itself, read from Google by range: nothing lands on disk. Click Download once, on the
+//                                smallest part, in that browser; files first, then photos newest year first, then videos (--no-videos: not at all).
+//                                --url <link> when that browser's history cannot be read; --session <file> for cookies taken elsewhere ({ url, jar })
 //   past mount [dir]             the drive as a local WebDAV volume: Finder, Explorer, Nautilus. macOS mounts it at dir (a temp dir, removed on Ctrl-C).
 //                                Whole reads stay in ~/.cache/past, sealed: with the authorizer unreachable the volume still opens, read-only, on what is there
 //   past trash [--empty]         what waits in the trash (30 days); --empty deletes it for good
@@ -23,9 +25,11 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { lookup } from "node:dns/promises"
 import { homedir, tmpdir } from "node:os"
+import { createDecipheriv, createHash, pbkdf2Sync } from "node:crypto"
+import { Database } from "bun:sqlite"
 import { basename, dirname, join, resolve, sep } from "node:path"
 import { drive } from "../drive.js"
-import { createAuthz, PAGE } from "../server/authz"
+import { createAuthz, isPage } from "../server/authz"
 import { openStore } from "../server/store"
 
 type Entry = { o: string; path: string; size: number; mtime: number; k?: string }
@@ -38,9 +42,15 @@ const SESSION = join(HOME, "session.json")
 drive.paused = () => false
 
 function usage(): never {
-  console.error("usage: past login <origin> <code> | ls [path] | get <path> [dest] | put <file> [path] | rm <path> | mv <from> <to> | sync <dir> | backup <dir> [prefix] | mount [dir]\n       past import [zip|url…] [--no-videos] [--plan] | import --bookmarklet | trash [--empty] | restore <path> | share <path> [password] [devices] | shares | unshare <sid> | fsck [--fix] | logout | serve")
+  console.error("usage: past login <origin> <code> | ls [path] | get <path> [dest] | put <file> [path] | rm <path> | mv <from> <to> | sync <dir> | backup <dir> [prefix] | mount [dir]\n       past import <zip…> [--no-videos] [--plan] | import --takeout [browser [profile]] [--url <link>] [--session <file>] | trash [--empty] | restore <path> | share <path> [password] [devices] | shares | unshare <sid> | fsck [--fix] | logout | serve")
   process.exit(2)
 }
+
+// Status is not data. Every command's answer goes to stdout to be read by a pipe or a file, and the running
+// commentary of a long import goes there too, so a terminal does not paint it red as if it were trouble. Under
+// `--plan`, whose answer *is* a report on stdout, the commentary steps aside to stderr and leaves the report alone.
+let planMode = false
+const say = (line: string) => (planMode ? console.error(line) : console.log(line))
 
 // Drive paths: `/trip/a.txt`; a leading slash is optional on the command line, a trailing one is dropped.
 const drivePath = (p: string) => `/${p.replace(/^\/+|\/+$/g, "")}`
@@ -59,7 +69,7 @@ async function serve() {
     webp: "image/webp",
   }
   async function serveWww(pathname: string) {
-    if (PAGE[pathname]) pathname = "/"
+    if (isPage(pathname)) pathname = "/"
     if (pathname.endsWith("/")) pathname += "index.html" // /design/deck/, /design/marketing/
     const rel = decodeURIComponent(pathname.slice(1))
     if (!rel || rel.includes("..") || rel.startsWith("/") || rel.includes("\0")) return null
@@ -69,13 +79,13 @@ async function serve() {
     return new Response(file, { headers: { "content-type": MIME[ext] ?? "application/octet-stream", "cache-control": "no-cache" } })
   }
   const { fetch } = await createAuthz({ store, origins: ORIGINS, serveWww })
-  console.log(`authz listening on :${PORT} (rp=${[...new Set(ORIGINS.map((o) => new URL(o).hostname))].join("|")}, store=${store.kind} ${store.label})`)
-  Bun.serve({
+  const server = Bun.serve({
     port: PORT,
     hostname: "0.0.0.0",
     ...(process.env.TLS_CERT ? { tls: { cert: Bun.file(process.env.TLS_CERT), key: Bun.file(process.env.TLS_KEY!) } } : {}),
     fetch,
   })
+  console.log(`authz listening on :${server.port} (rp=${[...new Set(ORIGINS.map((o) => new URL(o).hostname))].join("|")}, store=${store.kind} ${store.label})`) // PORT may be 0: the OS picks
 }
 
 // The device cache, per drive: the state as last seen and the sealed objects a full read went through. With no
@@ -230,32 +240,237 @@ async function upload(body: ReadableStream<Uint8Array>, path: string, mtime: num
   return { op: "put", id, o: id, path, size, h, mtime, k }
 }
 
-// A Takeout archive by URL: the bookmarklet's signed link, read by Range like a local zip. The first request tells
-// whether the link works without the session and answers ranges (206): what selective reading depends on.
-async function urlZip(url: string, name: string) {
-  const r = await fetch(url, { headers: { range: "bytes=0-0" } })
+// ---- Google Takeout, read in place ----
+// Nothing lands on disk: every part is a Range read of takeout-download.usercontent.google.com, so a 12 GB part
+// costs 12 GB and a skipped video costs nothing. Two things make that possible, both measured on a 362 GB export:
+//   · The Download button (`/settings/takeout/download`) is the only request Google counts against the five per
+//     part, and the only one that needs the passkey reauth (`rapt`, minutes). Its redirect names the signed host
+//     and the account's opaque `user=` id — which the page never shows — so it is clicked once, by hand, on the
+//     smallest part. Every other part is then that same URL with another `i=`, and answers 206 forever, free.
+//   · The session is two cookies, `__Secure-1PSID` (a year) and `__Secure-1PSIDTS` (about an hour). Both are
+//     HttpOnly, hence read from the browser's own profile; the short one is re-minted here exactly as the browser
+//     does it (accounts.google.com/RotateCookies), so an overnight import needs neither the browser nor anybody.
+type Jar = Record<string, string>
+const UC = "https://takeout-download.usercontent.google.com/download/"
+
+// The browser's cookie store is SQLite, its values AES-128-CBC under a password: the Keychain's for a browser the
+// user installed, the constant Chromium documents for a profile kept with `--password-store=basic`. Recent Chromium
+// prefixes the plaintext with a 32-byte domain hash. The history's redirect chain is where the one click is kept.
+// The Keychain is asked once: the re-read that follows every hour must not stop for a prompt, or a dialog per hour.
+const cookieKeys = new Map<string, Buffer>()
+let quiet = false // the minute-by-minute re-read says nothing; the first read reports what it found
+const BROWSERS: Record<string, string> = { brave: "BraveSoftware/Brave-Browser", chrome: "Google/Chrome", chromium: "Chromium", edge: "Microsoft Edge", arc: "Arc/User Data" }
+function fromBrowser(which: string, profile: string, at = "") {
+  const app = BROWSERS[which] ?? which
+  const dir = at || (app.startsWith("/") ? join(app, profile) : join(homedir(), "Library/Application Support", app, profile))
+  if (!existsSync(dir)) throw new Error(`no ${which} profile at ${dir}. Browsers this machine has: ${Object.entries(BROWSERS).filter(([, a]) => existsSync(join(homedir(), "Library/Application Support", a, profile))).map(([n]) => n).join(", ") || "none with a profile named " + profile}`)
+  const service = `${app.split("/").pop()!.replace("-Browser", "")} Safe Storage`
+  let key = cookieKeys.get(service)
+  if (!key) {
+    say(`reading ${which}'s cookies: allow "${service}" when macOS asks (it waits for that click)`)
+    const asked = Bun.spawnSync(["security", "find-generic-password", "-w", "-s", service])
+    const pw = new TextDecoder().decode(asked.stdout).trim()
+    const missing = new TextDecoder().decode(asked.stderr).includes("could not be found") // no item at all: a profile kept with --password-store=basic
+    if (!pw && !missing) throw new Error(`the Keychain refused "${service}": its cookies cannot be read without it. Run this again and choose Allow — or Always Allow, to stop being asked — or pass the cookies yourself with --session`)
+    cookieKeys.set(service, (key = pbkdf2Sync(pw || "peanuts", "saltysalt", 1003, 16, "sha1")))
+  }
+  // A copy, with the write-ahead log the browser has not folded in yet: the live file is locked and behind.
+  const copy = (name: string) => {
+    const to = join(tmpdir(), `past-${basename(name)}-${process.pid}`)
+    writeFileSync(to, readFileSync(join(dir, name)))
+    for (const ext of ["-wal", "-shm"]) if (existsSync(join(dir, name + ext))) writeFileSync(to + ext, readFileSync(join(dir, name + ext)))
+    return new Database(to)
+  }
+  const cookies = copy(existsSync(join(dir, "Network/Cookies")) ? "Network/Cookies" : "Cookies"), history = copy("History")
+  const jar: Jar = {}
+  for (const { host_key, name, encrypted_value } of cookies.query<{ host_key: string; name: string; encrypted_value: Uint8Array }, []>("select host_key, name, encrypted_value from cookies where host_key like '%google.com'").all()) {
+    const blob = Buffer.from(encrypted_value)
+    if (blob.subarray(0, 3).toString() !== "v10") continue
+    const d = createDecipheriv("aes-128-cbc", key, Buffer.alloc(16, " "))
+    let out: Buffer
+    try { out = Buffer.concat([d.update(blob.subarray(3)), d.final()]) } catch { continue }
+    const hash = createHash("sha256").update(host_key).digest() // Chromium ≥ 130 binds the value to its domain
+    jar[name] = (out.subarray(0, 32).equals(hash) ? out.subarray(32) : out).toString()
+  }
+  // A click on Download is a download, not a visit: the chain of redirects it followed is what names the signed host.
+  // A profile whose history this cannot read (a fresh one, a browser that keeps it elsewhere) is fine: --url says it.
+  let click: string | undefined
+  try { click = history.query<{ url: string }, []>(`select url from downloads_url_chains where url like '${UC}%' order by id desc limit 1`).get()?.url } catch {}
+  // How fresh the short-lived half is — from the rows, not the file's mtime, which lags a live session by however
+  // long SQLite leaves the write in its journal. Google rewrites SIDCC on every page load of a signed-in account,
+  // so the newest row is when that account was last used. A pair hours old is the one thing that makes the rest of
+  // this run fail, so it is said before anything depends on it. (WebKit epoch: microseconds since 1601.)
+  const last = cookies.query<{ m: number }, []>("select max(last_update_utc) m from cookies where host_key like '%google.com'").get()?.m ?? 0
+  cookies.close(); history.close()
+  if (!jar["__Secure-1PSID"]) throw new Error(`no Google session in ${which} (${profile}): sign in to Google there first`)
+  const mins = Math.round((Date.now() - (last / 1e3 - 11644473600e3)) / 60_000)
+  if (!quiet) { quiet = true; say(`${which} (${profile}) · ${Object.keys(jar).length} google.com cookies, last used ${mins < 60 ? `${mins} min` : `${Math.round(mins / 60)} h`} ago${mins > 60 ? " — too old to work: that window must be reopened, or its cookies never reach the disk" : ""}`) }
+  return { jar, url: click }
+}
+
+// The simplest thing that can work, and the only one asking nothing of the user but the click Google demands: an
+// ordinary Chromium window whose profile belongs to Past. They sign in to Google there, click Download on one part,
+// close it. Its cookie store is a file this can read and re-mint from, with no browser of theirs awake to race the
+// rotation — the single-owner rule the rest of this rests on, true by construction instead of by instruction.
+// A profile, not a copy of theirs: nothing of their browsing is touched, and revoking it is `rm -rf`.
+const APPS: Record<string, string> = { brave: "/Applications/Brave Browser.app", chrome: "/Applications/Google Chrome.app", chromium: "/Applications/Chromium.app", edge: "/Applications/Microsoft Edge.app" }
+const OWN = join(homedir(), ".config/past/browser")
+function installed() {
+  const found = Object.keys(APPS).find((n) => existsSync(APPS[n]!))
+  if (!found) throw new Error(`no Chromium-based browser in /Applications (${Object.keys(APPS).join(", ")}): pass the cookies yourself with --session <file>`)
+  return found
+}
+async function signIn(which: string, known?: string, minutes = 20) {
+  const url = "https://takeout.google.com/manage"
+  Bun.spawn(["open", "-na", APPS[which]!, "--args", `--user-data-dir=${OWN}`, "--no-first-run", "--no-default-browser-check", url], { stdout: "ignore", stderr: "ignore" }).unref()
+  say(`\na ${which} window is opening on takeout.google.com — Past's own, signed into nothing yet. In it:`)
+  say(`  1. Sign in to Google (the account holding the export).`)
+  if (known) say(`  2. Close the window. The link was already given, so the session was the only thing missing.\n`)
+  else {
+    say(`  2. Open your export, click Download on any part, pass the passkey, then cancel the save.`)
+    say(`     That click is the one request Google counts, and the only thing this cannot do for you.`)
+    say(`  3. Close the window. Everything after that happens here.\n`)
+  }
+  const until = Date.now() + minutes * 60_000
+  for (let n = 0; Date.now() < until; n++) {
+    await Bun.sleep(3000)
+    try { const { jar, url: click } = fromBrowser(which, "Default", join(OWN, "Default")); if (known ?? click) return { jar, url: known ?? click! } } catch {}
+    if (n % 20 === 19) say(`  still waiting${known ? "" : " for that Download click"}… ${Math.round((until - Date.now()) / 60_000)} min left`)
+  }
+  throw new Error(`nothing signed in after ${minutes} min. Run this again when you have a moment${known ? "" : ", or paste the link with --url <link>"}`)
+}
+
+// One session for every part: the cookie header, and what to do when the host stops answering (302). Measured, and
+// the whole design rests on it: exactly one client may own the rotation of `__Secure-1PSIDTS`. A browser signed into
+// the same account re-mints it roughly hourly and the copy held here dies; re-minting it here kills the browser's in
+// the same way. So the source is read again first — the browser, whose store this came from, has the new one — and
+// `RotateCookies` is asked only when re-reading brings nothing new, which is to say when no browser is awake to do
+// it. A session neither can revive is fatal: 20 000 items failing one by one on it is not a result.
+class Gone extends Error { constructor(readonly status: number, message: string) { super(message) } }
+function session(jar: Jar, reread: () => Jar) {
+  let flight: Promise<boolean> | null = null
+  const cookie = () => Object.entries(jar).map(([k, v]) => `${k}=${v}`).join("; ")
+  const adopt = (fresh: Jar) => { const had = jar["__Secure-1PSIDTS"]; Object.assign(jar, fresh); return jar["__Secure-1PSIDTS"] !== had }
+  const mint = async () => {
+    const r = await fetch("https://accounts.google.com/RotateCookies", { method: "POST", headers: { cookie: cookie(), "content-type": "application/json", origin: "https://accounts.google.com" }, body: '[000,"-0000000000000000000"]' })
+    await r.text()
+    let minted = false
+    for (const sc of r.headers.getSetCookie()) { const at = sc.indexOf("="); const k = sc.slice(0, at); jar[k] = sc.slice(at + 1).split(";")[0]; minted ||= k === "__Secure-1PSIDTS" }
+    return minted
+  }
+  // An expired `__Secure-1PSIDTS` is not recoverable — Google answers 401 to a re-mint asked with a dead one, and
+  // 401 to a re-mint asked with none — so the chain is kept alive rather than repaired. Every quarter of an hour,
+  // well inside the hour a pair lasts: read the source first (a browser awake on this account has a newer one, and
+  // then there is nothing to do), and re-mint only when it has nothing newer, which is to say when this is the only
+  // client left to keep it going. Reading costs nothing and cannot lose the race for ownership; minting can.
+  const tick = setInterval(() => { if (!flight) revive().catch(() => {}) }, 900_000)
+  tick.unref()
+  const revive = () => (flight ??= (async () => {
+    // Four minutes of patience: a browser awake on the same account rotates within seconds of ours dying, and
+    // Google rate-limits a re-mint asked for twice inside the 600 s it declares — so read, mint, wait, read again.
+    // Said out loud, every round: four silent minutes is indistinguishable from a program that has hung.
+    say("session: the host refused it — looking for a fresher one (up to 4 min)")
+    for (let round = 0; round < 8; round++) {
+      if (round) { say(`session: waiting for the browser to rotate it… ${round}/8`); await Bun.sleep(30_000) }
+      try { if (adopt(reread())) { say("session: the browser had a newer one, carrying on"); return true } } catch {}
+      if (await mint()) { say("session: re-minted here, carrying on"); return true }
+    }
+    return false
+  })().finally(() => { flight = null }))
+  return async function get(url: string, range: string, retry = true): Promise<Response> {
+    const r = await fetch(url, { headers: { cookie: cookie(), range }, redirect: "manual" })
+    if (r.status === 206) return r
+    await r.body?.cancel()
+    if (r.status !== 302 || !retry) throw new Gone(r.status, `GET ${basename(new URL(url).pathname)} ${range}: ${r.status}`)
+    if (!(await revive())) throw Object.assign(new Error(`the Google session in hand is not accepted, and no fresher one appeared.\n  Sign in to Google in that browser, open takeout.google.com so it refreshes its cookies, then run this again.`), { fatal: true })
+    return get(url, range, false)
+  }
+}
+
+// The Download button's own link, as the browser's downloads page gives it (takeout.google.com/settings/takeout/
+// download?i=…&j=…&download=true), resolved to the signed host it redirects to. That hop is the one Google counts
+// against the five per part and the one the passkey guards, so it is taken at most once per export: the host it
+// names is kept beside the session (~/.config/past/takeout.json) and reused by every resume.
+const HOSTS = join(HOME, "takeout.json")
+async function signedHost(url: string, jar: Jar) {
+  const j = new URL(url).searchParams.get("j") ?? ""
+  const kept = existsSync(HOSTS) ? JSON.parse(readFileSync(HOSTS, "utf8")) : {}
+  if (typeof kept[j] === "string") return kept[j] as string
+  const r = await fetch(url, { headers: { cookie: Object.entries(jar).map(([k, v]) => `${k}=${v}`).join("; ") }, redirect: "manual" })
   await r.body?.cancel()
-  if (/accounts\.google\.com/.test(r.url)) throw new Error("the link needs the Google session: download the zip in the browser instead")
-  if (r.status !== 206) throw new Error(`no Range support (${r.status}): download the zip in the browser instead`)
-  const size = Number(r.headers.get("content-range")?.split("/")[1])
-  const file = name || r.headers.get("content-disposition")?.match(/filename="?([^";]+)/)?.[1] || new URL(url).pathname.split("/").pop() || "takeout.zip"
-  const slice = (a = 0, b = size) => ({
-    size: b - a,
-    stream: () => new ReadableStream<Uint8Array>({ async start(c) { const s = await fetch(url, { headers: { range: `bytes=${a}-${b - 1}` } }); if (s.status !== 206 || !s.body) { c.error(new Error(`GET ${file}: ${s.status}`)); return } for await (const x of s.body) c.enqueue(x); c.close() } }),
-    arrayBuffer: async () => { const s = await fetch(url, { headers: { range: `bytes=${a}-${b - 1}` } }); if (s.status !== 206) throw new Error(`GET ${file}: ${s.status}`); return s.arrayBuffer() },
-  })
-  return { name: file, size, slice }
+  const to = r.headers.get("location") ?? ""
+  if (/accounts\.google\.com/.test(to)) throw new Error("that link needs the passkey again: reload the export page, copy the address bar's rapt=… onto the link, or click Download once more and pass the link the browser landed on")
+  if (!to.startsWith(UC)) throw new Error(`that link does not lead to an export: ${r.status} ${to.slice(0, 80)}`)
+  mkdirSync(HOME, { recursive: true })
+  writeFileSync(HOSTS, JSON.stringify({ ...kept, [j]: to }), { mode: 0o600 })
+  say(`that Download click is spent (one of the five for its part); the signed host it named is kept in ${HOSTS} and no resume spends another`)
+  return to
+}
+function forgetHost(j: string | null) {
+  if (!j || !existsSync(HOSTS)) return
+  const { [j]: _gone, ...rest } = JSON.parse(readFileSync(HOSTS, "utf8"))
+  writeFileSync(HOSTS, JSON.stringify(rest), { mode: 0o600 })
+}
+
+// The parts of one export, as zips the planner can read: the clicked URL with another `i=`, until one is not a part
+// of it. Past the last part the host answers 500, and at `i=` the part count it serves the export's little report
+// zip under its own name: the name it sends back, not the status, is what says the part asked for exists.
+async function takeoutZips(link: string, jar: Jar, reread: () => Jar) {
+  const part = (u: URL) => /\d{3}\.zip$/.test(u.pathname) && !!u.searchParams.get("j") && !!u.searchParams.get("user")
+  const url = part(new URL(link)) ? link : await signedHost(link, jar)
+  const u = new URL(url), j = u.searchParams.get("j"), user = u.searchParams.get("user")
+  const stem = u.pathname.replace(/\d{3}\.zip$/, "")
+  if (!part(u)) throw new Error(`not a Takeout link: ${link}\n  wanted either the Download button's link (takeout.google.com/settings/takeout/download?i=…&j=…) or the one it redirects to (${UC}…zip?j=…&i=…&user=…)`)
+  const get = session(jar, reread)
+  const zips = []
+  say(`export ${j} · finding its parts…`)
+  for (let i = 0; ; i++) {
+    const name = `${stem}${String(i + 1).padStart(3, "0")}.zip`
+    const at = `${u.origin}${name}?j=${j}&i=${i}&user=${user}&authuser=0`
+    let head: Response
+    // The first part rejected means the kept host is no good (an export that expired, a link Google rotated):
+    // forget it, so the next run resolves a fresh one. A dead session is not the host's fault and keeps it.
+    try { head = await get(at, "bytes=0-0") } catch (e) { if (!(e instanceof Gone)) throw e; if (i) break; forgetHost(j); throw e }
+    await head.body?.cancel()
+    if (!head.headers.get("content-disposition")?.includes(`"${basename(name)}"`)) break
+    const size = Number(head.headers.get("content-range")!.split("/")[1])
+    const slice = (a = 0, b = size) => ({
+      size: b - a,
+      stream: () => new ReadableStream<Uint8Array>({ async start(c) { try { const s = await get(at, `bytes=${a}-${b - 1}`); for await (const x of s.body!) c.enqueue(x) ; c.close() } catch (e) { c.error(e) } } }),
+      arrayBuffer: async () => (await get(at, `bytes=${a}-${b - 1}`)).arrayBuffer(),
+    })
+    zips.push({ name: basename(name), size, slice })
+    say(`  part ${i + 1} · ${pretty(size)}`)
+  }
+  return zips
 }
 
 const VIDEO = /\.(mov|mp4|m4v|avi|3gp|mkv|webm)$/i
-// Takeout zips into the drive: local files, or the bookmarklet's links. Photos, sidecars and Drive files first, videos
-// last (`--no-videos` leaves them for another run); what the drive has is skipped, so a killed run resumes.
+const YEAR = /^\/photos\/(\d{4})\//
+// What to import first, from a plan that may be 362 GB: Drive and the other services (small, and what a mail or a
+// tax return is worth), then photos newest year first — the ones the user would look for tonight — then videos,
+// 98 % of the bytes here. Range reads make the order free: a video left for later is never fetched. Album entries
+// are last, and are told apart by `link`, not by their path: a folder name is a guess, that flag is the fact.
+// They are not copies — each is a second name for a photo, journaled once that photo is on the drive — so they
+// cost no bytes, and the executor holds them back until every upload is done anyway.
+type Item = { path: string; link?: boolean; e?: { size: number } }
+const first = (it: Item) => (it.link ? 3 : VIDEO.test(it.path) ? 2 : YEAR.test(it.path) ? 1 : 0)
+// Takeout zips into the drive: local files, or an export read in place (`--takeout`). Files, then the newest photos,
+// then videos (`--no-videos` leaves them for another run); what the drive has is skipped, so a killed run resumes.
 async function importTakeout(zips: { name: string; size: number; slice: (a?: number, b?: number) => unknown }[], { videos, plan: dry }: { videos: boolean; plan: boolean }) {
   const { planTakeout, importTakeout, zipList } = await import("../apps/import-zip.js")
+  say(`reading the drive and comparing it with the export… (a minute on a large one)`)
   const plan = await planTakeout(drive, zips)
-  const items = plan.items.filter((it: { path: string }) => videos || !VIDEO.test(it.path)).sort((a: { path: string }, b: { path: string }) => Number(VIDEO.test(a.path)) - Number(VIDEO.test(b.path)))
+  const items: Item[] = plan.items
+    .filter((it: Item) => videos || !VIDEO.test(it.path))
+    .sort((a: Item, b: Item) => first(a) - first(b) || Number(b.path.match(YEAR)?.[1] ?? 0) - Number(a.path.match(YEAR)?.[1] ?? 0))
+  // What the user asked for before a night of it: how many photos, how many videos, how much else, and the bytes
+  // each costs — the videos being, on a phone's export, almost all of them.
+  const kinds = ["files", "photos", "videos", "album entries"]
+  const tally = items.reduce((t: number[][], it) => { const k = first(it); t[k]![0]++; t[k]![1] += it.link ? 0 : it.e?.size ?? 0; return t }, kinds.map(() => [0, 0]))
   const skipped = plan.items.length - items.length
-  console.error(`${zips.length} zip${zips.length === 1 ? "" : "s"}: ${items.length} to import, ${plan.present} already on the drive${skipped ? `, ${skipped} videos left for later` : ""}`)
+  say(`${plan.items.length + plan.present} items in the export · ${plan.present} already on the drive${skipped ? ` · ${skipped} videos left out (--no-videos)` : ""}`)
+  for (const [k, c] of tally.entries()) if (c[0]) say(`  to import  ${String(c[0]).padStart(6)} ${kinds[k]!.padEnd(13)} ${(c[1] ? pretty(c[1]!) : "no bytes").padStart(9)}${k === 2 ? "   ← the long part" : ""}`)
   if (dry) { // per zip: media, album links and the sidecar bundle the drive lacks (by path and size, not by content). "done" = nothing left in it
     for (const z of zips) {
       const listed = await zipList(z), mine = plan.items.filter((it: { blob: unknown }) => it.blob === z)
@@ -267,9 +482,52 @@ async function importTakeout(zips: { name: string; size: number; slice: (a?: num
     }
     return
   }
-  const r = await importTakeout(drive, plan, { items, onProgress: ({ done, total, bytes, name }: { done: number; total: number; bytes: number; name: string }) => process.stderr.write(`\r${done}/${total} · ${pretty(bytes)} · ${name.split("/").pop()?.slice(0, 40).padEnd(40)}`) })
-  console.error(`\n${r.imported} imported · ${pretty(r.bytes)} in ${Math.round(r.seconds)} s${r.restored ? ` · ${r.restored} restored` : ""}${r.same ? ` · ${r.same} same bytes` : ""}${r.linked ? ` · ${r.linked} album links` : ""}${r.bundled ? ` · ${r.bundled} sidecar bundles` : ""}`)
-  for (const e of r.errors) console.error(`  ${e}`)
+  // Sixteen at a time, not the page's four: every item costs a sign, a PUT and a journal round trip, so a terminal
+  // on a real link is latency-bound, not bandwidth-bound (measured: 4 MB/s alone, 14 MB/s four at a time).
+  // A run this long says three things and no more: where it is, how fast, when it ends. The phase is named because
+  // the order is the point — and its end is announced, since that is where a user decides to leave it running.
+  // Piped or redirected there is no cursor to rewrite: one line a minute instead, or the log is unreadable.
+  const want = tally.reduce((s, c) => s + c[1]!, 0)
+  const live = process.stdout.isTTY
+  const t0 = Date.now()
+  const clock = (s: number) => (s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : s >= 60 ? `${Math.round(s / 60)} min` : `${Math.round(s)} s`)
+  // The executor reports an upload by its entry name in the zip and an album entry by its drive path, which is the
+  // one place `/Albums/` is a fact and not a guess: the same four phases, read back from what each step announces.
+  const phaseOf = (name: string) => (name.startsWith("/Albums/") ? 3 : VIDEO.test(name) ? 2 : /Photos from \d{4}\//.test(name) ? 1 : 0)
+  // The pool finishes out of order, so a straggler from the phase before must not re-announce it: phases only ever
+  // move forward, and each phase's own totals are what the plan already said, not a difference of counters.
+  const cost = (b: number) => (b ? pretty(b) : "no bytes") // an album entry is a name, not a copy: the same words as the plan
+  let phase = -1, began = t0, said = 0
+  say(`\nCtrl-C is safe at any point: the next run skips what is already on the drive`)
+  // The bundles go first and take minutes on a 26 000-sidecar export: unannounced, the run looks dead right here,
+  // which is exactly where a user decides whether it is working. So the count moves with every sidecar read, not
+  // once per finished bundle — eight bundles would be eight signs of life in an hour, which is none.
+  if (plan.bundles.length) say(`→ sidecars · ${plan.bundles.length} bundles · everything Google said about the export, so the zips are never needed again`)
+  const r = await importTakeout(drive, plan, { items, parallel: 16, onBundle: ({ done, total, read, sidecars, written }: { done: number; total: number; read: number; sidecars: number; written?: boolean }) => {
+    const line = `  bundle ${Math.min(done + 1, total)}/${total} · ${read}/${sidecars} sidecars · ${clock((Date.now() - t0) / 1000)}`
+    if (live) process.stdout.write(`\r${line.padEnd(110)}`)
+    else if (written || Date.now() - said > 60_000) { said = Date.now(); say(line) }
+    if (written && done === total) { began = Date.now(); say(`${live ? "\n" : ""}✓ sidecars done · ${total} bundles in ${clock((Date.now() - t0) / 1000)}`) }
+  }, onProgress: ({ done, total, bytes, name }: { done: number; total: number; bytes: number; name: string }) => {
+    const p = phaseOf(name)
+    if (p > phase) {
+      if (phase >= 0) say(`\n✓ ${kinds[phase]} done · ${tally[phase]![0]} · ${cost(tally[phase]![1]!)} in ${clock((Date.now() - began) / 1000)}`)
+      say(`→ ${kinds[p]} · ${tally[p]![0]} · ${cost(tally[p]![1]!)}`)
+      phase = p
+      began = Date.now()
+    }
+    const s = (Date.now() - t0) / 1000
+    const rate = bytes / Math.max(s, 1)
+    const line = `${kinds[p]} ${done}/${total} · ${pretty(bytes)} / ${pretty(want)} · ${Math.round((bytes / Math.max(want, 1)) * 100)} % · ${pretty(rate)}/s · ${rate > 0 ? clock((want - bytes) / rate) : "…"} left · ${name.split("/").pop()?.slice(0, 32)}`
+    if (live) process.stdout.write(`\r${line.padEnd(110)}`)
+    else if (Date.now() - said > 60_000) { said = Date.now(); say(line) }
+  } })
+  if (phase >= 0) say(`\n✓ ${kinds[phase]} done · ${tally[phase]![0]} · ${cost(tally[phase]![1]!)} in ${clock((Date.now() - began) / 1000)}`) // the last phase ends when the run does
+  const leftN = items.length - r.imported - r.restored - r.same - r.linked - r.errors.length
+  say(`\n${r.imported} imported · ${pretty(r.bytes)} in ${clock(r.seconds)}${r.restored ? ` · ${r.restored} restored` : ""}${r.same ? ` · ${r.same} same bytes` : ""}${r.linked ? ` · ${r.linked} album links` : ""}${r.bundled ? ` · ${r.bundled} sidecar bundles` : ""}${r.errors.length ? ` · ${r.errors.length} errors` : ""}`)
+  for (const e of r.errors.slice(0, 20)) console.error(`  ${e}`)
+  if (r.errors.length > 20) console.error(`  … ${r.errors.length - 20} more`)
+  if (leftN > 0 || r.errors.length) say(`left to import: ${leftN + r.errors.length} — run the same command again`)
 }
 
 // A WebDAV server on the loopback, the drive decrypted on the way through: the OS's own client (Finder, the Windows
@@ -689,44 +947,58 @@ switch (cmd) {
     console.log(`${sid} revoked`)
     break
   }
-  // past import <zip|url>… [--no-videos]     Takeout archives, local or by link
-  // past import [--no-videos]                waits for the bookmarklet's links on 127.0.0.1:18092, then imports them
-  // past import --bookmarklet                the bookmarklet, as a javascript: URL to keep as a bookmark
+  // past import <zip>… [--no-videos] [--plan]          Takeout archives already on this disk
+  // past import --takeout [browser [profile]]          the export itself, read from Google by range, nothing on disk
+  //   --url <link>       the signed link, when the browser's own history cannot be read
+  //   --session <file>   cookies and link from elsewhere, for a browser this machine cannot read: { url, jar }
   case "import": {
-    if (args.includes("--bookmarklet")) {
-      const src = new Bun.Transpiler({ loader: "js", minifyWhitespace: true }).transformSync(readFileSync(new URL("./takeout.js", import.meta.url), "utf8"))
-      console.log(`javascript:${encodeURIComponent(src.trim())}`)
-      break
-    }
     const opts = { videos: !args.includes("--no-videos"), plan: args.includes("--plan") }
-    const srcs = args.filter((a) => !a.startsWith("--"))
-    await open()
-    if (srcs.length) {
-      await importTakeout(await Promise.all(srcs.map((s) => /^https?:\/\//.test(s) ? urlZip(s, "") : Bun.file(s))), opts)
+    planMode = opts.plan
+    const takes = new Set(["--url", "--session"]) // flags with a value: the value is not a positional
+    const srcs = args.filter((a, i) => !a.startsWith("--") && !takes.has(args[i - 1] ?? ""))
+    if (!args.includes("--takeout")) {
+      if (!srcs.length) usage()
+      await open()
+      await importTakeout(srcs.map((s) => Bun.file(s)), opts)
       break
     }
-    // The bookmarklet posts from https://takeout.google.com to this loopback: CORS plus the private-network preflight.
-    const cors = { "access-control-allow-origin": "https://takeout.google.com", "access-control-allow-methods": "POST", "access-control-allow-private-network": "true" }
-    const { promise, resolve } = Promise.withResolvers<{ url: string }[]>()
-    const server = Bun.serve({
-      port: 18092, hostname: "127.0.0.1",
-      async fetch(req) {
-        if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors })
-        if (req.method !== "POST") return new Response(null, { status: 405, headers: cors })
-        resolve(await req.json())
-        return new Response("ok", { headers: cors })
-      },
-    })
-    console.error("waiting for the bookmarklet on http://127.0.0.1:18092 (past import --bookmarklet prints it): open your export on takeout.google.com and click it")
-    const links = await promise
-    server.stop()
-    console.error(`${links.length} link${links.length === 1 ? "" : "s"} received`)
-    const zips = []
-    for (const l of links) {
-      try { zips.push(await urlZip(l.url, "")) }
-      catch (e) { console.error(`${l.url.slice(0, 60)}: ${e instanceof Error ? e.message : e}`) }
+    // The one click on Download is the only step Google counts and the only one needing the passkey. What it leaves
+    // behind — the signed URL, in the browser's download history, and the session cookies — is all the rest needs.
+    // The same source is read again whenever the host stops answering: the session may have been rotated since.
+    // Three sources, in order of how little they ask: Past's own browser profile (the default, and it will open a
+    // window to make one), a browser of theirs named on the command line, or a session file for anything else.
+    const at = args.indexOf("--session")
+    const file = at < 0 ? "" : args[at + 1] ?? usage()
+    const profile = srcs[1] ?? "Default"
+    const own = !file && !srcs[0]
+    const which = own ? installed() : srcs[0] ?? Object.entries(BROWSERS).find(([, a]) => existsSync(join(homedir(), "Library/Application Support", a, profile)))?.[0] ?? "chrome"
+    const given = args.includes("--url") ? args[args.indexOf("--url") + 1] ?? usage() : undefined
+    const source = file
+      // A session file is either what this wrote ({url, jar}) or just the two cookies copied out of DevTools.
+      ? () => { const j = JSON.parse(readFileSync(file, "utf8")); const jar = (j.jar ?? j) as Jar; return { jar, url: given ?? (j.url ? String(j.url) : undefined) } }
+      : () => { const { jar, url } = fromBrowser(which, profile, own ? join(OWN, "Default") : ""); return { jar, url: given ?? url } }
+    let jar: Jar | undefined, url: string | undefined
+    try { ({ jar, url } = source()) } catch (e) { if (!own) { console.error(e instanceof Error ? e.message : String(e)); process.exit(1) } }
+    // Nothing to go on and nothing was named: open the window and wait for the one click, rather than explain it.
+    if (own && (!jar || !url)) try { ({ jar, url } = await signIn(which, given)) } catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(1) }
+    if (!jar || !url) {
+      console.error([
+        file ? `no link: put the export's link in ${file} as {"url":"…"} next to the cookies, or pass --url <link>.\nIt is the one a part's Download leaves behind, once per export:` : `no Takeout download in ${which} (${profile})'s history yet. Three steps, once per export:`,
+        `  1. In that browser, open your export on takeout.google.com (Manage exports › the export).`,
+        `  2. Click Download on the smallest part, pass the passkey, then cancel the save — the file is not wanted.`,
+        `     That click is the only request Google counts against the five per part, and what names the signed host.`,
+        `  3. Run this again: every part is then read by range, nothing lands on disk, no download is counted.`,
+        `     Or drop both: run this with no browser named and Past opens its own window for that click.`,
+      ].join("\n"))
+      process.exit(1)
     }
-    if (zips.length) await importTakeout(zips, opts)
+    await open()
+    const zips = await takeoutZips(url, jar, () => source().jar!)
+    say(`${new URL(url).pathname.split("/").pop()}: ${zips.length} parts, ${pretty(zips.reduce((s, z) => s + z.size, 0))}, read by range — no download counted`)
+    say(own
+      ? `the session is Past's own (${OWN}) and is kept alive from here: nothing else to leave open, and \`rm -rf\` on that path revokes it`
+      : `the session is read back from ${file || `${which} (${profile})`} every minute: leave that browser signed in and the run needs nothing else`)
+    await importTakeout(zips, opts)
     break
   }
   case "mount": await mount(args[0]); break

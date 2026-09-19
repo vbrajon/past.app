@@ -719,10 +719,19 @@ export const seek = {
   warmText() {
     this.load().catch(() => {})
     return (this._textP ??= embed({ op: "warmText" })
-      .then(() => { this.state = idx.ids.length ? `${idx.ids.length} indexed` : ""; this.onchange?.() })
+      .then(() => { this._textWarm = true; this.state = idx.ids.length ? `${idx.ids.length} indexed` : ""; this.onchange?.() })
       .catch(() => { this._textP = null }))
   },
   count() { return idx.ids.length },
+  warm() { return !!this._textP && this._textWarm }, // the text tower in RAM: a query answers without a load
+  // What is on this device's disk, for Settings: the text tower (encoder + vocabulary) answers every query; the
+  // vision model only a building session needs. Names as OPFS holds them (the worker's `opfs.key`).
+  async installed() {
+    const names = new Set()
+    try { const d = await (await navigator.storage.getDirectory()).getDirectoryHandle("seek-models"); for await (const n of d.keys()) names.add(decodeURIComponent(n)) } catch {}
+    const has = (re) => [...names].some((n) => re.test(n))
+    return { text: has(/seek-text-encoder-384-(fp16|b3)\.onnx$/), vocab: has(/tok-embed-384\.i8$/), vision: has(/vision_model.*\.onnx$/) }
+  },
   has(id) { return idx.pos.has(id) },
   load() { return (loadP ??= loadIndex()) },
 
@@ -755,6 +764,8 @@ export const seek = {
   // vision tower as an indexed photo, so the vectors live in one space and compare as usual.
   // Global view against global view, like photo-to-photo: whole-image likeness, and a fifth of
   // the scan — this one runs while a video plays, next to the reads that feed it.
+  // A building session's call (the viewer gates it like sync): the tower is a gigabyte in the page, and a
+  // phone's WebContent playing a film has no such room — its look-alikes come from the moments a desktop indexed.
   async like(bytes, k = 12) {
     await this.load()
     if (!idx.ids.length) return []

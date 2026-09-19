@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { drive } from "../drive.js"
 
 // The CLI against a real authorizer (fs store), one process per command like a user's shell: `sync` mirrors by object
@@ -12,7 +12,11 @@ const root = mkdtempSync(join(tmpdir(), "past-cli-"))
 const cfg = mkdtempSync(join(tmpdir(), "past-cfg-"))
 const work = mkdtempSync(join(tmpdir(), "past-work-"))
 const cache = mkdtempSync(join(tmpdir(), "past-cache-"))
-const port = 21000 + Math.floor(Math.random() * 400)
+// A port the OS hands out, not a guess in a range: a stale server from a killed run used to answer /health here and
+// the suite would then talk to another drive's state, failing in ways that look like the code changed.
+const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() })
+const port = probe.port
+probe.stop(true)
 const origin = `http://127.0.0.1:${port}`
 const code = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("")
 const material = new TextEncoder().encode(code)
@@ -23,7 +27,13 @@ const envelope = await drive.sealMK(material)
 mkdirSync(join(root, ".auth"), { recursive: true })
 writeFileSync(join(root, ".auth", "state.json"), JSON.stringify({ recovery: { pub: "", envelope, proof, label: "recovery", counter: 0, at: 0 } }))
 const server = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), "serve"], { cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
-while (true) { try { if ((await fetch(`${origin}/health`)).ok) break } catch {} }
+// Bounded: an unbounded wait on /health turns a server that never came up into a suite that hangs, and a foreign
+// server on the port into a suite that passes against someone else's drive. Ten seconds, then say so.
+for (let i = 0; ; i++) {
+  if (i > 100) throw new Error(`nothing healthy on ${origin} after 10 s (its own server exited ${server.exitCode})`)
+  try { if ((await fetch(`${origin}/health`)).ok) break } catch {}
+  await Bun.sleep(100)
+}
 afterAll(() => { server.kill(); for (const d of [root, cfg, cache, work]) rmSync(d, { recursive: true, force: true }) })
 
 async function past(...args: string[]) {
@@ -124,9 +134,9 @@ test("sync mirrors by object id, renames on mv, removes only its own files; back
   expect(existsSync(join(work, "a.txt"))).toBe(false)
 })
 
-// Takeout: a local zip, photos and sidecars before videos, `--no-videos` leaves them; then the bookmarklet's path: links
-// posted to the listener, the zip read by Range from a plain HTTP server, the videos this time. A killed run resumes.
-test("import takeout: local zip photos first, then links by Range through the listener", async () => {
+// Takeout: a local zip, files and photos before videos, `--no-videos` leaves them; then the export read in place, as
+// `--takeout --session` does it: parts discovered by `i=`, each read by Range, newest photos first, videos last.
+test("import takeout: local zip photos first, then the export read by range, newest first", async () => {
   const server = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), "serve"], { cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
   while (true) { try { if ((await fetch(`${origin}/health`)).ok) break } catch {} }
   const dir = mkdtempSync(join(tmpdir(), "takeout-"))
@@ -137,40 +147,56 @@ test("import takeout: local zip photos first, then links by Range through the li
   expect(Bun.spawnSync(["zip", "-r", "-q", "takeout.zip", "Takeout"], { cwd: dir }).exitCode).toBe(0)
   const zip = join(dir, "takeout.zip")
   try {
-    expect((await past("import", zip, "--no-videos")).err).toContain("2 to import, 0 already on the drive, 1 videos left for later")
+    expect((await past("import", zip, "--no-videos")).out).toContain("3 items in the export · 0 already on the drive · 1 videos left out (--no-videos)")
     expect((await past("ls", "photos/2023")).out.trim()).toBe("2.9 KB  a.jpg")
     expect((await past("get", "photos/2023/a.jpg", join(work, "a.jpg"))).exit).toBe(0)
     expect(Buffer.compare(readFileSync(join(work, "a.jpg")), photo)).toBe(0)
     expect(statSync(join(work, "a.jpg")).mtimeMs).toBe(1690000000000)
     expect((await past("ls", "gdrive")).out.trim()).toBe("5 B  doc.txt")
     expect((await past("import", zip, "--plan")).out.trim()).toMatch(new RegExp(`^missing 1 of 3 files \\(68.4 KB\\) +${zip}$`)) // the video; a.jpg, doc.txt and the sidecar bundle are there
-    // The listener: a Range-serving origin stands in for Google's signed link.
+    // A second part, newer photos in it, to see the order: a Range-serving origin stands in for Google's signed host,
+    // naming the part it was asked for and answering past the last one the way Google does (500).
+    const d2 = join(dir, "p2")
+    const newer = crypto.getRandomValues(new Uint8Array(1500))
+    mkdirSync(join(d2, "Takeout/Google Photos/Photos from 2024"), { recursive: true })
+    mkdirSync(join(d2, "Takeout/Google Photos/Vacances"), { recursive: true })
+    writeFileSync(join(d2, "Takeout/Google Photos/Photos from 2024/b.jpg"), newer)
+    writeFileSync(join(d2, "Takeout/Google Photos/Vacances/b.jpg"), newer) // the same photo in an album: a name, not a copy
+    expect(Bun.spawnSync(["zip", "-r", "-q", "part.zip", "Takeout"], { cwd: d2 }).exitCode).toBe(0)
+    const parts = [zip, join(d2, "part.zip")]
     const files = Bun.serve({ port: 0, fetch(req) {
-      const f = Bun.file(zip), m = req.headers.get("range")?.match(/^bytes=(\d+)-(\d*)$/)
-      if (!m) return new Response(f)
+      const url = new URL(req.url), i = Number(url.searchParams.get("i")), name = basename(url.pathname)
+      if (!parts[i] || name !== `takeout-${String(i + 1).padStart(3, "0")}.zip`) return new Response(null, { status: 500 })
+      const f = Bun.file(parts[i]!), m = req.headers.get("range")!.match(/^bytes=(\d+)-(\d*)$/)!
       const a = Number(m[1]), b = m[2] ? Number(m[2]) + 1 : f.size
-      return new Response(f.slice(a, b), { status: 206, headers: { "content-range": `bytes ${a}-${b - 1}/${f.size}`, "content-disposition": 'attachment; filename="takeout-001.zip"' } })
+      return new Response(f.slice(a, b), { status: 206, headers: { "content-range": `bytes ${a}-${b - 1}/${f.size}`, "content-disposition": `attachment; filename="${name}"` } })
     } })
-    const run = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), "import"], { cwd: work, env: { ...process.env, XDG_CONFIG_HOME: cfg, XDG_CACHE_HOME: cache }, stdout: "pipe", stderr: "pipe" })
-    while (true) { try { if ((await fetch("http://127.0.0.1:18092/", { method: "OPTIONS" })).status === 204) break } catch {} } // the listener binds within the spawn; a refused connect returns at once
-    const posted = await fetch("http://127.0.0.1:18092/", { method: "POST", body: JSON.stringify([{ url: `http://127.0.0.1:${files.port}/x` }]) })
-    expect([posted.status, posted.headers.get("access-control-allow-origin")]).toEqual([200, "https://takeout.google.com"])
-    const err = await new Response(run.stderr).text()
-    expect(await run.exited).toBe(0)
-    expect(err).toContain("1 link received")
-    expect(err).toContain("1 to import, 2 already on the drive") // the video; photo and doc are there
+    const at = join(work, "session.json")
+    writeFileSync(at, JSON.stringify({ url: `http://127.0.0.1:${files.port}/download/takeout-001.zip?j=x&i=0&user=7`, jar: { "__Secure-1PSID": "s" } }))
+    const run = await past("import", "--takeout", "--session", at)
     files.stop()
+    expect(run.exit).toBe(0)
+    expect(run.out).toContain("2 parts")
+    expect(run.out).toContain("5 items in the export · 2 already on the drive") // b.jpg, its album entry and the video; a.jpg and doc are there
+    expect(run.out.indexOf("→ photos")).toBeLessThan(run.out.indexOf("→ videos")) // 2024's photo before 2023's video
+    // Album entries are the last phase and cost nothing; the phase that precedes them is closed, and so are they.
+    expect(run.out.indexOf("→ videos")).toBeLessThan(run.out.indexOf("→ album entries · 1 · no bytes"))
+    expect(run.out).toContain("✓ videos done")
+    expect(run.out).toContain("✓ album entries done · 1 · no bytes")
+    expect(run.out).toContain("1 album links")
+    expect((await past("ls", "Albums/Vacances")).out.trim()).toBe("1.5 KB  b.jpg")
     expect((await past("get", "photos/2023/v.mp4", join(work, "v.mp4"))).exit).toBe(0)
     expect(Buffer.compare(readFileSync(join(work, "v.mp4")), video)).toBe(0)
+    expect((await past("ls", "photos/2024")).out.trim()).toBe("1.5 KB  b.jpg")
     expect((await past("import", zip, "--plan")).out.trim()).toMatch(new RegExp(`^done +${zip}$`))
     // Two parts, both starting with the same archive_browser.html at the same offset (as Takeout parts do), one imported
     // and one not: --plan keeps them apart, with the album link the second one adds.
-    const d2 = join(dir, "p2"); mkdirSync(join(d2, "Takeout/Google Photos/Album X"), { recursive: true }); mkdirSync(join(d2, "Takeout/Google Photos/Photos from 2024"), { recursive: true })
-    writeFileSync(join(d2, "Takeout/archive_browser.html"), "<html>"); writeFileSync(join(dir, "Takeout/archive_browser.html"), "<html>")
-    const b = crypto.getRandomValues(new Uint8Array(2000))
-    writeFileSync(join(d2, "Takeout/Google Photos/Photos from 2024/b.jpg"), b); writeFileSync(join(d2, "Takeout/Google Photos/Album X/b.jpg"), b)
-    for (const at of [dir, d2]) expect(Bun.spawnSync(["zip", "-q", "-D", "-r", "part.zip", "Takeout/archive_browser.html", "Takeout"], { cwd: at }).exitCode).toBe(0)
-    const p1 = join(dir, "part.zip"), p2 = join(d2, "part.zip")
+    const d3 = join(dir, "p3"); mkdirSync(join(d3, "Takeout/Google Photos/Album X"), { recursive: true }); mkdirSync(join(d3, "Takeout/Google Photos/Photos from 2025"), { recursive: true })
+    writeFileSync(join(d3, "Takeout/archive_browser.html"), "<html>"); writeFileSync(join(dir, "Takeout/archive_browser.html"), "<html>")
+    const c = crypto.getRandomValues(new Uint8Array(2000))
+    writeFileSync(join(d3, "Takeout/Google Photos/Photos from 2025/c.jpg"), c); writeFileSync(join(d3, "Takeout/Google Photos/Album X/c.jpg"), c)
+    for (const cwd of [dir, d3]) expect(Bun.spawnSync(["zip", "-q", "-D", "-r", "part.zip", "Takeout/archive_browser.html", "Takeout"], { cwd }).exitCode).toBe(0)
+    const p1 = join(dir, "part.zip"), p2 = join(d3, "part.zip")
     const lines = (await past("import", p1, p2, "--plan")).out.trim().split("\n")
     expect(lines[0]).toMatch(new RegExp(`^missing 1 of 4 files \\(6 B\\), the sidecar bundle +${p1}$`)) // archive_browser.html is new to this zip name; the bundle is per zip
     expect(lines[1]).toMatch(new RegExp(`^missing 2 of 3 files \\(2.0 KB\\), 1 album links, the sidecar bundle +${p2}$`))

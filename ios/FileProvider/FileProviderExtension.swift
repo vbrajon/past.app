@@ -197,7 +197,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                 guard let e = raw as? [String: Any], let path = e["path"] as? String, path.hasPrefix("/"), path.count > 1 else { continue }
                 files[path] = ((e["size"] as? NSNumber)?.int64Value ?? 0, (e["mtime"] as? NSNumber)?.doubleValue ?? 0)
             }
-            return (files, stats(of: files))
+            let stats = stats(of: files)
+            files = files.filter { stats[$0.key] == nil } // a file at a folder's path: one id, two kinds — the folder, with its children, stands
+            return (files, stats)
         }
 
         // Per-directory direct-children count and deep max mtime; includes "/" for the root item.
@@ -337,7 +339,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         init(id: NSFileProviderItemIdentifier, parent: NSFileProviderItemIdentifier, name: String, dir: Bool, size: Int64, mtime: Date, children: Int? = nil) {
             itemIdentifier = id
             parentItemIdentifier = parent
-            filename = name.isEmpty ? "item" : name
+            filename = Self.safe(name)
             contentType = dir ? .folder : .data
             documentSize = dir ? nil : NSNumber(value: size)
             childItemCount = children.map { NSNumber(value: $0) }
@@ -353,6 +355,15 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                 ? [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems, .allowsDeleting, .allowsRenaming, .allowsReparenting]
                 : [.allowsReading, .allowsDeleting, .allowsRenaming, .allowsReparenting]
             super.init()
+        }
+        // fileproviderd runs every filename through fileSystemRepresentation and aborts — the whole
+        // domain, "Content Unavailable" on every folder — when one cannot be one: a NUL or control
+        // character, over NAME_MAX bytes, empty, "." or "..". Names come from the journal as written by
+        // any client (Takeout, WebDAV), so the replica gets a name a filesystem takes; the id keeps the path.
+        static func safe(_ name: String) -> String {
+            var n = String(String.UnicodeScalarView(name.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7f }))
+            while n.utf8.count > 255 { n.removeLast() }
+            return n.isEmpty || n == "." || n == ".." ? "item" : n
         }
     }
 }

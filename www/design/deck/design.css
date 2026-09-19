@@ -10,7 +10,7 @@ html { scroll-snap-type: y mandatory; scroll-behavior: auto; } /* ↓ snaps desi
 /* device chrome around the iframe, drawn like the emulators. body.device-a/b: iPhone 15 Pro (Simulator bezel) / Pixel 8 (emulator skin); body.device-c: iPad Pro 13" (Simulator bezel) instead of the phone.
    Simulator bezel = /Library/Developer/DeviceKit/Chrome/{phone9,tablet5}.devicechrome, measured: from the screen out, black, a #2c2c2c band, a 1 pt #7e7e7e rim, a faint shadow; outer radius 75 pt, 18 pt (phone) / 46 pt (iPad) thick. Side buttons hide under the bezel until hovered, so none here. */
 .frame { position: relative; overflow: hidden; flex: none; background: #efece6; color: #1a1916; }
-body.palette-b .frame { background: #0c0c0b; color: #f3f1ec; }
+body.palette-b .frame { background: #000; color: #f3f1ec; }
 .frame iframe { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; border: 0; background: inherit; } /* the app's paper, until the app paints it */
 .phone { width: 393px; height: 852px; border-radius: 57px; box-shadow: 0 0 0 9.6px #000, 0 0 0 14.6px #2c2c2c, 0 0 0 15.2px #555, 0 0 0 16.1px #7e7e7e, 0 0 0 16.5px #2a2a2a, 0 0 1.5px 17px rgba(0,0,0,.14), 0 20px 50px rgba(0,0,0,.3); }
 /* status bar: the emulator's own, shot on the app (devices/<device>/status-{light,dark}.png: Simulator with status_bar override 9:41, emulator as it is, no demo mode); its height is the safe area the app starts under */
@@ -23,7 +23,7 @@ body.palette-b .phone .status { background-image: url(devices/iphone_15_pro/stat
    screen box and the glass corners + camera inside it. The screen layers are cut with the skin's own mask (mask.png, the emulator's mask.webp with alpha = visible), so nothing is a guessed radius. */
 body.device-b .phone { width: 412px; height: 915px; border-radius: 0; background: none; box-shadow: 0 20px 50px rgba(0,0,0,.3); border-image: url(devices/pixel_8/back.webp) 55 58 58 49 fill / 21px 22.1px 22.1px 18.7px / 21px 22.1px 22.1px 18.7px; }
 body.device-b .phone iframe { background: #efece6; }
-body.device-b.palette-b .phone iframe { background: #0c0c0b; }
+body.device-b.palette-b .phone iframe { background: #000; }
 body.device-b .phone .status, body.device-b .phone iframe { mask: url(devices/pixel_8/mask.png) 0 0 / 412px 915px no-repeat; }
 body.device-b .phone iframe { top: 51.8px; height: calc(100% - 51.8px); mask-position: 0 -51.8px; }
 body.device-b .phone .status { height: 51.8px; background-image: url(devices/pixel_8/status-light.png); }

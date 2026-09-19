@@ -154,11 +154,13 @@ async function webhook(env: SignupEnv, req: Request): Promise<Response> {
 }
 
 // What the members sheet paints. A member sees who pays; a payer (or an operator-made account) sees the household.
-async function members(env: SignupEnv, hh: Household, handle: string): Promise<Response> {
-  if (hh.payer) return Response.json({ payer: hh.payer })
+// `fresh`: every drive walked now, not the day's cached figure — the user asked to measure.
+async function members(env: SignupEnv, hh: Household, handle: string, fresh: boolean): Promise<Response> {
+  const mine = env.AUTHZ.get(env.AUTHZ.idFromName(handle))
+  if (hh.payer) return Response.json({ payer: hh.payer, usage: await mine.usage(fresh).catch(() => null) }) // a member sees who pays and their own drive, nobody else's
   const people = await Promise.all([handle, ...hh.members].map(async (h) => {
     const a = env.AUTHZ.get(env.AUTHZ.idFromName(h))
-    return { handle: h, usage: await a.usage().catch(() => null), claimed: (await a.claim()) === null }
+    return { handle: h, usage: await a.usage(fresh).catch(() => null), claimed: (await a.claim()) === null }
   }))
   const invites = Object.entries(hh.invites).filter(([, i]) => !i.handle && Date.now() - i.at <= CLAIM_MS).map(([token, i]) => ({ url: `https://${env.APEX}/join/${handle}?invite=${token}`, at: i.at }))
   return Response.json({ plan: !!hh.plan, ended: hh.ended, members: people, invites })
@@ -170,7 +172,7 @@ async function household(env: SignupEnv, hz: Hetzner, st: Stripe | null, req: Re
   if (!(await authz.owner(req.headers.get("authorization") ?? ""))) throw err(401, "session required")
   const hh = await authz.household()
   const [, route, arg] = rest.split("/")
-  if (req.method === "GET" && route === "members" && !arg) return members(env, hh, handle)
+  if (req.method === "GET" && route === "members" && !arg) return members(env, hh, handle, new URL(req.url).searchParams.get("fresh") === "1")
   if (hh.payer) throw err(403, `${hh.payer} pays for this account`)
   if (req.method === "POST" && route === "invite") {
     const token = rand(24)

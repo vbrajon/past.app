@@ -17,31 +17,32 @@
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    --bg: #0c0c0b;
+    --bg: #000;
     --fg: #f3f1ec;
     --muted: #8a847c;
-    --line: #3a3632;
+    --line: #2a2825;
     --btn: #f3f1ec;
-    --on-btn: #0c0c0b;
-    --tile: #1c1b19;
-    --panel: #161513;
-    --scrim: rgba(0, 0, 0, .45);
+    --on-btn: #000;
+    --tile: #1a1917;
+    --panel: #121110;
+    --scrim: rgba(0, 0, 0, .55);
     --hit: rgba(243, 241, 236, .08);
   }
 }
 * { box-sizing: border-box; }
-html, body, #app { margin: 0; height: 100%; background: var(--bg); color: var(--fg); touch-action: manipulation; }
+html, body, #app { margin: 0; height: 100%; background: var(--bg); color: var(--fg); touch-action: manipulation; overscroll-behavior: none; }
 body { font: 15px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
 button, input { font: inherit; color: inherit; }
-.root { display: flex; flex-direction: column; height: 100%; background: var(--bg); }
+.root { display: flex; flex-direction: column; height: 100%; position: relative; background: var(--bg); }
 .hdr {
   flex: none; position: relative; z-index: 5;
   display: flex; justify-content: space-between; align-items: center;
   padding: calc(8px + env(safe-area-inset-top, 0px)) 12px 8px;
-  min-height: calc(52px + env(safe-area-inset-top, 0px));
-  background: var(--bg);
+  min-height: var(--top);
+  background: var(--bg); border-bottom: 1px solid var(--line);
   transition: transform .2s, opacity .2s;
 }
+.root { --top: calc(52px + env(safe-area-inset-top, 0px)); }
 .root:has(.photos) .hdr { position: absolute; top: 0; left: 0; right: 0; }
 .root.away .hdr { transform: translateY(-100%); opacity: 0; pointer-events: none; }
 .body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -95,20 +96,28 @@ button, input { font: inherit; color: inherit; }
 .split > .pane:last-child { flex: 1 0 240px; min-width: 240px; border-right: 0; }
 .pane.pv-pane { display: flex; }
 .pv { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; background: var(--bg); }
-.pv-body { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; overflow: auto; }
+.pane .pv .hdr { padding-top: 8px; min-height: 52px; } /* inside the columns the shell's header already sits under the status bar */
+.pv .hdr .acts { gap: 2px; }
+.pv .hdr .alt { height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: transparent; font-size: 13px; }
+.pv-body { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; overflow: auto; overscroll-behavior: none; }
 .pv-body .th { position: absolute; inset: 0; aspect-ratio: auto; display: grid; place-items: center; }
 .pv-body .th[data-act] { cursor: pointer; }
 .pv-body .th img[data-fid] { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; transition: opacity .18s ease; }
 .pv-body .th img[data-fid].on { opacity: 1; }
 .pv-glyph svg { width: 44px; height: 44px; opacity: .5; }
-.pv-text { align-self: stretch; width: 100%; margin: 0; padding: 16px 20px; overflow: auto; font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
-.pv-frame { width: 100%; height: 100%; border: 0; }
-.pv-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); }
-.pv-head .body { flex: 1; min-width: 0; }
-.pv-name { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pv-meta { font-size: 12px; color: var(--muted); margin-top: 1px; }
-.pv-head .go { height: 34px; padding: 0 16px; border: 0; border-radius: 999px; background: var(--btn); color: var(--on-btn); font-size: 13px; font-weight: 600; }
-.pv-head .alt { height: 34px; padding: 0 14px; border: 1px solid var(--line); border-radius: 999px; background: transparent; font-size: 13px; }
+.pv-text { align-self: stretch; width: 100%; height: 100%; margin: 0; padding: 16px 20px calc(24px + env(safe-area-inset-bottom, 0px)); overflow: auto; overscroll-behavior: none; font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
+.pv-frame { width: 100%; height: 100%; border: 0; background: #fff; } /* a page or a pdf paints on white whatever the scheme: its own colours, not ours */
+/* The player sits in a box of its own: the box is what goes fullscreen (app.js bindFullscreen), and a clip the
+   MediaSource will not turn is turned inside it, as in the viewer below — a quarter turn swaps the box it fits. */
+.pv-video { position: relative; width: 100%; height: 100%; overflow: hidden; background: #000; container-type: size; }
+video.pv-player { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.pv-video video[data-rotate="90"], .pv-video video[data-rotate="270"] { inset: auto; left: 50%; top: 50%; width: 100cqh; height: 100cqw; transform: translate(-50%, -50%) rotate(90deg); }
+.pv-video video[data-rotate="270"] { transform: translate(-50%, -50%) rotate(270deg); }
+.pv-video video[data-rotate="180"] { transform: rotate(180deg); }
+.pv-sound { display: grid; gap: 20px; justify-items: center; width: 100%; padding: 24px; }
+.pv-sound .pv-glyph svg { width: 72px; height: 72px; }
+audio.pv-player { width: min(100%, 480px); }
+.pv-note { padding: 32px 24px; text-align: center; color: var(--muted); font-size: 13px; display: grid; gap: 6px; }
 .lightbox .pv { width: 100%; height: 100%; }
 .mosaic { display: grid; gap: 2px; }
 .mosaic.p { grid-template-columns: repeat(3, 1fr); }
@@ -130,18 +139,14 @@ button, input { font: inherit; color: inherit; }
 }
 .ph { width: 100%; background: var(--tile); }
 /* Photos: full-bleed mosaic + rail. Header overlays them (rail is fullscreen); it hides on scroll down and returns on scroll up. */
-.photos { --top: calc(52px + env(safe-area-inset-top, 0px)); flex: 1; min-height: 0; display: flex; position: relative; }
+.photos { flex: 1; min-height: 0; display: flex; position: relative; }
 .photos .view { padding-top: var(--top); }
 .photos .view > [data-label] { overflow: hidden; }
-.hdr .bar {
-  flex: 1; min-width: 0; height: var(--size); padding: 0;
-  background: none; border: 0;
-}
-/* the search bar: bottom edge in the palette — the keyboard rises under it (the shell shrinks the page). ✕ clears the field (shown with text), Cancel leaves. */
+/* the search bar: it covers the header, the pane below it holds what it finds. ✕ clears the field (shown with text), Cancel leaves. */
 .bar {
-  display: flex; align-items: center; gap: 8px; height: 56px;
+  display: flex; align-items: center; gap: 8px; height: 100%; flex: 1; min-width: 0;
   padding: 0 calc(var(--gutter, 16px) - 8px) 0 var(--gutter, 16px);
-  background: var(--panel); border-top: 1px solid var(--line);
+  background: none; border: 0;
 }
 .bar > svg { width: 18px; height: 18px; flex: none; color: var(--muted); }
 .bar input { flex: 1; min-width: 0; height: 100%; border: 0; background: none; color: var(--fg); font-size: 17px; letter-spacing: -0.02em; outline: none; -webkit-appearance: none; }
@@ -151,8 +156,8 @@ button, input { font: inherit; color: inherit; }
 .bar .n:empty { display: none; }
 .bar input:placeholder-shown ~ .clear, .bar input:placeholder-shown ~ .n { display: none; }
 .bar .cancel { flex: none; height: 32px; padding: 0 12px; border: 0; border-radius: 999px; background: var(--btn); color: var(--on-btn); font-size: 13px; font-weight: 600; }
-.photos .seekpane { padding-top: var(--top); padding-bottom: env(safe-area-inset-bottom, 0px); }
-/* rail: a tint on hover, years as translucent badges — always on wide, on a phone only while the rail is touched; the month chip stays */
+/* rail: nothing while browsing; the tint, the year badges and the month chip while the grid scrolls or the rail is held (.live: pointer
+   on it, mouse or touch — no :hover, WebKit keeps that lit after a touch), a second past the last scroll on every screen */
 .rail {
   position: absolute; top: 0; right: 0; bottom: 0; z-index: 2; width: var(--rail);
   display: flex; flex-direction: column;
@@ -160,7 +165,7 @@ button, input { font: inherit; color: inherit; }
   font-size: 11px; text-align: center; color: var(--muted);
   user-select: none; touch-action: none; cursor: row-resize; transition: background .15s;
 }
-.rail:hover, .rail.live { background: var(--hit); }
+.rail.live, .rail.scrolling { background: var(--hit); }
 .rail-y {
   display: flex; align-items: flex-start; justify-content: center;
   pointer-events: none;
@@ -172,9 +177,7 @@ button, input { font: inherit; color: inherit; }
   opacity: 0; transition: opacity .15s;
 }
 .rail-y.on span { background: color-mix(in srgb, var(--fg) 75%, transparent); color: var(--bg); }
-.rail.live .rail-y span { opacity: 1; }
-@media (min-width: 768px) { .rail-y span { opacity: 1; } }
-/* the position on the rail: nothing while browsing; the month chip only while the rail is touched or hovered */
+.rail.live .rail-y span, .rail.scrolling .rail-y span { opacity: 1; }
 .chip-date {
   position: absolute; right: 0; z-index: 4;
   width: 78px; transform: translateY(-100%);
@@ -186,79 +189,86 @@ button, input { font: inherit; color: inherit; }
   pointer-events: none; white-space: nowrap;
   opacity: 0; transition: opacity .15s;
 }
-.rail.live ~ .chip-date { opacity: 1; }
+.rail.live ~ .chip-date, .rail.scrolling ~ .chip-date { opacity: 1; }
 .scrim { position: absolute; inset: 0; background: var(--scrim); z-index: 8; }
-/* popups: full width, from the bottom edge, never taller than the page — the palette is hits over the search bar (the bar sits on the
-   keyboard: the shell shrinks the page), the sheet a card; both scroll inside. --gutter centres the content on wide screens. */
-.palette, .sheet {
+/* the sheet: a card from the bottom edge, never taller than the page, scrolls inside. --gutter centres the content on wide screens. */
+.sheet {
   --gutter: max(16px, calc(50% - 360px));
   position: absolute; left: 0; right: 0; bottom: 0; z-index: 9;
-  max-height: calc(100% - 32px); overscroll-behavior: contain;
+  max-height: calc(100% - 32px); overflow: hidden auto; overscroll-behavior: none;
+  padding: 18px var(--gutter) calc(16px + env(safe-area-inset-bottom, 0px));
+  display: grid; gap: 12px; align-content: start;
   background: var(--panel); color: var(--fg); box-shadow: 0 28px 70px rgba(0, 0, 0, .35);
   border-top: 1px solid var(--line); border-radius: 16px 16px 0 0;
 }
-.palette { display: flex; flex-direction: column; padding-bottom: env(safe-area-inset-bottom, 0px); animation: rise .18s ease-out; }
-.palette .hits { flex: 1; min-height: 0; overflow: hidden auto; padding: 8px var(--gutter) 6px; }
-.palette .hits:empty { display: none; }
-.palette .bar { flex: none; }
-.palette .hits:empty + .bar { border-top: 0; }
-.palette .grp { font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); padding: 10px 4px 4px; }
-.palette .hit {
+.sheet h2 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sheet .row { display: flex; align-items: center; gap: 10px; min-height: 36px; }
+.sheet .row svg { width: 18px; height: 18px; flex: 0 0 18px; }
+.sheet .row .body { flex: 1; min-width: 0; }
+.sheet .name { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sheet .meta { font-size: 12px; color: var(--muted); }
+.sheet input, .sheet select { height: 36px; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--fg); font-size: 14px; outline: none; min-width: 0; }
+.sheet input { flex: 1; }
+.sheet .go { height: 34px; padding: 0 16px; border: 0; border-radius: 999px; background: var(--btn); color: var(--on-btn); font-size: 13px; font-weight: 600; }
+.sheet .alt { height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: transparent; font-size: 13px; }
+/* the search pane, Files and Photos alike: under the header, over the screen, from its top edge; the field is the header. Empty query:
+   chips (Photos) or rows (Files: Go to, Commands); text: what it finds. --gutter centres the rows on wide screens. */
+.view.searchpane { --gutter: max(16px, calc(50% - 360px)); position: absolute; inset: 0; z-index: 3; padding-top: var(--top); padding-bottom: env(safe-area-inset-bottom, 0px); background: var(--bg); }
+.searchpane .hits { padding: 8px var(--gutter) 6px; }
+.searchpane .grp { font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); padding: 10px 4px 4px; }
+.searchpane .hit {
   display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
   padding: 8px 6px; font-size: 16px; border-radius: 8px;
   width: 100%; background: none; border: 0; text-align: left;
 }
-.palette .hit > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.palette .hit.on, .palette .hit:hover { background: var(--hit); }
-.palette .hit .k { flex: none; font-size: 11px; color: var(--muted); letter-spacing: 0.06em; text-transform: uppercase; }
+.searchpane .hit > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.searchpane .hit.on, .searchpane .hit:hover { background: var(--hit); }
+.searchpane .hit .k { flex: none; font-size: 11px; color: var(--muted); letter-spacing: 0.06em; text-transform: uppercase; }
 /* a file hit: its name, where it lives as crumbs (Photos › 2024) on the line below */
-.palette .hit .in { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
-.palette .hit .in .sep { opacity: .45; margin: 0 4px; }
-.palette .ph-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; padding: 4px 0 2px; }
-.palette .pth { aspect-ratio: 1; border: 0; padding: 0; border-radius: 6px; overflow: hidden; background: var(--tile); cursor: pointer; }
-.palette .pth img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0; transition: opacity .18s ease; }
-.palette .pth img.on { opacity: 1; }
-.sheet {
-  overflow: hidden auto; padding: 18px var(--gutter) calc(16px + env(safe-area-inset-bottom, 0px));
-  display: grid; gap: 12px; align-content: start;
-}
-.sheet h2 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sheet .row, .takeout .row { display: flex; align-items: center; gap: 10px; min-height: 36px; }
-.sheet .row svg { width: 18px; height: 18px; flex: 0 0 18px; }
-.sheet .row .body, .takeout .row .body { flex: 1; min-width: 0; }
-.sheet .name, .takeout .name { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sheet .meta, .takeout .meta { font-size: 12px; color: var(--muted); }
-.sheet input, .sheet select { height: 36px; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--fg); font-size: 14px; outline: none; min-width: 0; }
-.sheet input { flex: 1; }
-.sheet .go, .takeout .go { height: 34px; padding: 0 16px; border: 0; border-radius: 999px; background: var(--btn); color: var(--on-btn); font-size: 13px; font-weight: 600; }
-.sheet .alt, .takeout .alt { height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: transparent; font-size: 13px; }
-/* the Takeout page: upload a zip */
-.takeout { flex: 1; min-height: 0; overflow: hidden; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; }
-.takeout .row .meta { white-space: nowrap; }
-.takeout button:disabled { opacity: .4; }
-.photos .seekpane { position: absolute; inset: 0; z-index: 3; background: var(--bg); }
-.seekpane .seek-note { padding: 56px 24px; text-align: center; color: var(--muted); display: grid; gap: 12px; justify-items: center; font-size: 13px; }
-.seekpane .seek-note .go { height: 40px; padding: 0 22px; border: 0; border-radius: 999px; background: var(--btn); color: var(--on-btn); font-weight: 600; }
-.seekpane .facets { padding: 12px 16px 24px; display: grid; gap: 14px; }
-.seekpane .facet .meta { font-size: 12px; margin-bottom: 6px; }
-.seekpane .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.seekpane .chip { height: 30px; padding: 0 12px; border: 0; border-radius: 999px; background: var(--tile); color: inherit; font-size: 13px; }
-.seekpane .chip span { color: var(--muted); margin-left: 4px; font-variant-numeric: tabular-nums; }
+.searchpane .hit .in { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.searchpane .hit .in .sep { opacity: .45; margin: 0 4px; }
+.searchpane .seek-note { padding: 56px 24px; text-align: center; color: var(--muted); display: grid; gap: 12px; justify-items: center; font-size: 13px; font-variant-numeric: tabular-nums; }
+.searchpane .seek-note .go { height: 40px; padding: 0 22px; border: 0; border-radius: 999px; background: var(--btn); color: var(--on-btn); font-weight: 600; }
+.searchpane .facets { padding: 12px var(--gutter) 24px; display: grid; gap: 14px; }
+.searchpane .hits .facets { padding: 4px 0 12px; }
+.searchpane .hits .facets:empty { display: none; }
+.searchpane .facet .meta { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.searchpane .facet .meta:empty { display: none; }
+/* the acts of the folder in view come first, and this line is where they end */
+.searchpane .facets hr { height: 1px; margin: 0; border: 0; background: var(--line); }
+/* settings: sections of rows — name, a line of meta, one act at the right */
+.settings { --gutter: max(16px, calc(50% - 360px)); padding: 8px var(--gutter) calc(24px + env(safe-area-inset-bottom, 0px)); overscroll-behavior: none; }
+.settings .section { padding: 14px 0 6px; }
+.settings h2 { margin: 0 0 4px; font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.settings .row { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.settings .row .body { flex: 1; min-width: 0; }
+.settings .name { font-size: 15px; font-weight: 600; }
+.settings .meta { font-size: 12px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+.settings .row .alt { flex: none; height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: transparent; font-size: 13px; white-space: nowrap; }
+.settings #storage { padding: 16px 0; font-size: 12px; text-align: center; }
+/* the drive's gauge under the Files root: the household's bytes against what is included, a segment per drive, this one bright */
+.foot { flex: none; padding: 6px 16px calc(10px + env(safe-area-inset-bottom, 0px)); }
+.gauge .track { display: flex; gap: 2px; height: 3px; border-radius: 2px; overflow: hidden; background: var(--tile); }
+.gauge .track i { display: block; height: 100%; background: var(--fg); opacity: .35; }
+.gauge .track i.me { opacity: 1; }
+.gauge .meta { margin-top: 6px; font-size: 12px; color: var(--muted); text-align: center; }
+.searchpane .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.searchpane .chip { height: 30px; padding: 0 12px; border: 0; border-radius: 999px; background: var(--tile); color: inherit; font-size: 13px; }
+.searchpane .chip span { color: var(--muted); margin-left: 4px; font-variant-numeric: tabular-nums; }
 .busy {
   position: fixed; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); left: 50%; transform: translateX(-50%); z-index: 40;
   padding: 8px 16px; border-radius: 999px; background: var(--panel);
   color: var(--fg); font-size: 13px; pointer-events: none;
   border: 1px solid var(--line);
 }
-/* seek's badge: same pill, digits that keep their width, the percentage as a fill behind the text */
-#seekbadge {
-  white-space: nowrap; font-variant-numeric: tabular-nums; overflow: hidden; pointer-events: auto; cursor: pointer;
+/* the work pill (photos.js): same pill, digits that keep their width, the progress as a fill behind the text */
+#workbadge {
+  white-space: nowrap; font-variant-numeric: tabular-nums; overflow: hidden; pointer-events: auto; cursor: pointer; user-select: none;
   background: linear-gradient(90deg, var(--line) var(--p, 0%), transparent 0), var(--panel);
   transition: background-position .3s;
 }
-#seekbadge .pct { display: inline-block; min-width: 3.4ch; text-align: right; }
-.seekpane .seek-note { font-variant-numeric: tabular-nums; }
-.view { position: relative; flex: 1; min-height: 0; overflow: auto; scrollbar-width: none; }
+#workbadge .pct { display: inline-block; min-width: 3.4ch; text-align: right; }
+.view { position: relative; flex: 1; min-height: 0; overflow: auto; scrollbar-width: none; overscroll-behavior: none; }
 .view::-webkit-scrollbar { display: none; }
 .lightbox { position: fixed; inset: 0; z-index: 50; background: #000; display: grid; place-items: center; }
 .lightbox .pv img, .lightbox .pv video { max-width: 100%; max-height: 100%; object-fit: contain; }
@@ -266,14 +276,20 @@ button, input { font: inherit; color: inherit; }
 /* minmax(0,1fr): the carousel's tiles are square and definite, so an auto column would grow to the whole strip. */
 .lightbox.photo { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr auto auto; place-items: stretch; color: #f3f1ec; }
 .lightbox.photo .hdr { background: #000; z-index: 2; }
-.lightbox.photo .media { min-height: 0; position: relative; z-index: 0; overflow: hidden; background: #000; }
+.lightbox.photo .media { min-height: 0; position: relative; z-index: 0; overflow: hidden; background: #000; container-type: size; }
 .lightbox.photo .media > * { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; object-fit: contain; }
+/* A track WebKit's MediaSource will not turn: the player turns the element (video.js data-rotate). A quarter turn
+   swaps the box it fits — the viewer's height for its width — so a portrait clip fills a portrait viewer. */
+.lightbox.photo .media video[data-rotate="90"], .lightbox.photo .media video[data-rotate="270"] { inset: auto; left: 50%; top: 50%; width: 100cqh; height: 100cqw; transform: translate(-50%, -50%) rotate(90deg); }
+.lightbox.photo .media video[data-rotate="270"] { transform: translate(-50%, -50%) rotate(270deg); }
+.lightbox.photo .media video[data-rotate="180"] { transform: rotate(180deg); }
 .lightbox.photo .media img.full, .lightbox.photo .media video { opacity: 0; pointer-events: none; }
 .lightbox.photo .media img.full.on, .lightbox.photo .media video.on { opacity: 1; pointer-events: auto; transition: opacity .18s ease; }
 /* A Live Photo's motion: over the still, never in the way of the tap that closes the viewer. */
 .lightbox.photo .media video.live { opacity: 1; pointer-events: none; }
 .lightbox.photo .media:has(video.on) .warm, .lightbox.photo .media:has(img.full.on) .warm { opacity: 0; }
 .lightbox.photo .media video:not(.on)::-webkit-media-controls { display: none; }
+.lightbox.photo .media .note { display: grid; place-items: center; color: #fff; font-size: 13px; pointer-events: none; }
 .lightbox .playbar, .lightbox .look { position: relative; z-index: 2; background: #000; }
 .lightbox .playbar .load { height: 2px; width: 0; background: #fff; }
 .lightbox .scrub { display: flex; gap: 2px; height: 48px; }
@@ -287,7 +303,7 @@ button, input { font: inherit; color: inherit; }
 .lightbox .look { padding-bottom: env(safe-area-inset-bottom, 0px); }
 .lightbox .look.off .similar { display: none; }
 /* One tile tall, always: a status message leaves the strip the height it has with look-alikes in it. */
-.lightbox .similar { display: flex; gap: 2px; height: calc((100vw - 6px) / 4); overflow: auto hidden; scroll-snap-type: x mandatory; scrollbar-width: none; background: #000; }
+.lightbox .similar { display: flex; gap: 2px; height: calc((100vw - 6px) / 4); overflow: auto hidden; overscroll-behavior: none; scroll-snap-type: x mandatory; scrollbar-width: none; background: #000; }
 .lightbox .similar::-webkit-scrollbar { display: none; }
 .lightbox .similar .th { flex: 0 0 calc((100% - 6px) / 4); scroll-snap-align: start; cursor: pointer; }
 @media (min-width: 768px) {

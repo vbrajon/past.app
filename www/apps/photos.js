@@ -2,15 +2,13 @@
 // registry, takes core's state and services from its exports. Delete this file's <script> in index.html and the
 // page boots without a Photos app.
 import { drive } from "../drive.js"
-import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, dispatch, esc, flushMeta, framed, genThumb, genVideoThumb, listThumbs, loadThumb, phUrl, register, render, searchBar, state, thumbCache, thumbOnlyBytes, tint, videoCells, warmThumbs, wide } from "../app.js"
+import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, dispatch, esc, flushMeta, framed, genThumb, genVideoThumb, listThumbs, loadThumb, painted, photosFolder, phUrl, pretty, register, render, searchBar, state, thumbCache, thumbOnlyBytes, thumbsWarm, tint, videoCells, warmThumbs, wide } from "../app.js"
 
 
 // A Live Photo lands as two files: the still and, beside it, a clip of the same name — the still's
 // motion, not a second photo. The clip folds into its still: one tile, no play badge. Same folder
 // only, since a phone recycles IMG_2131 from one year to the next.
-function photoMonths(entries) {
-  const by = {}
-  const yearCounts = {}
+function mediaOf(entries) {
   const items = []
   const clips = []
   const stills = new Map()
@@ -29,8 +27,13 @@ function photoMonths(entries) {
     if (still) still.live = clip
     else items.push(clip)
   }
+  return items
+}
+function photoMonths(items) {
+  const by = {}
+  const yearCounts = {}
   for (const p of items) {
-    const seg = p.path.match(/^\/photos\/(\d{4})\//)
+    const seg = p.path.match(/^\/[^/]+\/(\d{4})\//) // a Takeout's /Photos/2019/, or any gallery folder laid out by year
     const t = p.t // EXIF taken (ms) — truth; path year + filename date are heuristics for the rest
     const d = new Date(t || p.mtime || 0)
     const year = t ? String(d.getFullYear()) : seg ? seg[1] : String(d.getFullYear())
@@ -52,16 +55,17 @@ function photoMonths(entries) {
 }
 
 let photoCache = null
-let lastScroll = 0
-function photos() {
+let lastScroll = 0 // where the grid was at the last scroll event — or where the code just put it (railTo, restore): a scroll the code made is no scroll of the user's
+function photos() { // the library: every photo and video of the drive, whatever folder — thumbs, the index and Settings work on it
   if (photoCache && photoCache.entries === state.entries) return photoCache
-  const value = photoMonths(state.entries)
+  const items = mediaOf(state.entries)
+  const value = photoMonths(items)
   value.entries = state.entries
-  value.monthByLabel = new Map(value.months.map((mo) => [mo.label, mo]))
+  value.items = items
   value.byId = new Map()
   // A clip's id resolves to the still it belongs to: a search or a look-alike hit on the motion
   // shows the pair's face, not a second tile.
-  for (const mo of value.months) for (const p of mo.items) { value.byId.set(p.id, p); if (p.live) value.byId.set(p.live.id, p) }
+  for (const p of items) { value.byId.set(p.id, p); if (p.live) value.byId.set(p.live.id, p) }
   photoCache = value
   return value
 }
@@ -70,9 +74,22 @@ function findPhoto(id) {
   return photos().byId.get(id)
 }
 
-function photosFolder() { // the root folder behind the gallery, in the drive's casing (/photos written here, /Photos imported)
-  const p = Object.values(state.entries).find((e) => /^\/photos\//i.test(e.path || ""))?.path
-  return p ? p.slice(0, p.indexOf("/", 1)) : "/photos"
+// The gallery is one root folder: /Photos and /Photos-Pro are two galleries, a clip in /videos is in neither.
+// The open one is the app's path; "/" (the URL /photos, the palette) is the drive's own photos folder.
+const folder = () => (state.path === "/" ? photosFolder() : state.path)
+let galleryCache = null
+function gallery() {
+  const lib = photos(), at = folder()
+  if (galleryCache && galleryCache.lib === lib && galleryCache.folder === at) return galleryCache
+  const prefix = at + "/"
+  const value = photoMonths(lib.items.filter((p) => p.path.startsWith(prefix)))
+  value.lib = lib
+  value.folder = at
+  value.monthByLabel = new Map(value.months.map((mo) => [mo.label, mo]))
+  value.ids = new Set() // a seek hit on a Live Photo's clip counts for its still, as findPhoto resolves it
+  for (const mo of value.months) for (const p of mo.items) { value.ids.add(p.id); if (p.live) value.ids.add(p.live.id) }
+  galleryCache = value
+  return value
 }
 
 function tileHTML(p) {
@@ -85,48 +102,55 @@ function tileHTML(p) {
 
 function photoCols() { return wide() ? 5 : 3 }
 
-function monthHeight(n, tile, cols) {
+function mosaicHeight(n, tile, cols) {
   const gap = 2
   const rows = Math.max(1, Math.ceil(n / cols))
   return rows * tile + (rows - 1) * gap
 }
 
-function fillPhotoWindow() {
-  const scroller = document.getElementById("scroller")
-  if (!scroller) return
-  const ph = photos()
+// Only the rows in and around the window hold tiles — in the grid's months, in the search pane's pages. Every
+// section is sized from its count first, so the scroll height is right before a tile exists. A phone's
+// WebContent cannot carry a thousand tiles (each blur placeholder is a composited layer, ~1 MB apiece), and a
+// month can hold that many. A section keeps its rows until the window nears their edge, then takes the rows a
+// screen past it: one rebuild per screen scrolled, not one per row.
+function fillWindow(scroller, itemsOf) {
   const cols = photoCols()
   const cw = scroller.clientWidth
   if (!cw) return
   const gap = 2
   const tile = (cw - gap * (cols - 1)) / cols
-  const pad = scroller.clientHeight * 1.5
-  const top = scroller.scrollTop - pad
-  const bot = scroller.scrollTop + scroller.clientHeight + pad
-  let y = 0
+  const pitch = tile + gap
+  const H = scroller.clientHeight
+  const need = [scroller.scrollTop - H / 2, scroller.scrollTop + H * 1.5]
+  const take = [scroller.scrollTop - H * 1.5, scroller.scrollTop + H * 2.5]
+  let y = parseFloat(getComputedStyle(scroller).paddingTop) || 0
   for (const section of scroller.children) {
     const n = Number(section.dataset.n) || 0
-    const h = monthHeight(n, tile, cols)
+    const rows = Math.ceil(n / cols)
+    const h = mosaicHeight(n, tile, cols)
     if (section.style.height !== h + "px") section.style.height = h + "px"
-    const show = y + h >= top && y <= bot
-    if (show) {
-      if (section.dataset.on !== "1") {
-        const mo = ph.monthByLabel.get(section.dataset.label)
-        if (mo) {
-          section.firstElementChild.innerHTML = mo.items.map(tileHTML).join("")
-          section.dataset.on = "1"
-        }
-      }
-    } else if (section.dataset.on === "1") {
-      section.firstElementChild.innerHTML = ""
-      section.dataset.on = "0"
-    }
+    const top = y
     y += h
+    const span = ([a, b]) => [Math.max(0, Math.floor((a - top) / pitch)), Math.min(rows, Math.ceil((b - top) / pitch))]
+    const [n0, n1] = span(need)
+    const [r0, r1] = section.dataset.on ? section.dataset.on.split("-").map(Number) : [0, 0]
+    if (n1 <= n0 ? r1 <= r0 : r0 <= n0 && n1 <= r1) continue
+    const [t0, t1] = n1 <= n0 ? [0, 0] : span(take)
+    const items = t1 > t0 ? itemsOf(section) : []
+    if (!items) continue
+    section.firstElementChild.innerHTML = items.slice(t0 * cols, t1 * cols).map(tileHTML).join("")
+    section.firstElementChild.style.marginTop = t1 > t0 ? t0 * pitch + "px" : ""
+    section.dataset.on = t1 > t0 ? `${t0}-${t1}` : ""
   }
 }
 
+function fillPhotoWindow() {
+  const scroller = document.getElementById("scroller")
+  if (scroller) fillWindow(scroller, (section) => gallery().monthByLabel.get(section.dataset.label)?.items)
+}
+
 function paintPhotos(main) {
-  const ph = photos()
+  const ph = gallery()
   const previous = main.querySelector("#scroller")
   let scrollTop = previous?.scrollTop || 0
   let anchor = null
@@ -135,7 +159,7 @@ function paintPhotos(main) {
     // Keep a surviving visible photo in place, even when newer rows arrive above it.
     for (const tile of previous.querySelectorAll(".th")) {
       const rect = tile.getBoundingClientRect()
-      const photo = ph.byId.get(tile.dataset.id)
+      const photo = findPhoto(tile.dataset.id)
       if (rect.bottom > top && photo) {
         anchor = { photo, offset: rect.top - top }
         break
@@ -148,12 +172,22 @@ function paintPhotos(main) {
     <div class="view" id="scroller">${ph.months.map((mo) => `<div data-label="${esc(mo.label)}" data-n="${mo.items.length}">
       <div class="mosaic p"></div>
     </div>`).join("")}</div>
-    <div class="rail" id="rail">${ph.years.map((yr) => `<div class="rail-y${yr === y0 ? " on" : ""}" style="flex:${ph.yearCounts[yr] || 1}"><span>${railLabel(yr, ph)}</span></div>`).join("")}</div>
+    <div class="rail" id="rail">${ph.years.map((yr) => { const l = railLabel(yr, ph); return `<div class="rail-y${yr === y0 ? " on" : ""}" style="flex:${ph.yearCounts[yr] || 1}">${l ? `<span>${l}</span>` : ""}</div>` }).join("")}</div>
     <div class="chip-date" style="top:${CHIP}px">${ph.months[0] ? esc(ph.months[0].label) : ""}</div>
   </div>`
   const scroller = main.querySelector("#scroller")
-  scroller.addEventListener("scroll", () => onPhotoScroll(scroller), { passive: true })
   const rail = main.querySelector("#rail")
+  // A moving grid shows its rail — the year badges, the month chip — for a second past the last scroll;
+  // a scroll the code made (rail seek, restored position) is not the user's: no flash.
+  let shown = 0
+  scroller.addEventListener("scroll", () => {
+    if (scroller.scrollTop !== lastScroll) {
+      rail.classList.add("scrolling")
+      clearTimeout(shown)
+      shown = setTimeout(() => rail.classList.remove("scrolling"), 1000)
+    }
+    onPhotoScroll(scroller)
+  }, { passive: true })
   const onRail = (e) => {
     const row = e.target.closest?.(".rail-y")
     if (row && !(e.clientY > 0)) {
@@ -162,17 +196,22 @@ function paintPhotos(main) {
     }
     railSeek(e)
   }
-  rail.addEventListener("pointerdown", (e) => { rail.setPointerCapture?.(e.pointerId); railSeek(e) })
+  // .live: the rail held — a finger from its touch, a mouse from its press; a mouse merely passing lights nothing.
+  rail.addEventListener("pointerdown", (e) => { rail.setPointerCapture?.(e.pointerId); rail.classList.add("live"); railSeek(e) })
   rail.addEventListener("mousedown", onRail)
   rail.addEventListener("click", onRail)
   rail.addEventListener("pointermove", (e) => { hoverRail(e); if (e.buttons) railSeek(e) })
-  rail.addEventListener("pointerenter", (e) => { rail.classList.add("live"); hoverRail(e) }) // .live: a phone shows the year badges only while the rail is touched
-  rail.addEventListener("pointerleave", (e) => {
+  rail.addEventListener("pointerenter", (e) => { if (e.pointerType !== "mouse") rail.classList.add("live"); hoverRail(e) })
+  // Let go: the chip back on the position; at the grid's top the header, as always. A finger's badges linger 700 ms.
+  const rest = () => {
+    rail.classList.remove("live")
     const chip = main.querySelector(".chip-date")
-    const rest = () => { rail.classList.remove("live"); if (chip) delete chip.dataset.hover; onPhotoScroll(scroller) }
-    if (e.pointerType === "mouse") rest()
-    else setTimeout(rest, 700)
-  })
+    if (chip) delete chip.dataset.hover
+    if (scroller.scrollTop < 8) document.querySelector(".root")?.classList.remove("away")
+    onPhotoScroll(scroller)
+  }
+  rail.addEventListener("pointerup", (e) => { if (e.pointerType === "mouse") rest() })
+  rail.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") rest(); else setTimeout(rest, 700) })
   // Size every month before restoring: empty virtual sections cannot hold scrollTop.
   if (previous) {
     const cols = photoCols()
@@ -180,7 +219,7 @@ function paintPhotos(main) {
     let y = parseFloat(getComputedStyle(scroller).paddingTop)
     for (const section of scroller.children) {
       const month = ph.monthByLabel.get(section.dataset.label)
-      const height = monthHeight(month.items.length, tile, cols)
+      const height = mosaicHeight(month.items.length, tile, cols)
       section.style.height = height + "px"
       const index = anchor ? month.items.indexOf(anchor.photo) : -1
       if (index !== -1) scrollTop = y + Math.floor(index / cols) * (tile + 2) - anchor.offset
@@ -204,7 +243,7 @@ function railRows() {
 }
 
 function railPoint(y) {
-  const { years } = photos()
+  const { years } = gallery()
   const rows = railRows()
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i].getBoundingClientRect()
@@ -218,7 +257,7 @@ function railPoint(y) {
 }
 
 function railY(year, m, within) {
-  const { years } = photos()
+  const { years } = gallery()
   const i = years.indexOf(year)
   if (i < 0) return CHIP
   const r = railRows()[i]?.getBoundingClientRect()
@@ -227,7 +266,7 @@ function railY(year, m, within) {
 }
 
 function seekYear(i, frac) {
-  const { years } = photos()
+  const { years } = gallery()
   const year = years[i]
   const el = document.getElementById("scroller")
   if (!year || !el) return
@@ -235,13 +274,13 @@ function seekYear(i, frac) {
   if (!sections.length) return
   const start = sections[0].offsetTop
   const end = sections.at(-1).offsetTop + sections.at(-1).offsetHeight
-  el.scrollTop = Math.max(0, start + frac * (end - start) - 80)
+  railTo(el, start + frac * (end - start) - 80)
 }
 
 function railSeek(event) {
   event.preventDefault?.()
   const el = document.getElementById("scroller")
-  const { years, by } = photos()
+  const { years, by } = gallery()
   const rows = railRows()
   if (!el || !rows.length) return
   if (event.clientY < rows[0].getBoundingClientRect().top) return
@@ -256,7 +295,17 @@ function railSeek(event) {
     section = next ? el.querySelector(`[data-label$=" ${next}"]`) : null
   }
   if (!section) return
-  el.scrollTop = Math.max(0, section.offsetTop + (exact ? within * section.offsetHeight : 0) - 80)
+  railTo(el, section.offsetTop + (exact ? within * section.offsetHeight : 0) - 80)
+}
+
+// The rail moves the grid and takes the chrome with it — a seek is a scroll down, whichever way it goes. lastScroll
+// follows at once, so the scroll events this raises — one or many, now or a frame late — find nothing moved.
+function railTo(el, top) {
+  el.scrollTop = Math.max(0, top)
+  lastScroll = el.scrollTop
+  if (state.pq == null) document.querySelector(".root")?.classList.add("away")
+  const rail = document.getElementById("rail")
+  if (rail) { rail.classList.add("scrolling"); clearTimeout(rail._shown); rail._shown = setTimeout(() => rail.classList.remove("scrolling"), 1000) } // the jump lights the rail like a scroll would
 }
 
 function hoverRail(event) {
@@ -277,10 +326,8 @@ function onPhotoScroll(el) {
   fillPhotoWindow()
   const root = document.querySelector(".root")
   const y = el.scrollTop
-  if (state.pq != null) root?.classList.remove("away")
-  else if (y < 8) root?.classList.remove("away")
+  if (state.pq != null || (y < 8 && y !== lastScroll) || y < lastScroll - 4) root?.classList.remove("away")
   else if (y > lastScroll + 4) root?.classList.add("away")
-  else if (y < lastScroll - 4) root?.classList.remove("away")
   lastScroll = y
   const marker = el.scrollTop + 80
   let label = ""
@@ -304,9 +351,8 @@ function onPhotoScroll(el) {
         chip.textContent = label
         chip.style.top = pill + "px"
       }
-      for (const n of document.querySelectorAll("#rail .rail-y")) {
-        n.classList.toggle("on", n.textContent.trim() === year || n.querySelector("span")?.textContent === year)
-      }
+      const rows = railRows(), years = gallery().years
+      for (let i = 0; i < rows.length; i++) rows[i].classList.toggle("on", years[i] === year)
     }
   }
   sweepSoon()
@@ -330,23 +376,26 @@ function sweep() {
     img._p = p
     pendingThumbs.add(img)
   }
+  const queued = []
   for (const img of [...pendingThumbs]) {
     if (!img.isConnected) { pendingThumbs.delete(img); continue }
     const r = img.getBoundingClientRect()
     // A tile dropped while the store asked for air stays pending: the 500 ms sweep retries it.
-    if (r.bottom > -600 && r.top < innerHeight + 600 && enqueueThumb(img, img._p)) pendingThumbs.delete(img)
+    if (r.bottom > -600 && r.top < innerHeight + 600 && enqueueThumb(img, img._p)) { pendingThumbs.delete(img); queued.push(img._p) }
   }
+  // One POST /sign for the screenful (the cap cache serves every read after), not one GET /sign per tile.
+  if (queued.length > 1) Promise.all(queued.filter((p) => p.o).map((p) => drive.url("GET", `/t/${p.o}`).catch(() => {}))).then(pumpThumbs)
+  else pumpThumbs()
 }
 function enqueueThumb(el, p) {
   if (!p || p.url || p._q) return true
   if (p._until > Date.now() || drive._pauseUntil > Date.now()) return false
   p._q = true
   thumbQ.push([el, p])
-  pumpThumbs()
   return true
 }
 function pumpThumbs() {
-  while (thumbActive < 8 && thumbQ.length) {
+  while (thumbActive < 12 && thumbQ.length) {
     const [el, p] = thumbQ.shift()
     thumbActive++
     loadThumb(el, p).catch((e) => {
@@ -360,23 +409,11 @@ function pumpThumbs() {
 }
 setInterval(() => (pendingThumbs.size) && sweep(), 500)
 
-// The header says what is left to mint: a repaint per thumb would rebuild the grid, so the
-// subtitle is written in place. Nothing to mint, nothing shown.
-function showMint() {
-  const el = document.querySelector(".root .hdr .ttl .place")
-  if (el && state.app === "photos") el.textContent = app.place()
-}
 // Idle backfill: one /ls of t/ names the missing thumbs; regenerate them one at a
 // time (each PUT is permanent for every device — the 404 storm shrinks to zero).
 let backfillBusy = false
-// Photos and videos with no t/ at all — a count of the drive, not of this pass: one whose
-// decode failed (a tiled HEIC on Chrome) is still a photo without a thumbnail, and saying
-// "1" while the search says "92 waiting for thumbs" would be a lie of omission.
-let toMint = 0
-const countMint = (have) => {
-  toMint = [...photos().byId.values()].filter((p) => (p.image || p.video) && !have.has(p.o)).length
-  showMint()
-}
+const mint = { total: 0, done: 0 } // the pass under way: what the pill counts
+const MINT_PAR = drive.nativeKind() || /iPhone|iPad|Android/.test(navigator.userAgent) ? 1 : 2 // a phone decodes one original at a time; a desktop two — each is a whole original read
 async function backfillThumbs() {
   if (backfillBusy || thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) return
   if (drive.paused()) return
@@ -384,30 +421,40 @@ async function backfillThumbs() {
   try {
     const have = await listThumbs()
     if (thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) return
-    const missing = [...photos().byId.values()].filter((p) => (p.image || p.video) && !have.has(p.o) && !p._noThumb)
-    countMint(have)
-    let minted = 0
-    for (const p of missing) {
-      if (thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) break
+    const missing = photos().items.filter((p) => !have.has(p.o) && !p._noThumb)
+    mint.total = missing.length
+    mint.done = 0
+    paintWorkBadge()
+    // Photos MINT_PAR at a time (an original read, one decode, one PUT each), videos one at a time (a decoder each);
+    // the grid's own reads and the viewer take precedence — the loop holds while they run, never gives up.
+    let minted = 0, stop = false
+    const cache = await thumbCache()
+    const hold = async () => { while ((thumbActive || thumbQ.length || document.querySelector(".lightbox") || document.hidden) && drive.mk) await new Promise((r) => setTimeout(r, 500)) }
+    const one = async (p) => {
+      await hold()
+      if (stop || !drive.mk) return
+      // A file this device cannot thumbnail — an undecodable original, a store that refuses the PUT — is named in
+      // Settings with the reason, and left alone until the page reloads; a store that is down stops the pass instead.
       try {
         const bytes = p.video ? await genVideoThumb(p) : await genThumb(p)
-        if (!bytes) { p._noThumb = true; continue }
+        if (!bytes) { p._noThumb = "the browser cannot decode it"; return }
         have.add(p.o)
-        const cache = await thumbCache()
         cache?.put(`/t/${p.o}`, bytes).catch(() => {})
-        if (++minted % 32 === 0 && !document.querySelector(".lightbox")) kickSeek()
-        toMint--
-        showMint()
+        minted++
+        if (minted % 200 === 0) { cached = null; const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || "" }
       } catch (e) {
-        if (e?.status === 429 || e?.status === 500 || e?.status === 503) break
-        p._noThumb = true
-      }
-      await new Promise((r) => setTimeout(r, 200))
+        if (e?.status === 429 || e?.status === 500 || e?.status === 503) stop = true
+        else p._noThumb = e?.message || String(e)
+      } finally { mint.done++; paintWorkBadge() }
     }
+    const stills = missing.filter((p) => !p.video), clips = missing.filter((p) => p.video)
+    let i = 0
+    await Promise.all(Array.from({ length: Math.min(MINT_PAR, stills.length) }, async () => { while (i < stills.length && !stop) await one(stills[i++]) }))
+    for (const p of clips) { if (stop) break; await one(p) }
     if (minted && !document.querySelector(".lightbox")) kickSeek()
-    await warmThumbs([...photos().byId.values()])
+    await warmThumbs(photos().items)
     await flushMeta()
-  } catch {} finally { backfillBusy = false }
+  } catch {} finally { backfillBusy = false; paintWorkBadge(); cached = null; const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || "" }
 }
 // Minting no longer waits for the gallery: a drive is a drive whatever screen is on, and the
 // backlog is what makes every other device instant. Still off while the tab is hidden, while the
@@ -421,6 +468,9 @@ setInterval(() => { if (!document.hidden) backfillThumbs() }, 60_000)
 let photoSeek = { q: "", ids: [] }
 let pqTimer = null
 let seek = null // the seek layer below, once loaded; everything guards with seek?. — declared here: register() paints before that block runs
+let installedNow = () => {} // Settings › Search model: set once seek is in
+let cached = null // Settings › Thumbnails: { here, store, bytes } as of the last count
+let counting = false
 // Metadata predicates: "2013", "june 2013", "2013-06", "redmi", "video", "italy", "monterosso al mare", "IMG_2193" —
 // pure local filter on index fields (t, cam, lens, place, by, name, kind), instant, works without the model.
 // Unrecognized tokens hand the query to the vector search untouched.
@@ -430,7 +480,7 @@ const nameHit = (name, tok) => name.startsWith(tok) || name.split(/[^a-z0-9]+/).
 const KIND = { photo: "image", photos: "image", image: "image", images: "image", video: "video", videos: "video", clip: "video", clips: "video" }
 const placeOf = (p) => [p.city, p.state, p.country].filter(Boolean).join(" ").toLowerCase()
 function metaHits(query) {
-  const ph = photos()
+  const ph = gallery()
   let year = null, month = null, kind = null
   const toks = []
   for (const tok of query.toLowerCase().split(/\s+/).filter(Boolean)) {
@@ -462,7 +512,7 @@ function metaHits(query) {
 // What the library holds, as chips: kind, cameras, places, years — a tap types the filter. Counts come from the
 // index alone; nothing is fetched.
 function facetsHTML() {
-  const ph = photos()
+  const ph = gallery()
   const all = ph.months.flatMap((mo) => mo.items)
   const top = (key, n = 8) => { const c = {}; for (const p of all) { const v = key(p); if (v) c[v] = (c[v] || 0) + 1 } return Object.entries(c).sort((a, b) => b[1] - a[1]).slice(0, n) }
   const chips = (title, rows, q = (v) => v) => rows.length ? `<div class="facet"><div class="meta">${title}</div><div class="chips">${rows.map(([v, n]) => `<button class="chip" data-act="pq-set" data-q="${esc(q(v))}">${esc(v)} <span>${n}</span></button>`).join("")}</div></div>` : ""
@@ -502,7 +552,7 @@ function schedulePhotoSeek() {
     try {
       const ids = await seek.search(q, 60)
       if (!ids || state.app !== "photos" || (state.pq || "").trim() !== q) return
-      photoSeek = { q, ids: ids.filter((id) => findPhoto(id)) }
+      photoSeek = { q, ids: ids.filter((id) => gallery().ids.has(id)) }
       paintSeekPane()
     } catch (e) {
       if (state.app !== "photos" || (state.pq || "").trim() !== q) return
@@ -512,18 +562,19 @@ function schedulePhotoSeek() {
   }, 100)
 }
 function paintSeekPane() {
-  paintSeekBadge() // `extra` runs on every render: the badge follows palette / photo search open and close
+  paintWorkBadge() // `extra` runs on every render: the pill follows palette / photo search open and close
   const root = document.querySelector(".photos")
   const open = state.app === "photos" && state.pq != null
   const q = open ? state.pq.trim() : ""
   let pane = document.getElementById("seekpane")
+  if (!root || !open) { pane?.remove(); return }
   const n = document.querySelector(".hdr .bar .n")
   if (n) n.textContent = q && photoSeek.q === q && !photoSeek.err ? String(photoSeek.ids.length) : "" // the count rides the field, beside ✕
-  if (!root || !open) { pane?.remove(); return }
   if (!pane) {
     pane = document.createElement("div")
     pane.id = "seekpane"
-    pane.className = "view seekpane"
+    pane.className = "view searchpane"
+    pane.addEventListener("scroll", () => { fillSeekWindow(); sweepSoon() }, { passive: true })
     root.appendChild(pane)
   }
   if (!q) { // the field is open and empty: what there is to filter on
@@ -558,10 +609,18 @@ function paintSeekPane() {
   const empty = !seek ? "No matches"
     : !seek.count() ? "Nothing indexed yet — open the app on a desktop to build the index"
     : `No matches · ${seek.count()} indexed${/pending|waiting|indexing/.test(seek.state) ? ", still filling" : ""}`
+  // Hits in pages, tiles only around the window (fillWindow): a date or a camera names thousands.
   pane.innerHTML = photoSeek.ids.length
-    ? `<div class="mosaic p">${photoSeek.ids.map((id) => tileHTML(findPhoto(id))).join("")}</div>`
+    ? Array.from({ length: Math.ceil(photoSeek.ids.length / PAGE) }, (_, i) => `<div data-i="${i}" data-n="${Math.min(PAGE, photoSeek.ids.length - i * PAGE)}"><div class="mosaic p"></div></div>`).join("")
     : `<div class="seek-note">${esc(empty)}<div>${esc(seek?.state || "")}</div></div>`
+  fillSeekWindow()
   sweepSoon()
+}
+const PAGE = 60
+function fillSeekWindow() {
+  const pane = document.getElementById("seekpane")
+  if (!pane?.firstElementChild?.dataset.n) return
+  fillWindow(pane, (section) => { const i = Number(section.dataset.i); return photoSeek.ids.slice(i * PAGE, (i + 1) * PAGE).map(findPhoto) })
 }
 
 // One similarity ranking per viewer target, after the optional index has loaded.
@@ -609,11 +668,10 @@ const app = {
   paint: paintPhotos,
   extra: paintSeekPane,
   find: findPhoto,
-  place() {
-    const n = photos().total
-    if (!n) return ""
-    const left = toMint > 0 ? ` · ${toMint.toLocaleString()} without a thumbnail` : ""
-    return `${n.toLocaleString()} photo${n === 1 ? "" : "s"}${left}`
+  place() { // the count — and, on a gallery other than the drive's own, the folder it is: "Photos-Pro · 1,240 photos"
+    const n = gallery().total, at = folder()
+    const count = n ? `${n.toLocaleString()} photo${n === 1 ? "" : "s"}` : ""
+    return at === photosFolder() ? count : [at.slice(1), count].filter(Boolean).join(" · ")
   },
   chrome(hdr) { // closed: the shell header. Open: the field covers it
     if (state.pq == null) return false
@@ -624,6 +682,14 @@ const app = {
     return true
   },
   act(act, el) {
+    // The index's acts come from Settings as well as the gallery; everything else is the gallery's own.
+    if (act === "seek-on") { seekOn(); painted.app = ""; render(); return true }
+    if (act === "seek-index-now") { indexNow(); return true }
+    if (act === "seek-pause") { seek.pause(true); painted.app = ""; render(); return true }
+    if (act === "seek-resume") { seek.pause(false); kickSeek(); painted.app = ""; render(); return true }
+    if (act === "thumbs-mint") { backfillThumbs(); cached = null; const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || ""; return true }
+    if (act === "thumbs-warm") { cached = null; warmThumbs(photos().items).then(() => backfillThumbs()).finally(() => { cached = null; const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || "" }); return true }
+    if (act === "seek-warm") { seek.warmText().then(() => seek.installed()).then((i) => { installedNow(i) }); return true } // the text tower onto the disk and into RAM; the row follows seek.onchange
     if (state.app !== "photos") return false
     if (act === "pq-set") { // a facet chip: the filter lands in the field as if typed
       const q = document.querySelector(".pq")
@@ -635,7 +701,7 @@ const app = {
     }
     if (act === "search") { document.querySelector(".root")?.classList.remove("away"); if (seek?.enabled()) seek.warmText?.(); dispatch({ type: "pq", value: "" }); return true }
     if (act === "photo-search-off") { photoSeek = { q: "", ids: [] }; document.querySelector(".root")?.classList.remove("away"); dispatch({ type: "pq", value: null }); return true }
-    if (act === "up") { dispatch({ type: "go", app: "files", path: photosFolder() }); return true } // Back: the folder behind the gallery; its own Back is the root
+    if (act === "up") { dispatch({ type: "go", app: "files", path: folder() }); return true } // Back: the folder behind the gallery; its own Back is the root
     if (act === "photo-search-clear") {
       const q = document.querySelector(".pq")
       if (q) { q.value = ""; q.focus() }
@@ -644,10 +710,6 @@ const app = {
       paintSeekPane()
       return true
     }
-    if (act === "seek-on") { seekOn(); render(); return true }
-    if (act === "seek-index-now") { indexNow(); return true }
-    if (act === "seek-pause") { seek.pause(true); dispatch({ type: "palette", open: false }); return true }
-    if (act === "seek-resume") { seek.pause(false); dispatch({ type: "palette", open: false }); kickSeek(); return true }
     return false
   },
   input(e) {
@@ -676,8 +738,8 @@ const app = {
       if (!index.count()) { paintLook(overlay, id, [], "Nothing indexed yet"); return }
       // A film is one entry but many subjects: the look-alikes follow the playhead. A moment
       // whose strip cell was indexed ranks from its stored vector — a scan, no model, no wait.
-      // Between two indexed moments of a long film the picture on screen can still be embedded,
-      // but only while the panel is open to show the answer, and at most every 5 seconds.
+      // Between two indexed moments of a long film the picture on screen can still be embedded — on a
+      // building session (a phone never runs the tower), only while the panel is open, at most every 5 seconds.
       if (video) {
         await index.frames()
         if (!current()) return
@@ -702,7 +764,7 @@ const app = {
           const { at, tick, grab } = ev.detail ?? {}
           const known = at == null ? null : index.frameLike(id, at, 24)
           if (known && !tick) { paintLook(overlay, id, known); return }
-          if (lookOff || !grab) return
+          if (lookOff || !grab || !index.builds()) return
           wanted = grab
           void rank()
         })
@@ -723,29 +785,82 @@ const app = {
 // would crash this app when the file is removed; this one just degrades.
 const seekReady = import("./seek.js").then((m) => {
   seek = m.seek
+  let fetching = false // the model on its way down: when that ends, the disk is asked again
   seek.onchange = () => {
-    if (state.palette) render() // the palette's commands follow the index (Enable, Index N now)
+    const busy = /downloading|compiling|warming/.test(seek.state)
+    if (fetching && !busy) installedNow(null)
+    fetching = busy
+    if (state.app === "settings") { const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || ""; else { painted.app = ""; render() } } // the Photos rows follow the index and the download, in place
     if (!state.palette && state.pq != null) paintSeekPane()
-    paintSeekBadge()
+    paintWorkBadge()
   }
   app.kick = kickSeek
   app.warm = () => { if (seek.enabled() && !seek.lean()) seek.warmText?.() } // the text tower; a lean device (phone, shell) keeps its RAM until the search bar opens
-  app.commands = () => !photos().total ? []
-    : !seek.enabled() ? [{ name: "Enable photo search", act: "seek-on" }]
-    : seek.paused() ? [{ name: "Resume photo indexing", act: "seek-resume" }]
-    : drive.nativeKind() === "ios" && seekPending() ? [{ name: `Index ${seekPending()} photos now`, act: "seek-index-now" }]
-    : seekPending() && seek.builds() ? [{ name: "Pause photo indexing", act: "seek-pause" }] : []
+  // Settings › Photos: the index's state and the one act it takes — on, resume, index now (iOS: the phone does it),
+  // pause — and what the search has on this device: the model and the vocabulary, downloaded once (`installed`,
+  // asked on paint; the row is filled when it answers).
+  const countCached = async () => {
+    if (counting) return
+    counting = true
+    try {
+      const [cache, have] = await Promise.all([thumbCache(), listThumbs(true)]) // the store as it is now: another device may have minted since
+      const keys = cache ? await cache.keys() : []
+      const ids = new Set(photos().items.map((p) => p.o))
+      const held = new Set(keys.map((k) => k.slice(3)))
+      const store = [...ids].filter((o) => have.has(o)) // the thumbs that exist: on the store, or minted here a moment ago
+      const toMake = photos().items.filter((p) => !have.has(p.o) && !p._noThumb)
+      const failed = photos().items.filter((p) => !have.has(p.o) && p._noThumb).map((p) => `${p.name} (${p._noThumb})`)
+      cached = { here: store.filter((o) => held.has(o)).length, store: store.length, bytes: cache ? await cache.size() : 0, toMake: toMake.length, makeBytes: toMake.reduce((n, p) => n + (p.size || 0), 0), failed, at: Date.now() }
+    } catch { cached = { here: 0, store: 0, bytes: 0, toMake: 0, makeBytes: 0, failed: [], at: Date.now() } }
+    finally { counting = false }
+    const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || ""
+  }
+  let installed = null
+  installedNow = (i) => { installed = i; if (state.app !== "settings") return; const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || "" }
+  app.settings = () => {
+    if (!photos().items.length) return ""
+    const row = (name, meta, act, label) => `<div class="row"><div class="body"><div class="name">${esc(name)}</div><div class="meta">${esc(meta)}</div></div>${act ? `<button class="alt" data-act="${act}">${label}</button>` : ""}</div>`
+    const n = seekPending()
+    const line = !seek.enabled() ? row("Photo search", "Off. One-time model download; indexing runs on this device. Dates, cameras and places search without it.", "seek-on", "Enable")
+      : seek.paused() ? row("Photo search", `Paused · ${n} photos waiting`, "seek-resume", "Resume")
+      : drive.nativeKind() === "ios" && n ? row("Photo search", `${n} photos to index — on the charger, or now`, "seek-index-now", "Index now")
+      : n && seek.builds() ? (/^indexing|^reading text/.test(seek.state) ? row("Photo search", `Indexing · ${n} left`, "seek-pause", "Pause") : row("Photo search", `${n} to index — after the thumbnails`, "seek-pause", "Pause"))
+      : row("Photo search", n ? `${n} photos waiting for a device that indexes` : "Every photo indexed", "", "")
+    // Cold: on the disk, not in RAM (the first query pays the load). Warm: loaded, a query answers at once. Active: at work.
+    const busy = /downloading|compiling|warming/.test(seek.state)
+    const parts = installed ? [installed.text && "text model", installed.vocab && "vocabulary", installed.vision && "photo model"].filter(Boolean).join(", ") : ""
+    const model = !seek.enabled() ? ""
+      : !installed ? row("Search model", "Looking…", "", "")
+      : busy ? row("Search model", `Active · ${seek.state}`, "", "")
+      : !(installed.text && installed.vocab) ? row("Search model", `Not downloaded: ${["text model", "vocabulary"].filter((_, i) => !(i ? installed.vocab : installed.text)).join(" and ")} — the first search fetches them (~280 MB), or now`, "seek-warm", "Download")
+      : seek.warm() ? row("Search model", `Warm · ${parts} loaded, a search answers at once`, "", "")
+      : row("Search model", `Cold · ${parts} on this device; the first search loads them`, "seek-warm", "Warm up")
+    if (seek.enabled() && !installed) seek.installed().then(installedNow)
+    // The thumbnails: how many of the library are on this device (the fast gallery), how many the store holds, how many
+    // are still to make — and the ones this device tried and could not, by name and reason (a pass names them; before it
+    // they are "not made yet"). Counted once per paint from the device cache and the store listing; never cleared from here.
+    const media = photos().items.length
+    const thumbs = cached
+      ? row("Thumbnails", `${cached.here.toLocaleString()} of ${media.toLocaleString()} on this device · ${pretty(cached.bytes)}${cached.here < cached.store ? ` · ${(cached.store - cached.here).toLocaleString()} to download` : ""}${cached.toMake ? ` · ${cached.toMake.toLocaleString()} not made yet${backfillBusy ? ", making" : ` — made here from the originals, up to ${pretty(cached.makeBytes)} to read`}` : ""}${cached.failed.length ? ` · ${cached.failed.length} cannot be made here: ${cached.failed.slice(0, 3).join(", ")}${cached.failed.length > 3 ? "…" : ""}` : ""}`,
+        cached.here < cached.store ? "thumbs-warm" : cached.toMake && !backfillBusy ? "thumbs-mint" : "", cached.here < cached.store ? "Fetch now" : "Make now")
+      : row("Thumbnails", "Counting…", "", "")
+    if (!cached) countCached()
+    else if (Date.now() - cached.at > 10_000 && (backfillBusy || cached.here < cached.store)) countCached() // work under way: count again every 10 s
+    return `<div class="section" data-app="photos"><h2>Photos</h2>${thumbs}${line}${model}</div>`
+  }
   app.flags = () => ({ seek: seek.enabled() }) // publishDisk: the shells' background tasks honour the opt-in
   if (state.pq) seekOn() // a ?q= scene painted before this module loaded
   setInterval(kickSeek, 300_000) // pick up freshly minted thumbs; no-op while busy or hidden
   return seek
 }).catch(() => null)
+app.pending = () => thumbActive > 0 || thumbQ.length > 0 // tiles the grid is reading: the warm pass and the index wait
+setInterval(() => { if (state.app === "settings" && cached && (backfillBusy || cached.here < cached.store)) { const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || "" } }, 10_000) // the row follows the work
 register("photos", app)
 // The iOS shell indexes natively (ios/Drive/Index.swift): the iPhone on the charger; the palette can start it now.
 // Progress is polled from the shell; the chunks it writes fold in through the usual sync kicks.
 function seekPending() {
   let n = 0
-  for (const p of photos().byId.values()) if (p.image && !seek.has(p.id)) n++
+  for (const p of photos().items) if (p.image && !seek.has(p.id)) n++
   return n
 }
 async function indexNow() {
@@ -760,39 +875,54 @@ async function indexNow() {
   tick()
 }
 
-// Bottom pill while seek works on this device — model download, indexing x/y, reading text, filmstrips — whatever
-// screen is up: a GPU at 100 % with no word on why is worse than a pill. Same look as the app's `.busy`.
-// A click sends it away until the state changes: news is worth an interruption, a number slowly counting
-// down is not. States that are only a count ("512 indexed") show while a search surface is open.
+// Bottom pill while this device works on the library — thumbnails to make, then the index: model download,
+// indexing x/y, reading text, filmstrips — whatever screen is up: a GPU at 100 % with no word on why is worse than
+// a pill. Same look as the app's `.busy`. A click sends it away until the work changes kind: news is worth an
+// interruption, a number counting down is not. A bare count ("512 indexed") shows while a search surface is open.
 let badgeOff = ""
-function paintSeekBadge() {
-  const open = state.palette || state.pq != null
-  const working = seek?.state && /downloading|loading|compiling|warming|indexing|reading/.test(seek.state)
-  const busy = working || (open && seek?.state && /waiting|pending/.test(seek.state))
-  let b = document.getElementById("seekbadge")
-  if (!busy || seek.state === badgeOff) { b?.remove(); return }
+function working() {
+  if (backfillBusy && mint.total) return `making thumbnails ${mint.done}/${mint.total}`
+  const s = seek?.state || ""
+  if (/downloading|loading|compiling|warming|indexing|reading/.test(s)) return s
+  return (state.palette || state.pq != null) && /waiting|pending/.test(s) ? s : ""
+}
+function paintWorkBadge() {
+  const text = working(), kind = text.replace(/[\d/%]+$/, "").trim()
+  let b = document.getElementById("workbadge")
+  if (!text || kind === badgeOff) { b?.remove(); return }
   if (!b) {
     b = document.createElement("div")
-    b.id = "seekbadge"
+    b.id = "workbadge"
     b.className = "busy"
     b.title = "Dismiss"
-    b.addEventListener("click", () => { badgeOff = seek.state; b.remove() })
+    b.addEventListener("click", () => { badgeOff = b.dataset.kind; b.remove() })
     document.body.appendChild(b)
   }
-  if (b.dataset.state !== seek.state) {
-    b.dataset.state = seek.state
-    const m = seek.state.match(/^(.*) (\d+%)$/) // the number gets a reserved three-digit slot: no shuffle at each ten
-    b.innerHTML = m ? `${esc(m[1])} <span class="pct">${m[2]}</span>` : esc(seek.state)
-    const pct = m?.[2] ?? seek.state.match(/(\d+)\/(\d+)/)?.slice(1).reduce((a, t) => `${Math.round((a / t) * 100)}%`) ?? "0%"
+  b.dataset.kind = kind
+  if (b.dataset.state !== text) {
+    b.dataset.state = text
+    const m = text.match(/^(.*) (\d+%)$/) // the number gets a reserved three-digit slot: no shuffle at each ten
+    b.innerHTML = m ? `${esc(m[1])} <span class="pct">${m[2]}</span>` : esc(text)
+    const pct = m?.[2] ?? text.match(/(\d+)\/(\d+)/)?.slice(1).reduce((a, t) => `${Math.round((a / t) * 100)}%`) ?? "0%"
     b.style.setProperty("--p", pct)
   }
 }
-function kickSeek() {
+// Indexing reads every thumb of the library: it waits until the warm pass has them all on the device, and yields
+// while the grid is fetching tiles — the picture on screen before the vector behind it. Asked again once the pass ends.
+let kickLater = 0
+async function kickSeek() {
   if (!drive.mk) return // sync self-gates: it adopts account-wide opt-in from existing chunks
-  const items = photos().months.flatMap((mo) => mo.items) // one object per tile: a Live Photo's clip rides with its still, and needs no strip of its own
+  if (thumbActive || thumbQ.length) { clearTimeout(kickLater); kickLater = setTimeout(kickSeek, 5000); return }
+  // Thumbs still cold (the pass), or still to mint (a photo with no /t/ yet is not cold, it is missing): the index later.
+  const have = await listThumbs().catch(() => null)
+  const unminted = have ? photos().items.some((p) => !have.has(p.o) && !p._noThumb) : false // one whose decode failed is done with
+  if (!thumbsWarm() || await warmThumbs(photos().items) || unminted) { clearTimeout(kickLater); kickLater = setTimeout(kickSeek, 30_000); return }
+  const items = photos().months.flatMap((mo) => mo.items) // newest first, one object per tile: a Live Photo's clip rides with its still, and needs no strip of its own
   // Photos first, then the moments of the films: a strip is minted from decoded keyframes, the
   // dearest read of the library, and nothing waits on it.
-  seek.sync(items.filter((p) => p.image || p.video), (id) => thumbOnlyBytes(findPhoto(id)))
+  // The index reads thumbs through here: while a mint is under way it waits — the missing pictures before the vectors.
+  const read = async (id) => { while (backfillBusy && drive.mk) await new Promise((r) => setTimeout(r, 1000)); return thumbOnlyBytes(findPhoto(id)) }
+  seek.sync(items.filter((p) => p.image || p.video), read)
     .then(() => seek.syncFrames(items.filter((p) => p.video), (id) => videoCells(findPhoto(id))))
     .catch(() => {})
 }
