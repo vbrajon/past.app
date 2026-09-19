@@ -8,7 +8,8 @@
 //   past mv <from> <to>          a file or a folder; `to` an existing folder = into it
 //   past sync <dir>              a local mirror of the drive, decrypted; run again for the changes. What Leaving promises
 //   past backup <dir> [prefix]   a local folder into the drive; run again for the new and changed files
-//   past import <zip…>           Takeout archives already on this disk into the drive; --plan says, per zip, what the drive still lacks
+//   past import <zip…>           Takeout archives already on this disk into the drive; --plan says, per zip, what the drive still lacks.
+//                                Thumbnails are made here (sips; ffmpeg for films) as the bytes go by, and for whatever the drive holds without one
 //   past import --takeout [browser [profile]]  the export itself, read from Google by range: nothing lands on disk. Click Download once, on the
 //                                smallest part, in that browser; files first, then photos newest year first, then videos (--no-videos: not at all).
 //                                --url <link> when that browser's history cannot be read; --session <file> for cookies taken elsewhere ({ url, jar })
@@ -236,9 +237,96 @@ async function putStream(path: string, body: ReadableStream<Uint8Array>) {
 drive.putStream = putStream // the Takeout engine (apps/import-zip.js) seals through here: a video never sits in RAM
 async function upload(body: ReadableStream<Uint8Array>, path: string, mtime: number) {
   const id = drive.randId()
-  const { size, k, h } = await putStream(`/o/${id}`, body)
-  return { op: "put", id, o: id, path, size, h, mtime, k }
+  let src = body, th: Promise<Thumb> = Promise.resolve(null)
+  if (MEDIA.test(path)) { const [a, b] = body.tee(); src = a; th = mintThumb(id, path, b) }
+  const { size, k, h } = await putStream(`/o/${id}`, src)
+  return { op: "put", id, o: id, path, size, h, mtime, k, ...(await th) }
 }
+
+// ---- thumbnails, made here so no device has to read the originals for them ----
+// The tile of a photo (384 px JPEG, t/<id>, sealed like everything) and the 8 px blur the grid paints before it (`ph`, on
+// the record): what the page mints from an upload, made at import instead. Stills by sips (every Mac has it; JPEG, PNG,
+// HEIC, RAW — the pixels stay as shot, the EXIF orientation rides the JPEG as browsers read it), a film's frame by
+// ffmpeg where it is installed (it turns the frame itself). Without either the device makes them later, from the originals.
+type Thumb = { ph: string; tk: string } | null
+const MEDIA = /\.(jpe?g|png|gif|webp|heic|heif|tiff?|bmp|dng|cr2|nef|mov|mp4|m4v|avi|3gp|mkv|webm)$/i
+const SIPS = process.platform === "darwin" && existsSync("/usr/bin/sips")
+const FFMPEG = Bun.which("ffmpeg")
+const run = async (cmd: string[]) => { const p = Bun.spawn(cmd, { stdout: "ignore", stderr: "ignore" }); return (await p.exited) === 0 }
+// Width and height from a JPEG's SOF frame: what the blur is sized from.
+function jpegSize(b: Uint8Array) {
+  for (let i = 2; i + 9 <= b.length && b[i] === 0xff; i += 2 + ((b[i + 2]! << 8) | b[i + 3]!)) {
+    const m = b[i + 1]!
+    if (m >= 0xc0 && m <= 0xc2) return { w: (b[i + 7]! << 8) | b[i + 8]!, h: (b[i + 5]! << 8) | b[i + 6]! }
+    if (m === 0xda) break
+  }
+  return { w: 0, h: 0 }
+}
+// The 8 px blur as app.js phOf packs it — [w, h, rgb…] b64 — from the BMP sips wrote: a format with no orientation tag,
+// so sips turned the pixels as the JPEG's tag says, and the header holds the size that came out.
+function phOfBmp(bmp: Uint8Array) {
+  const off = bmp[10]! | (bmp[11]! << 8), w = bmp[18]! | (bmp[19]! << 8), hs = bmp[22]! | (bmp[23]! << 8) | (bmp[24]! << 16) | (bmp[25]! << 24)
+  const h = Math.abs(hs), down = hs < 0, stride = (w * 3 + 3) & ~3
+  const out = new Uint8Array(2 + w * h * 3)
+  out[0] = w; out[1] = h
+  for (let y = 0, o = 2; y < h; y++) for (let x = 0; x < w; x++) {
+    const p = off + (down ? y : h - 1 - y) * stride + x * 3
+    out[o++] = bmp[p + 2]!; out[o++] = bmp[p + 1]!; out[o++] = bmp[p]!
+  }
+  return drive.b64enc(out)
+}
+async function mintThumb(id: string, name: string, body: ReadableStream<Uint8Array>): Promise<Thumb> {
+  const video = VIDEO.test(name)
+  if (video ? !FFMPEG : !SIPS) { await body.cancel(); return null }
+  const tmp = join(tmpdir(), `past-${crypto.randomUUID()}`), out = `${tmp}.jpg`, bmp = `${tmp}.bmp`
+  try {
+    const sink = Bun.file(tmp).writer() // the whole file: a MOV's index sits at its end, and sips reads files. A reader, not
+    for await (const chunk of body) sink.write(chunk) // Bun.write(Response): that never settles on a teed branch (Bun 1.4)
+    await sink.end()
+    const made = video
+      ? await run([FFMPEG!, "-nostdin", "-loglevel", "error", "-y", "-ss", "1", "-i", tmp, "-frames:v", "1", "-vf", "scale=w=384:h=384:force_original_aspect_ratio=decrease", "-q:v", "4", out]) && existsSync(out)
+        || await run([FFMPEG!, "-nostdin", "-loglevel", "error", "-y", "-i", tmp, "-frames:v", "1", "-vf", "scale=w=384:h=384:force_original_aspect_ratio=decrease", "-q:v", "4", out]) // shorter than a second
+      : await run(["/usr/bin/sips", "-Z", "384", "-s", "format", "jpeg", "-s", "formatOptions", "70", tmp, "--out", out])
+    if (!made || !existsSync(out)) return null
+    const bytes = new Uint8Array(await Bun.file(out).arrayBuffer())
+    const { w, h } = jpegSize(bytes)
+    if (!w || !h) return null
+    const s = 8 / Math.max(w, h) // the size before the turn: sips turns the BMP itself, and its header says what came out
+    if (!await run(["/usr/bin/sips", "-z", String(Math.max(1, Math.round(h * s))), String(Math.max(1, Math.round(w * s))), "-s", "format", "bmp", out, "--out", bmp])) return null
+    const tk = await drive.put(`/t/${id}`, bytes)
+    return { ph: phOfBmp(new Uint8Array(await Bun.file(bmp).arrayBuffer())), tk }
+  } catch { return null }
+  finally { for (const f of [tmp, out, bmp]) rmSync(f, { force: true }) }
+}
+// Media the drive holds without a tile: what the page's backfill would read from the originals, one phone at a time.
+// Read here from the store (never through the mount cache: a library is not what `mount` keeps), photos before films.
+async function lackingThumbs(entries: Iterable<Entry & { id: string }>) {
+  const have = new Set((await drive.ls("/t")).map((o: { path: string }) => o.path.slice(3)))
+  return [...entries].filter((e) => MEDIA.test(e.path) && !have.has(e.o)).sort((a, b) => Number(VIDEO.test(a.path)) - Number(VIDEO.test(b.path)))
+}
+async function mintLacking(lacking: (Entry & { id: string })[]) {
+  if (!lacking.length) return
+  const bytes = lacking.reduce((s, e) => s + e.size, 0)
+  say(`→ thumbnails · ${lacking.length} media on the drive without one · ${pretty(bytes)} to read from the store`)
+  const live = process.stdout.isTTY, t0 = Date.now()
+  let done = 0, made = 0, read = 0, said = 0, meta: Record<string, { ph: string; tk: string }> = {}
+  const flush = async () => { const m = meta; meta = {}; if (Object.keys(m).length) await drive.journal({ op: "meta", m }) }
+  await parallel(lacking, 4, async (e) => {
+    const r = await fetch(await drive.url("GET", `/o/${e.o}`))
+    if (!r.ok || !r.body) throw Object.assign(new Error(`GET o/${e.o}: ${r.status}`), { status: 502 })
+    const t = await mintThumb(e.o, e.path, await decryptStream(r.body, await rawKey(e), e.size))
+    if (t) { meta[e.id] = t; made++ }
+    done++; read += e.size
+    if (Object.keys(meta).length >= 64) await flush()
+    const s = (Date.now() - t0) / 1000, rate = read / Math.max(s, 1)
+    const line = `thumbnails ${done}/${lacking.length} · ${pretty(read)} / ${pretty(bytes)} · ${pretty(rate)}/s · ${rate > 0 ? clock((bytes - read) / rate) : "…"} left · ${e.path.split("/").pop()?.slice(0, 32)}`
+    if (live) process.stdout.write(`\r${line.padEnd(110)}`)
+    else if (Date.now() - said > 60_000) { said = Date.now(); say(line) }
+  })
+  await flush()
+  say(`${live ? "\n" : ""}✓ thumbnails done · ${made} made${done - made ? ` · ${done - made} this machine could not make` : ""} in ${clock((Date.now() - t0) / 1000)}`)
+}
+const clock = (s: number) => (s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : s >= 60 ? `${Math.round(s / 60)} min` : `${Math.round(s)} s`)
 
 // ---- Google Takeout, read in place ----
 // Nothing lands on disk: every part is a Range read of takeout-download.usercontent.google.com, so a 12 GB part
@@ -480,6 +568,8 @@ async function importTakeout(zips: { name: string; size: number; slice: (a?: num
       const what = [media.length && `${media.length} of ${files} files (${pretty(media.reduce((s: number, it: { e: { size: number } }) => s + it.e.size, 0))})`, links && `${links} album links`, bundle && "the sidecar bundle"].filter(Boolean)
       console.log(`${(what.length ? `missing ${what.join(", ")}` : "done").padEnd(64)}  ${z.name}`)
     }
+    const lacking = await lackingThumbs(plan.byPath.values())
+    if (lacking.length) say(`the drive itself lacks ${lacking.length} thumbnails · ${pretty(lacking.reduce((s, e) => s + e.size, 0))} to read from the store to make them here`)
     return
   }
   // Sixteen at a time, not the page's four: every item costs a sign, a PUT and a journal round trip, so a terminal
@@ -490,7 +580,6 @@ async function importTakeout(zips: { name: string; size: number; slice: (a?: num
   const want = tally.reduce((s, c) => s + c[1]!, 0)
   const live = process.stdout.isTTY
   const t0 = Date.now()
-  const clock = (s: number) => (s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : s >= 60 ? `${Math.round(s / 60)} min` : `${Math.round(s)} s`)
   // The executor reports an upload by its entry name in the zip and an album entry by its drive path, which is the
   // one place `/Albums/` is a fact and not a guess: the same four phases, read back from what each step announces.
   const phaseOf = (name: string) => (name.startsWith("/Albums/") ? 3 : VIDEO.test(name) ? 2 : /Photos from \d{4}\//.test(name) ? 1 : 0)
@@ -503,7 +592,7 @@ async function importTakeout(zips: { name: string; size: number; slice: (a?: num
   // which is exactly where a user decides whether it is working. So the count moves with every sidecar read, not
   // once per finished bundle — eight bundles would be eight signs of life in an hour, which is none.
   if (plan.bundles.length) say(`→ sidecars · ${plan.bundles.length} bundles · everything Google said about the export, so the zips are never needed again`)
-  const r = await importTakeout(drive, plan, { items, parallel: 16, onBundle: ({ done, total, read, sidecars, written }: { done: number; total: number; read: number; sidecars: number; written?: boolean }) => {
+  const r = await importTakeout(drive, plan, { items, parallel: 16, thumb: mintThumb, onBundle: ({ done, total, read, sidecars, written }: { done: number; total: number; read: number; sidecars: number; written?: boolean }) => {
     const line = `  bundle ${Math.min(done + 1, total)}/${total} · ${read}/${sidecars} sidecars · ${clock((Date.now() - t0) / 1000)}`
     if (live) process.stdout.write(`\r${line.padEnd(110)}`)
     else if (written || Date.now() - said > 60_000) { said = Date.now(); say(line) }
@@ -528,6 +617,7 @@ async function importTakeout(zips: { name: string; size: number; slice: (a?: num
   for (const e of r.errors.slice(0, 20)) console.error(`  ${e}`)
   if (r.errors.length > 20) console.error(`  … ${r.errors.length - 20} more`)
   if (leftN > 0 || r.errors.length) say(`left to import: ${leftN + r.errors.length} — run the same command again`)
+  await mintLacking(await lackingThumbs(plan.byPath.values())) // what this run and the ones before left without a tile
 }
 
 // A WebDAV server on the loopback, the drive decrypted on the way through: the OS's own client (Finder, the Windows
