@@ -690,7 +690,7 @@ let activity = null // the last ACTIVITY_DAYS' events, read on entry to the page
 export const pages = {
   activity: {
     title: "Activity",
-    meta: () => `What changed in the last ${ACTIVITY_DAYS} days; any moment of the drive, as it was`,
+    meta: () => `Last ${ACTIVITY_DAYS} days · the drive at any moment`,
     open() { fillActivity() }, // the log as of now; what is in hand paints first
     html() {
       const rows = (activity ?? []).map((e) => `<div class="row"><div class="body"><div class="name">${esc(e.text)}</div><div class="meta">${esc(e.when)}</div></div>
@@ -702,14 +702,14 @@ export const pages = {
   },
   shares: {
     title: "Shares",
-    meta: () => { const n = Object.keys(shares).length; return n ? `${n} link${n === 1 ? "" : "s"}` : "Links to folders and files, links you follow" },
+    meta: () => { const n = Object.keys(shares).length; return n ? `${n} link${n === 1 ? "" : "s"}` : "Links you made or follow" },
     html() {
       const rows = Object.entries(shares).map(([key, r]) => r.op === "follow"
         ? `<div class="row">${icon("shared")}<div class="body"><div class="name">${esc(r.name)}</div><div class="meta">followed · ${esc(new URL(r.host).host)}</div></div>
             <button class="alt" data-act="go-path" data-path="/Shared">Open</button><button class="alt" data-act="unshare" data-key="${esc(key)}">Unfollow</button></div>`
         : `<div class="row">${icon("share")}<div class="body"><div class="name">${esc(shareName(r))}</div><div class="meta" data-stats="${esc(r.sid)}">${shareMeta(r)}</div></div>
             <button class="alt" data-act="share-open" data-sid="${esc(r.sid)}">Link</button><button class="alt" data-act="unshare" data-key="${esc(key)}">Delete</button></div>`)
-      return `<div class="section"><h2>Links</h2>${rows.join("") || `<div class="row"><div class="meta">No links yet. Share a folder from Search, or a file from its preview.</div></div>`}</div>
+      return `<div class="section"><h2>Links</h2>${rows.join("") || `<div class="row"><div class="meta">None yet · share from Search or a preview</div></div>`}</div>
         <div class="section"><h2>Follow a link</h2><div class="row"><input id="sh-follow" placeholder="Paste a link to follow" /><input id="sh-follow-pw" type="password" autocomplete="off" placeholder="Password" style="flex:0 0 110px" /><button class="go" data-act="follow-go">Follow</button></div></div>`
     },
     fill(main) { fillShareStats(main) },
@@ -718,12 +718,12 @@ export const pages = {
   // the ways in (`acts`, rows the search finds too). `creds` comes from the authorizer on entry; the devices are the journal's.
   devices: {
     title: "Devices",
-    meta: () => { const n = Object.keys(devices).length; return n ? `${n} device${n === 1 ? "" : "s"} wrote to this drive` : "The phones and computers on this drive, their passkeys and codes" },
+    meta: () => { const n = Object.keys(devices).length; return n ? `${n} device${n === 1 ? "" : "s"}` : "Phones, computers, passkeys, codes" },
     open() { fillCreds() },
     acts: () => [
-      { name: "Add this device", meta: state.creds ? `${state.creds} passkey${state.creds === 1 ? "" : "s"} on this drive` : "No passkey yet", act: "enroll", label: "Add" },
-      { name: "Add a computer", meta: "A code for `past login` on a Mac or a PC, tied to this device's passkey", act: "computer", label: "Add" },
-      { name: "Recovery code", meta: "The only way in without a passkey; rotating it voids the old one", act: "recovery", label: "New code" },
+      { name: "Add this device", meta: state.creds ? `${state.creds} passkey${state.creds === 1 ? "" : "s"} on the drive` : "No passkey yet", act: "enroll", label: "Add" },
+      { name: "Add a computer", meta: "A code for `past login`", act: "computer", label: "Add" },
+      { name: "Recovery code", meta: "A new one voids the old", act: "recovery", label: "New code" },
     ],
     html() {
       const me = drive.deviceId()
@@ -731,7 +731,7 @@ export const pages = {
       for (const e of Object.values(owned)) if (e.by) files[e.by] = (files[e.by] || 0) + 1
       const labelOf = (id) => creds?.find((c) => c.id === id)?.label
       const rows = Object.entries(devices).sort((a, b) => b[1].seen - a[1].seen).map(([id, d]) => {
-        const meta = [d.name ? d.model : "", id === me ? "this device" : "", `${(files[id] || 0).toLocaleString()} files`, d.seen ? `last ${pastLabel(d.seen)}` : "", d.cred && labelOf(d.cred) ? `passkey ${labelOf(d.cred)}` : ""].filter(Boolean).join(" · ")
+        const meta = [d.name ? d.model : "", id === me ? "this device" : "", `${(files[id] || 0).toLocaleString()} files`, d.seen ? pastLabel(d.seen) : "", d.cred && labelOf(d.cred) ? `passkey ${labelOf(d.cred)}` : ""].filter(Boolean).join(" · ")
         return `<div class="row"><div class="body"><div class="name">${esc(deviceName(id))}</div><div class="meta">${esc(meta)}</div></div><button class="alt" data-act="device-rename" data-id="${esc(id)}">Rename</button></div>`
       })
       // A quick-unlock code is named after its device id: show the device's name instead.
@@ -739,7 +739,7 @@ export const pages = {
       const credRow = (c) => `<div class="row"><div class="body"><div class="name">${esc(c.passkey ? c.label : codeName(c))}</div><div class="meta">${esc([pastLabel(c.at), c.for ? `via ${labelOf(c.for) ?? "a passkey"}` : ""].filter(Boolean).join(" · "))}</div></div>${c.id === drive.credId() ? "" : `<button class="alt" data-act="cred-revoke" data-id="${esc(c.id)}">Revoke</button>`}</div>`
       const loading = `<div class="row"><div class="meta">Loading…</div></div>`
       const actRow = (r) => `<div class="row"><div class="body"><div class="name">${esc(r.name)}</div><div class="meta">${esc(r.meta)}</div></div><button class="alt" data-act="${r.act}">${r.label}</button></div>`
-      return `<div class="section"><h2>Devices</h2>${rows.join("") || `<div class="row"><div class="meta">Nothing written yet.</div></div>`}</div>
+      return `<div class="section"><h2>Devices</h2>${rows.join("") || `<div class="row"><div class="meta">Nothing yet</div></div>`}</div>
         <div class="section"><h2>Add</h2>${pages.devices.acts().map(actRow).join("")}</div>
         <div class="section"><h2>Passkeys</h2>${creds ? creds.filter((c) => c.passkey).map(credRow).join("") : loading}</div>
         <div class="section"><h2>Codes</h2>${creds ? creds.filter((c) => !c.passkey).map(credRow).join("") || `<div class="row"><div class="meta">None.</div></div>` : loading}</div>`

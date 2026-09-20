@@ -128,11 +128,12 @@ document.addEventListener("change", (e) => {
 // What the search says about a running shell import.
 const importLine = (st) => `${st.done}/${st.total} files${st.failed ? ` · ${st.failed} failed` : ""}`
 // Takeout is a page behind Settings: one row, the zip; a running import shows its progress there and in the search.
+const takeoutMeta = () => (importState ? `Importing · ${importLine(importState)}` : "Google Photos zips · drop one anywhere")
 const takeoutHTML = () => `<div class="section"><h2>Google Takeout</h2>
-    <div class="row"><div class="body"><div class="name">Import a Takeout</div><div class="meta">${importState ? `Importing · ${importLine(importState)}` : "Photos, videos and albums from Google's zips — upload one here or drop it anywhere on this window. Already on the drive is skipped."}</div></div><button class="alt" data-act="takeout-pick">Upload a zip</button></div>
+    <div class="row"><div class="body"><div class="name">Import a Takeout</div><div class="meta">${takeoutMeta()}</div></div><button class="alt" data-act="takeout-pick">Upload a zip</button></div>
   </div>`
 const app = {
-  pages: () => (drive.link ? {} : { takeout: { title: "Takeout", meta: () => (importState ? `Importing · ${importLine(importState)}` : "Google Takeout zips into Photos"), html: takeoutHTML } }),
+  pages: () => (drive.link ? {} : { takeout: { title: "Takeout", meta: takeoutMeta, html: takeoutHTML } }),
   commands: () => (importState ? [{ name: `Importing · ${importLine(importState)}`, act: "import-takeout" }] : []), // the search only says how far a running import is
   tick: importTick,
   sheet(s) {

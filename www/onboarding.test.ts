@@ -143,5 +143,5 @@ test.skipIf(!CHROME)("first device: passkey, paper code, upload, reload; second 
   await b.until("document.querySelectorAll('.settings .section')[2]?.querySelectorAll('.row').length === 2")
   const rows = await b.ev<string[][]>("[...document.querySelectorAll('.settings .section')].map((s) => [...s.querySelectorAll('.row .name')].map((n) => n.textContent))")
   expect(rows).toEqual([reg.names, ["Add this device", "Add a computer", "Recovery code"], ["MacIntel", "MacIntel"], ["paper"]])
-  expect(await b.ev<string[]>("[...document.querySelectorAll('.settings .section')[0].querySelectorAll('.row .meta')].map((n) => n.textContent)")).toEqual([expect.stringMatching(/^1 files · last /), "this device · 0 files · passkey MacIntel"])
+  expect(await b.ev<string[]>("[...document.querySelectorAll('.settings .section')[0].querySelectorAll('.row .meta')].map((n) => n.textContent)")).toEqual([expect.stringMatching(/^1 files · \d/), "this device · 0 files · passkey MacIntel"])
 }, 90_000)
