@@ -1,4 +1,4 @@
-import { BASE, drive } from "./drive.js"
+import { BASE, drive, gunzip, gzip } from "./drive.js"
 import { concat, movie, pickThumbs, videoTrack } from "./mp4.js"
 import { exifThumb, heifThumb } from "./embed.js"
 import { playBlob, playStream, videoType } from "./video.js"
@@ -529,7 +529,7 @@ async function boot() {
   } catch {}
   indexStore = await drive.sealed("drv-index")
   let cached = null
-  try { cached = JSON.parse(new TextDecoder().decode(await indexStore.match("/index"))) } catch {}
+  try { cached = JSON.parse(new TextDecoder().decode(await gunzip(await indexStore.match("/index")))) } catch {} // gzipped like .index: a 30k-entry index is 5 MB, not 20 — a sealed 64 KB chunk is one WebCrypto call, and WKWebView pays an IPC per call
   catchup.cacheAt = performance.now()
   catchup.cached = !!cached?.entries
   listThumbs().catch(() => {}) // one /ls of t/ gates every thumb read: asked now, beside the index, not after the first tile
@@ -1673,7 +1673,7 @@ async function doPurge(ids) {
 // boot repaints (folders picked since then pop in ~1s late, forever). Carries the
 // trash: the cached paint shows /Trash exactly when the store truth will.
 async function saveIndex(entries, version) {
-  try { await indexStore.put("/index", new TextEncoder().encode(JSON.stringify({ entries, trash, version }))) } catch {}
+  try { await indexStore.put("/index", await gzip(new TextEncoder().encode(JSON.stringify({ entries, trash, version })))) } catch {}
 }
 
 // Journal carries the object keys (k, tk): a later share needs no head read. `h` = sha-256 of
