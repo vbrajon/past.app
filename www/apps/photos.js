@@ -2,7 +2,7 @@
 // registry, takes core's state and services from its exports. Delete this file's <script> in index.html and the
 // page boots without a Photos app.
 import { drive } from "../drive.js"
-import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, catchup, deviceName, dispatch, esc, flushMeta, framed, genThumb, genVideoThumb, listThumbs, loadThumb, painted, photosFolder, phUrl, pretty, register, render, searchBar, state, thumbCache, thumbOnlyBytes, thumbsWarm, tint, videoCells, warmThumbs, wide } from "../app.js"
+import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, catchup, deviceName, dispatch, esc, flushMeta, framed, genThumb, genVideoThumb, listThumbs, loadThumb, painted, photosFolder, phUrl, pretty, register, render, searchBar, state, thumbCache, thumbKnown, thumbOnlyBytes, thumbsWarm, tint, videoCells, warmThumbs, wide } from "../app.js"
 
 
 // A Live Photo lands as two files: the still and, beside it, a clip of the same name — the still's
@@ -394,20 +394,24 @@ function enqueueThumb(el, p) {
   thumbQ.push([el, p])
   return true
 }
-// Twelve reads in flight on a desktop; four on a phone: a tile without a thumb reads its whole original (2–3 MB), and
-// four landing one after another beat twelve landing together thirty seconds later.
-const THUMB_PAR = drive.nativeKind() || /iPhone|iPad|Android/.test(navigator.userAgent) ? 4 : 12
+// Twelve reads in flight — a thumb is 24 KB. A tile whose thumb no device has made reads its whole original (2–3 MB):
+// four of those at once on a phone, so the first land in seconds rather than all of them together half a minute later.
+const MAKE_PAR = drive.nativeKind() || /iPhone|iPad|Android/.test(navigator.userAgent) ? 4 : 12
+let makeActive = 0
 function pumpThumbs() {
-  while (thumbActive < THUMB_PAR && thumbQ.length) {
-    const [el, p] = thumbQ.shift()
+  for (let i = 0; thumbActive < 12 && i < thumbQ.length;) {
+    const making = !thumbKnown(thumbQ[i][1].o)
+    if (making && makeActive >= MAKE_PAR) { i++; continue } // a whole original waits its turn; a thumb behind it does not
+    const [el, p] = thumbQ.splice(i, 1)[0]
     thumbActive++
+    if (making) makeActive++
     loadThumb(el, p).catch((e) => {
       p._q = false
       if (e?.status === 429 || e?.status === 500 || e?.status === 503) {
         p._until = Date.now() + 30_000
         if (el.isConnected && !el.getAttribute("src")) pendingThumbs.add(el) // the sweep picks it up once the store breathes again
       }
-    }).finally(() => { thumbActive--; pumpThumbs() })
+    }).finally(() => { thumbActive--; if (making) makeActive--; pumpThumbs() })
   }
 }
 setInterval(() => (pendingThumbs.size) && sweep(), 500)
@@ -435,7 +439,9 @@ async function backfillThumbs(now = false) {
     // the grid's own reads and the viewer take precedence — the loop holds while they run, never gives up.
     let minted = 0, stop = false
     const cache = await thumbCache()
-    const hold = async () => { while ((thumbActive || thumbQ.length || document.querySelector(".lightbox") || document.hidden) && drive.mk) await new Promise((r) => setTimeout(r, 500)) }
+    // Tiles on screen the next sweep will queue hold it too — not the rendered rows beyond the window, which stay pending until scrolled to.
+    const near = () => [...pendingThumbs].some((img) => { const r = img.getBoundingClientRect(); return r.bottom > -600 && r.top < innerHeight + 600 })
+    const hold = async () => { while ((thumbActive || thumbQ.length || near() || document.querySelector(".lightbox") || document.hidden) && drive.mk) await new Promise((r) => setTimeout(r, 500)) }
     const one = async (p) => {
       await hold()
       if (stop || !drive.mk) return
