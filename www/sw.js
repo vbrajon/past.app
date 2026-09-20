@@ -43,11 +43,18 @@ async function page(e) {
   catch { return (await cache.match(SCOPE)) ?? Response.error() }
 }
 
+// Stale-while-revalidate, with one exception: when the network brings a script that differs from the one just served
+// (a deploy), every open page reloads once, now — not at its next launch. Byte length and ETag tell them apart.
+const same = (a, b) => (a.headers.get("etag") && b.headers.get("etag")) ? a.headers.get("etag") === b.headers.get("etag") : a.headers.get("content-length") === b.headers.get("content-length")
+let reloaded = false // a deploy touches several scripts at once: one reload for the burst, not one per file
 async function asset(e) {
   const cache = await caches.open(SHELL)
   const hit = await cache.match(e.request)
   const net = fetch(e.request).then(async (res) => {
-    if (res.ok && !res.redirected) await cache.put(e.request, res.clone())
+    if (res.ok && !res.redirected) {
+      await cache.put(e.request, res.clone())
+      if (hit && !reloaded && /\.js$/.test(new URL(e.request.url).pathname) && !same(hit, res)) { reloaded = true; for (const c of await self.clients.matchAll({ type: "window" })) c.navigate(c.url) }
+    }
     return res
   })
   if (!hit) return net
