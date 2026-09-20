@@ -3,7 +3,7 @@
 // meta + one act, in sections; an app adds its own section with `settings()` (Photos: the index) and its own pages
 // with `pages` (members.js). The acts are the core's (app.js onAct): this screen only lays them out.
 import { BASE, drive } from "../drive.js"
-import { backup, bgOn, contributions, diag, dispatch, esc, owned, pages, pins, pretty, register, state } from "../app.js"
+import { backup, bgOn, catchup, contributions, diag, dispatch, esc, owned, pages, pins, pretty, register, state } from "../app.js"
 
 const row = (name, meta, act, label) => `<div class="row"><div class="body"><div class="name">${esc(name)}</div>${meta ? `<div class="meta">${esc(meta)}</div>` : ""}</div>${act ? `<button class="alt" data-act="${esc(act)}">${esc(label)}</button>` : ""}</div>`
 const section = (title, rows) => rows.length ? `<div class="section"><h2>${esc(title)}</h2>${rows.join("")}</div>` : ""
@@ -44,6 +44,17 @@ const loadText = (r) => {
   else if (shell()) parts.push("GPU: only MetricKit's daily figure, none received yet")
   if (r.thermal) parts.push(`thermal ${r.thermal}${r.lowPower ? ", low power mode" : ""}`)
   return parts.join(" · ")
+}
+// The catch-up since the drive opened: unlock to paint, the thumbnails fetched, the originals read, what the mint
+// made of them. Numbers, one line, from `catchup` (app.js); "Nothing yet" until the drive is open.
+const clock = (ms) => ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)}`
+const catchupText = () => {
+  const c = catchup, parts = []
+  if (c.paintAt) parts.push(`Opened in ${clock(c.paintAt - c.unlockAt)}`)
+  if (c.fetch.n) parts.push(`${c.fetch.n.toLocaleString()} thumbnails fetched, ${pretty(c.fetch.bytes)}${c.fetch.end ? ` in ${clock(c.fetch.end - c.fetch.at)}` : ", fetching"}`)
+  if (c.originals.n) parts.push(`${c.originals.n.toLocaleString()} reads of originals, ${pretty(c.originals.bytes)}`)
+  if (c.make.at) parts.push(`${c.make.made.toLocaleString()} made, ${c.make.failed.toLocaleString()} failed${c.make.end ? ` in ${clock(c.make.end - c.make.at)}` : ", making"}`)
+  return parts.join(" · ") || "Nothing yet"
 }
 // A run that ends without a "scene background" or a "terminate" line before the next "launch" died on screen.
 const CLEAN = /scene (background|inactive)|terminate/
@@ -89,7 +100,7 @@ const own = {
 // The Load row follows the phone while Settings is up: one `diag` every 2 s, the meta rewritten in place.
 setInterval(() => {
   if (state.app !== "settings" || state.path !== "/" || document.hidden) return
-  readReport().then(() => { const load = document.getElementById("load"), cr = document.getElementById("crashes"); if (load) load.textContent = loadText(report); if (cr) cr.textContent = crashesText(report) })
+  readReport().then(() => { const load = document.getElementById("load"), cr = document.getElementById("crashes"), cu = document.getElementById("catchup"); if (load) load.textContent = loadText(report); if (cr) cr.textContent = crashesText(report); if (cu) cu.textContent = catchupText() })
 }, 2000)
 
 function paintSettings(main) {
@@ -120,6 +131,7 @@ function paintSettings(main) {
       ...(shell ? [row("Sync folders", "A folder on this device mirrored into the drive", "sync-folder", "Add")] : []),
       row("Offline originals", pinned.length ? `Kept: ${pinned.join(", ")}` : "Files opened here stay on the device; a folder can be kept whole from the search", "clear-data", "Clear"),
       `<div class="row"><div class="body"><div class="name">Load</div><div class="meta" id="load">${esc(loadText(Date.now() - reportAt < 5000 ? report : null))}</div></div></div>`,
+      `<div class="row"><div class="body"><div class="name">Catch-up</div><div class="meta" id="catchup">${esc(catchupText())}</div></div></div>`,
       `<div class="row"><div class="body"><div class="name">Crashes</div><div class="meta" id="crashes">${esc(crashesText(Date.now() - reportAt < 5000 ? report : null))}</div></div><button class="alt" data-act="page-crashes">Open</button></div>`,
     ]),
   ]
@@ -134,7 +146,7 @@ register("settings", {
   place() { const p = allPages()[state.path.slice(1)]; return p ? esc(p.title) : "" },
   act(act, el) {
     if (act === "copy-diag" || act === "copy-crash") {
-      const text = JSON.stringify(act === "copy-diag" ? report : report?.crashes[Number(el.dataset.i)], null, 1)
+      const text = JSON.stringify(act === "copy-diag" ? { ...report, catchup } : report?.crashes[Number(el.dataset.i)], null, 1)
       navigator.clipboard?.writeText(text).then(() => { el.textContent = "Copied" }, () => { el.textContent = "Cannot copy here" })
       return true
     }

@@ -100,8 +100,8 @@ final class FilesHost: NSObject {
                         if self.bgTask != .invalid { UIApplication.shared.endBackgroundTask(self.bgTask); self.bgTask = .invalid }
                     }
                     self.ok(cbId, ["ok": true])
-                case "deviceId":
-                    self.ok(cbId, ["id": self.deviceId()])
+                case "deviceModel":
+                    self.ok(cbId, ["model": Diag.model()])
                 case "sessionSave":
                     let st = Self.sessionSave(p)
                     if st == errSecSuccess { self.ok(cbId, ["ok": true]) } else { self.emit(cbId, nil, "keychain \(st)") }
@@ -241,12 +241,6 @@ final class FilesHost: NSObject {
         return t
     }
     private func saveTrees(_ t: [[String: Any]]) { DiskTrees.save(t) }
-    private func deviceId() -> String {
-        if let id = defaults.string(forKey: "driveDeviceId") { return id }
-        let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        defaults.set(id, forKey: "driveDeviceId")
-        return id
-    }
 
     // Quick unlock: only the device code lives here, sealed to the current biometry
     // (Secure Enclave enforces Face ID at read; re-enrollment invalidates the item).

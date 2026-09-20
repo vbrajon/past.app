@@ -389,6 +389,7 @@ function paintPalette(overlay) {
 async function doUnlock(auto = false) {
   if (unlocking) return
   unlocking = true
+  catchup.unlockAt = performance.now()
   dispatch({ type: "err", err: "" })
   pending = null
   try {
@@ -432,7 +433,7 @@ async function doUnlock(auto = false) {
       const first = !state.creds && !HEALTH.recovery
       const { cred, prf } = await drive.createCredential(first ? "create" : "enroll")
       if (first) {
-        await drive.registerWith(cred, prf, navigator.platform || "device")
+        await drive.registerWith(cred, prf, model)
         state.creds++
         await finishUnlock()
         // The one moment the owner is surely here: the paper code, before anything else. Palette → Recovery code rotates it later.
@@ -468,6 +469,7 @@ async function doRecover() {
   const field = $app.querySelector("input.field")
   if (field) state.code = field.value
   if (!state.code) return
+  catchup.unlockAt = performance.now()
   dispatch({ type: "err", err: "" })
   try {
     await drive.recover(state.code)
@@ -475,7 +477,7 @@ async function doRecover() {
     if (pending?.cred) {
       if (pending.existing) await drive.sealCurrent(pending.prf)
       else {
-        await drive.enrollWith(pending.cred, pending.prf, navigator.platform || "device")
+        await drive.enrollWith(pending.cred, pending.prf, model)
         state.creds++
       }
     }
@@ -492,8 +494,9 @@ async function offerPasskey() {
     const mine = drive.credId()
     if (mine && (await drive.creds()).some((c) => c.id === mine)) return
     if (!confirm("Add a passkey on this device?")) return
-    await drive.enroll(navigator.platform || "device")
+    await drive.enroll(model)
     state.creds++
+    await ensureDevice()
     render()
   } catch (e) { if (!cancelled(e)) alert(e.message) }
 }
@@ -536,11 +539,13 @@ async function boot() {
     state.busy = ""
     adopt({ ...view.entries })
     performance.mark(cached?.entries ? "boot:cache-paint" : "boot:index-paint")
+    catchup.paintAt ||= performance.now()
   }, cached)
   driveVersion = res.version
   tombstones = res.tomb
   shares = res.shares
   trash = res.trash
+  devices = res.devices
   maintAt = res.maintAt
   // Same (non-empty) version as painted: keep object identity (thumb blob URLs live on).
   adopt(painted && painted === res.version ? owned : res.entries)
@@ -548,8 +553,9 @@ async function boot() {
   drive.publishDisk?.(owned, tombstones, flags())?.catch(() => {})
   // Compact when the delta grew, and at least once a day: that run snapshots and retires.
   if (!res.hadIndex || res.delta >= 50 || maintAt !== new Date().toISOString().slice(0, 10)) {
-    drive.compact({ entries: owned, tomb: tombstones, shares, trash, maintAt }, res.version).then(() => { maintAt = new Date().toISOString().slice(0, 10) }, () => {})
+    drive.compact({ entries: owned, tomb: tombstones, shares, trash, devices, maintAt }, res.version).then(() => { maintAt = new Date().toISOString().slice(0, 10) }, () => {})
   }
+  ensureDevice().catch(() => {}) // offline: the record waits in the queue like any write
   if (Object.values(shares).some((s) => s.op === "follow")) await mountFollows()
   warmAtRest() // every path into a drive ends here: a restored session warms like a fresh unlock
 }
@@ -645,6 +651,54 @@ export const pages = {
     },
     fill(main) { fillShareStats(main) },
   },
+  // Every device that wrote, by its name; the passkeys, and the codes hanging off them (quick unlock, `past login`).
+  // `creds` comes from the authorizer on entry; the devices are the journal's.
+  devices: {
+    title: "Devices",
+    meta: () => { const n = Object.keys(devices).length; return n ? `${n} device${n === 1 ? "" : "s"} wrote to this drive` : "The phones and computers on this drive, their passkeys and codes" },
+    open() { fillCreds() },
+    html() {
+      const me = drive.deviceId()
+      const files = {}
+      for (const e of Object.values(owned)) if (e.by) files[e.by] = (files[e.by] || 0) + 1
+      const labelOf = (id) => creds?.find((c) => c.id === id)?.label
+      const rows = Object.entries(devices).sort((a, b) => b[1].seen - a[1].seen).map(([id, d]) => {
+        const meta = [d.name ? d.model : "", id === me ? "this device" : "", `${(files[id] || 0).toLocaleString()} files`, d.seen ? `last ${pastLabel(d.seen)}` : "", d.cred && labelOf(d.cred) ? `passkey ${labelOf(d.cred)}` : ""].filter(Boolean).join(" · ")
+        return `<div class="row"><div class="body"><div class="name">${esc(deviceName(id))}</div><div class="meta">${esc(meta)}</div></div><button class="alt" data-act="device-rename" data-id="${esc(id)}">Rename</button></div>`
+      })
+      // A quick-unlock code is named after its device id: show the device's name instead.
+      const codeName = (c) => { const dev = c.label.match(/^device-([0-9a-f]{32})$/)?.[1]; return dev ? `${deviceName(dev)} · quick unlock` : c.label }
+      const credRow = (c) => `<div class="row"><div class="body"><div class="name">${esc(c.passkey ? c.label : codeName(c))}</div><div class="meta">${esc([pastLabel(c.at), c.for ? `via ${labelOf(c.for) ?? "a passkey"}` : ""].filter(Boolean).join(" · "))}</div></div>${c.id === drive.credId() ? "" : `<button class="alt" data-act="cred-revoke" data-id="${esc(c.id)}">Revoke</button>`}</div>`
+      const loading = `<div class="row"><div class="meta">Loading…</div></div>`
+      return `<div class="section"><h2>Devices</h2>${rows.join("") || `<div class="row"><div class="meta">Nothing written yet.</div></div>`}</div>
+        <div class="section"><h2>Passkeys</h2>${creds ? creds.filter((c) => c.passkey).map(credRow).join("") : loading}</div>
+        <div class="section"><h2>Codes</h2>${creds ? creds.filter((c) => !c.passkey).map(credRow).join("") || `<div class="row"><div class="meta">None.</div></div>` : loading}</div>`
+    },
+    fill() { if (!creds) fillCreds() },
+  },
+}
+let creds = null // GET /creds as of the last visit to Devices: { id, label, at, passkey, for? }
+async function fillCreds() {
+  try { creds = await drive.creds() } catch (e) { creds = []; alert(e.message) }
+  if (state.path === "/devices") { painted.app = ""; render() }
+}
+async function doRenameDevice(id) {
+  const d = devices[id] ?? {}
+  const name = prompt("Name of this device", deviceName(id))?.trim()
+  if (name == null || name === (d.name ?? "")) return
+  const rec = { op: "meta", d: { [id]: { ...(d.model ? { model: d.model } : {}), ...(d.cred ? { cred: d.cred } : {}), ...(name ? { name } : {}) } } }
+  await drive.journal(rec)
+  applyRec(owned, rec)
+  painted.app = ""; render()
+}
+// A passkey takes its codes along; a code goes alone. The row's own session cannot be revoked (409): rotate instead.
+async function doRevokeCred(id) {
+  const c = creds?.find((c) => c.id === id)
+  if (!confirm(`Revoke ${c?.label ?? id}? ${c?.passkey ? "Its quick-unlock codes go with it; that device asks for another passkey or the recovery code." : "That computer or device asks for another code."}`)) return
+  await drive.revoke(id)
+  creds = await drive.creds()
+  state.creds = creds.filter((c) => c.passkey).length
+  painted.app = ""; render()
 }
 
 // --- § history: the journal is the log; a snapshot + the journal is any past state ---
@@ -670,6 +724,8 @@ function describe(rec) {
   if (rec.op === "unshare") return "Deleted a link"
   if (rec.op === "follow") return `Followed ${rec.name}`
   if (rec.op === "unfollow") return "Unfollowed a link"
+  const named = rec.op === "meta" && Object.values(rec.d || {}).find((r) => r.name)
+  if (named) return `Named a device ${named.name}`
   return ""
 }
 
@@ -883,11 +939,13 @@ export async function flushMeta() {
 // 384 px tile: a Range GET of the head (plus the item's extent for HEIC) instead of the whole
 // original — 16 KB against 4 MB on a phone photo. Below 256 px it would show, so we pay the
 // original instead. HEIC also comes through here because no browser but Safari decodes one.
+// The file key rides the entry until compaction moves it to /.keys; without it plainRange reads
+// the 64-byte head once more — still small reads, never the original.
 const EMBED_MIN = 256
 async function embedded(p, name) {
   const jpeg = /\.jpe?g$/i.test(name)
   const heic = /\.hei[cf]$/i.test(name)
-  if ((!jpeg && !heic) || p.size == null || !p.k) return null
+  if ((!jpeg && !heic) || p.size == null) return null
   const path = `/o/${p.o}`
   const head = await drive.plainRange(path, 0, Math.min(p.size, 64 << 10), { size: p.size, k: p.k }) // meta/EXIF live at the front
   if (jpeg) {
@@ -970,9 +1028,18 @@ export async function thumbOnlyBytes(p) {
     throw e
   }
   rememberThumb(p.o)
+  catchup.fetch.n++
+  catchup.fetch.bytes += bytes.length
   cache?.put(key, bytes).catch(() => {})
   return bytes
 }
+// This device's catch-up since the drive opened, for Settings › This device: unlock to paint, the thumbs
+// fetched (counted where they land), the originals read (wire bytes, from resource timing: the same origin
+// tells transferSize), and what the mint made of them (photos.js counts). One session, RAM only.
+export const catchup = { unlockAt: 0, paintAt: 0, fetch: { at: 0, end: 0, n: 0, bytes: 0 }, originals: { n: 0, bytes: 0 }, make: { at: 0, end: 0, made: 0, failed: 0 } }
+new PerformanceObserver((l) => {
+  for (const e of l.getEntries()) if (e.name.includes(`${BASE}/o/o/`)) { catchup.originals.n++; catchup.originals.bytes += e.transferSize }
+}).observe({ type: "resource" })
 // Every thumb of the drive into the device cache at unlock — Files, Photos or nothing on screen.
 // One /ls, signatures minted a slice at a time (one POST /sign per slice, not one per thumb),
 // four GETs in flight, and the 8 px blur staged for every photo or video still missing one.
@@ -990,8 +1057,10 @@ function warmAtRest() {
   // A busy store (429/503) leaves the pass unfinished: come back for the rest rather than
   // waiting for the next unlock. The search tower starts only once nothing is left to warm.
   thumbsAllHere = false
+  catchup.fetch.at ||= performance.now()
   const pass = () => warmThumbs(media).then((left) => {
     if (left) { setTimeout(pass, 60_000); return }
+    catchup.fetch.end = performance.now()
     thumbsAllHere = true // every stored thumb is on the device: the index may read them now
     apps.photos?.mint?.() // the backlog of thumbs that do not exist yet, gallery open or not
     apps.photos?.kick?.()
@@ -1441,6 +1510,7 @@ async function playLive(overlay, id, clip, signal) {
 let driveVersion = null // journal keys sort by time; set by boot()
 let tombstones = {} // path → deleted-at ms, replayed from the journal; mirrors skip resurrecting these
 let shares = {} // sid → share | follow record, replayed from the journal
+export let devices = {} // device id → { model, cred?, name?, seen }, replayed from the journal; `by` on entries points here
 export let trash = {} // id → deleted entry + at, replayed from the journal; painted under /Trash
 let maintAt = "" // day of the last snapshot + retention pass (in .index)
 export let owned = {} // my journal's entries; state.entries = owned + mounted + trash view
@@ -1460,7 +1530,29 @@ function byPath(entries) {
 }
 
 export function applyRec(entries, rec, when = Date.now()) {
-  drive.apply({ entries, tomb: tombstones, shares, trash }, rec, when)
+  drive.apply({ entries, tomb: tombstones, shares, trash, devices }, rec, when)
+}
+// What a device is called: the owner's name, else its model, else the id. Two devices that read alike
+// (two iPhones of one model) get the head of their id: resolved over the merged registry, so every
+// device shows the same names — no suffix chosen at registration, where offline twins would pick the same.
+export function deviceName(id) {
+  const label = (k, d) => d?.name || d?.model || k
+  const base = label(id, devices[id])
+  return Object.entries(devices).some(([k, d]) => k !== id && label(k, d) === base) ? `${base} ${id.slice(0, 4)}` : base
+}
+// This device's row: the model the platform says (the shell knows its hardware, a browser only its family)
+// and the passkey that opened it; journaled once, again when either changes. The owner's name is kept.
+let model = navigator.platform || "web"
+const modelReady = drive.hasFiles() ? drive.nativeCall("deviceModel").then((r) => { if (r?.model) model = r.model }).catch(() => {}) : Promise.resolve()
+async function ensureDevice() {
+  await modelReady
+  const id = drive.deviceId()
+  const cur = devices[id]
+  const cred = drive.credId() ?? undefined
+  if (cur?.model === model && (cur.cred ?? undefined) === cred) return
+  const rec = { op: "meta", d: { [id]: { model, ...(cred ? { cred } : {}), ...(cur?.name ? { name: cur.name } : {}) } } }
+  await drive.journal(rec)
+  applyRec(owned, rec)
 }
 // The object behind a painted or owned entry (live, trash, past, mount all carry o).
 const objOf = (id) => (state.entries[id] ?? owned[id] ?? trash[id]).o
@@ -1576,8 +1668,7 @@ async function saveIndex(entries, version) {
 // the bytes: the identity behind every dedup (upload, import), computed once here if not given.
 // Thumbs (and search) land before the original: the grid is usable while /o/ is still going up.
 // k absent means the object is not there yet — open, share and free-up wait.
-// `by`: the device that put the file in — "iPhone", "MacIntel", "Linux armv8l" — one word the filters can name.
-const BY = navigator.platform || "web"
+// `by`: the id of the device that put the file in (drive.deviceId, named through `devices`).
 function land(rec) {
   const entries = { ...owned }
   applyRec(entries, rec)
@@ -1636,7 +1727,7 @@ async function saveObject(bytes, path, mtime, h = drive.hash(bytes)) {
   // that does not exist. An upload cut short leaves sealed bytes nobody names, which maintenance
   // reaps; the reverse left a grey tile in the gallery forever. Same order as the iOS shell.
   const k = await drive.put(`/o/${id}`, bytes)
-  const rec = { op: "put", id, o: id, path, size: bytes.length, h, mtime, k, by: BY, ...(ph ? { ph, tk } : {}) }
+  const rec = { op: "put", id, o: id, path, size: bytes.length, h, mtime, k, by: drive.deviceId(), ...(ph ? { ph, tk } : {}) }
   await drive.journal(rec)
   land(rec)
   if (tk) apps.photos?.kick?.()
@@ -1674,7 +1765,7 @@ async function saveStream(fileId, size, path, mtime) {
     } catch {}
   }
   const sealed = await drive.putReader(`/o/${id}`, size, nativeReader(fileId))
-  const rec = { op: "put", id, o: id, path, size, mtime, k: sealed.k, h: sealed.h, by: BY, ...(ph ? { ph, tk } : {}) }
+  const rec = { op: "put", id, o: id, path, size, mtime, k: sealed.k, h: sealed.h, by: drive.deviceId(), ...(ph ? { ph, tk } : {}) }
   await drive.journal(rec)
   land(rec)
   if (tk) apps.photos?.kick?.()
@@ -2317,14 +2408,14 @@ function onAct(t) {
     const name = prompt("Name of the computer (what `past login` will be called in Devices)", "laptop")?.trim()
     if (!name) return
     drive.makeRecovery(`cli-${name.replace(/[^\w.-]+/g, "-")}`, drive.credId() ?? undefined)
-      .then((code) => alert(`On that computer:\n\n  ${/Windows/.test(navigator.userAgent) ? "irm past.app/cli.ps1 | iex" : "curl -fsSL past.app/cli.sh | sh"}\n  past login ${location.origin}${BASE} ${code}\n\nThe code is shown once. Revoke it from Devices.`))
+      .then((code) => { creds = null; alert(`On that computer:\n\n  ${/Windows/.test(navigator.userAgent) ? "irm past.app/cli.ps1 | iex" : "curl -fsSL past.app/cli.sh | sh"}\n  past login ${location.origin}${BASE} ${code}\n\nThe code is shown once. Revoke it from Devices.`) })
       .catch((e) => alert(e.message))
     return
   }
   if (act === "enroll") {
     dispatch({ type: "palette", open: false })
-    drive.enroll(navigator.platform || "device")
-      .then(() => { state.creds++; render() })
+    drive.enroll(model)
+      .then(() => ensureDevice()).then(() => { state.creds++; creds = null; render() })
       .catch((e) => { if (!cancelled(e)) alert(e.message) })
     return
   }
@@ -2422,6 +2513,8 @@ function onAct(t) {
   if (act === "share-native") { navigator.share({ title: shareName(state.sheet.rec), url: drive.shareUrl(state.sheet.rec) }).catch(() => {}); return }
   if (act === "share-open") { const rec = shares[t.dataset.sid]; dispatch({ type: "sheet", sheet: { kind: "share", src: rec.src, rec } }); return }
   if (act === "unshare") { doUnshare(t.dataset.key); return }
+  if (act === "device-rename") { doRenameDevice(t.dataset.id).catch((e) => alert(e.message)); return }
+  if (act === "cred-revoke") { doRevokeCred(t.dataset.id).catch((e) => alert(e.message)); return }
   if (act === "follow-go") { const url = document.getElementById("sh-follow").value; if (url) doFollow(url, document.getElementById("sh-follow-pw").value); return }
   if (act === "go-path") { dispatch({ type: "go", app: "files", path: t.dataset.path }); return }
   if (act === "link-pw") {

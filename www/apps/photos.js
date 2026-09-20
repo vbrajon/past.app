@@ -2,7 +2,7 @@
 // registry, takes core's state and services from its exports. Delete this file's <script> in index.html and the
 // page boots without a Photos app.
 import { drive } from "../drive.js"
-import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, dispatch, esc, flushMeta, framed, genThumb, genVideoThumb, listThumbs, loadThumb, painted, photosFolder, phUrl, pretty, register, render, searchBar, state, thumbCache, thumbOnlyBytes, thumbsWarm, tint, videoCells, warmThumbs, wide } from "../app.js"
+import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, catchup, deviceName, dispatch, esc, flushMeta, framed, genThumb, genVideoThumb, listThumbs, loadThumb, painted, photosFolder, phUrl, pretty, register, render, searchBar, state, thumbCache, thumbOnlyBytes, thumbsWarm, tint, videoCells, warmThumbs, wide } from "../app.js"
 
 
 // A Live Photo lands as two files: the still and, beside it, a clip of the same name — the still's
@@ -411,13 +411,16 @@ setInterval(() => (pendingThumbs.size) && sweep(), 500)
 
 // Idle backfill: one /ls of t/ names the missing thumbs; regenerate them one at a
 // time (each PUT is permanent for every device — the 404 storm shrinks to zero).
+// After the warm pass, never beside it: one worker on the line. `now` is the user's own act.
 let backfillBusy = false
 const mint = { total: 0, done: 0 } // the pass under way: what the pill counts
-const MINT_PAR = drive.nativeKind() || /iPhone|iPad|Android/.test(navigator.userAgent) ? 1 : 2 // a phone decodes one original at a time; a desktop two — each is a whole original read
-async function backfillThumbs() {
+const MINT_PAR = drive.nativeKind() || /iPhone|iPad|Android/.test(navigator.userAgent) ? 1 : 2 // a phone decodes one original at a time; a desktop two
+async function backfillThumbs(now = false) {
   if (backfillBusy || thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) return
-  if (drive.paused()) return
+  if (drive.paused() || (!now && !thumbsWarm())) return
   backfillBusy = true
+  catchup.make.at ||= performance.now()
+  catchup.make.end = 0
   try {
     const have = await listThumbs()
     if (thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) return
@@ -437,14 +440,15 @@ async function backfillThumbs() {
       // Settings with the reason, and left alone until the page reloads; a store that is down stops the pass instead.
       try {
         const bytes = p.video ? await genVideoThumb(p) : await genThumb(p)
-        if (!bytes) { p._noThumb = "the browser cannot decode it"; return }
+        if (!bytes) { p._noThumb = "the browser cannot decode it"; catchup.make.failed++; return }
         have.add(p.o)
         cache?.put(`/t/${p.o}`, bytes).catch(() => {})
         minted++
+        catchup.make.made++
         if (minted % 200 === 0) { cached = null; const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || "" }
       } catch (e) {
         if (e?.status === 429 || e?.status === 500 || e?.status === 503) stop = true
-        else p._noThumb = e?.message || String(e)
+        else { p._noThumb = e?.message || String(e); catchup.make.failed++ }
       } finally { mint.done++; paintWorkBadge() }
     }
     const stills = missing.filter((p) => !p.video), clips = missing.filter((p) => p.video)
@@ -454,13 +458,13 @@ async function backfillThumbs() {
     if (minted && !document.querySelector(".lightbox")) kickSeek()
     await warmThumbs(photos().items)
     await flushMeta()
-  } catch {} finally { backfillBusy = false; paintWorkBadge(); cached = null; const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || "" }
+  } catch {} finally { backfillBusy = false; catchup.make.end = performance.now(); paintWorkBadge(); cached = null; const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || "" }
 }
 // Minting no longer waits for the gallery: a drive is a drive whatever screen is on, and the
 // backlog is what makes every other device instant. Still off while the tab is hidden, while the
 // grid is loading tiles, and while the viewer holds the bandwidth.
 document.addEventListener("visibilitychange", () => { if (!document.hidden) backfillThumbs() })
-addEventListener("online", backfillThumbs)
+addEventListener("online", () => backfillThumbs())
 setInterval(() => { if (!document.hidden) backfillThumbs() }, 60_000)
 
 // --- photos search: bar covers the header; every keystroke runs the search ---
@@ -492,7 +496,7 @@ function metaHits(query) {
     toks.push(tok)
   }
   if (year == null && month == null && kind == null && !toks.length) return null
-  const matches = (p, tok) => (p.cam || "").toLowerCase().includes(tok) || (p.lens || "").toLowerCase().includes(tok) || placeOf(p).includes(tok) || (p.by || "").toLowerCase() === tok || nameHit(p.name.toLowerCase(), tok)
+  const matches = (p, tok) => (p.cam || "").toLowerCase().includes(tok) || (p.lens || "").toLowerCase().includes(tok) || placeOf(p).includes(tok) || (p.by ? deviceName(p.by).toLowerCase().includes(tok) : false) || nameHit(p.name.toLowerCase(), tok)
   // Every leftover token must name a camera, a place or a file here, else it's a semantic query ("cat").
   for (const tok of toks) {
     if (!ph.months.some((mo) => mo.items.some((p) => matches(p, tok)))) return null
@@ -520,6 +524,7 @@ function facetsHTML() {
   return `<div class="facets">
     ${chips("Type", [["Photos", all.length - videos], ["Videos", videos]].filter(([, n]) => n))}
     ${chips("Camera", top((p) => p.cam))}
+    ${chips("Device", top((p) => p.by && deviceName(p.by)))}
     ${chips("Place", top((p) => p.country))}
     ${chips("City", top((p) => p.city))}
     ${chips("Year", ph.years.map((y) => [y, ph.yearCounts[y]]))}
@@ -687,7 +692,7 @@ const app = {
     if (act === "seek-index-now") { indexNow(); return true }
     if (act === "seek-pause") { seek.pause(true); painted.app = ""; render(); return true }
     if (act === "seek-resume") { seek.pause(false); kickSeek(); painted.app = ""; render(); return true }
-    if (act === "thumbs-mint") { backfillThumbs(); cached = null; const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || ""; return true }
+    if (act === "thumbs-mint") { backfillThumbs(true); cached = null; const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || ""; return true }
     if (act === "thumbs-warm") { cached = null; warmThumbs(photos().items).then(() => backfillThumbs()).finally(() => { cached = null; const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || "" }); return true }
     if (act === "seek-warm") { seek.warmText().then(() => seek.installed()).then((i) => { installedNow(i) }); return true } // the text tower onto the disk and into RAM; the row follows seek.onchange
     if (state.app !== "photos") return false

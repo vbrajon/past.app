@@ -158,6 +158,23 @@ test("apply: mv renames a file and a whole folder prefix", () => {
   expect(st.entries.a.path).toBe("/archive/renamed.txt")
 })
 
+// Journals replay in key order across devices: a put may land before the row of the device that wrote it, and a
+// rename (a new row) must not lose what the puts said about it. Rows ride `meta` so a build without `devices`
+// skips them — an unknown op would have landed as a pathless entry and been compacted into the shared index.
+test("apply: devices keep last-put time through late rows and renames", () => {
+  const st = { entries: {}, devices: {} }
+  drive.apply(st, { op: "put", id: "a", path: "/a", size: 1, mtime: 1, by: "d1" }, 100)
+  expect(st.devices).toEqual({ d1: { seen: 100 } })
+  drive.apply(st, { op: "meta", d: { d1: { model: "iPhone15,2", cred: "c1" } } }, 50)
+  drive.apply(st, { op: "put", id: "b", path: "/b", size: 1, mtime: 1, by: "d1" }, 200)
+  drive.apply(st, { op: "meta", d: { d1: { model: "iPhone15,2", cred: "c1", name: "Work phone" } } }, 300)
+  expect(st.devices).toEqual({ d1: { seen: 200, model: "iPhone15,2", cred: "c1", name: "Work phone" } })
+  const bare = { entries: {} }
+  drive.apply(bare, { op: "meta", d: { d2: { model: "x" } } })
+  drive.apply(bare, { op: "put", id: "c", path: "/c", size: 1, mtime: 1, by: "d2" }, 1)
+  expect(bare).toEqual({ entries: { c: { path: "/c", size: 1, mtime: 1, by: "d2" } } })
+})
+
 test("revertRecords: one rm for the new, a put for the missing or moved, nothing for the same", () => {
   const entries = { a: { path: "/a", size: 1, mtime: 1 }, b: { path: "/b2", size: 2, mtime: 2 }, n: { path: "/new", size: 9, mtime: 9 } }
   const past = { a: { path: "/a", size: 1, mtime: 1 }, b: { path: "/b", size: 2, mtime: 2, t: 5 }, g: { path: "/gone", size: 3, mtime: 3, k: "K" } }

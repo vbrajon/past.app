@@ -127,7 +127,7 @@ enum Diag {
     private static func thermal() -> String {
         switch ProcessInfo.processInfo.thermalState { case .nominal: "nominal"; case .fair: "fair"; case .serious: "serious"; case .critical: "critical"; @unknown default: "?" }
     }
-    private static func model() -> String {
+    static func model() -> String {
         var s = utsname(); uname(&s)
         return withUnsafePointer(to: &s.machine) { $0.withMemoryRebound(to: CChar.self, capacity: 256) { String(cString: $0) } }
     }

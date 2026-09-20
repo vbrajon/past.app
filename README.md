@@ -6,7 +6,7 @@ Pitch: Your files, safe, synced on every device. Camera roll uploads, folder bac
 
 Features: Storage, Encryption, Sync, Mount, Apps
 
-Pieces: authorizer (`www/server/`, run by `past serve`), hosting layer (`www/hosted/`), CLI (`www/cli/past.ts`), client (`www/drive.js`), appstore (`www/app.js`), design (`www/design/`: deck, boards, marketing, tools), iOS/Android shells.
+Pieces: authorizer (`www/server/`, run by `past serve`), hosting layer (`www/hosted/`), CLI (`www/cli/`), client (`www/drive.js`), appstore (`www/app.js`), design (`www/design/`: deck, boards, marketing, tools), iOS/Android shells.
 
 Products: Past Drive, Past Photos, Past Copy / Past Voice, Past Launcher
 
@@ -49,6 +49,7 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 
 - **DATA** - No provider recovery; lost keys mean lost access.
 - **DATA** - Journal is truth; index is a cache; no database.
+- **DATA** - A device is a random id, not a passkey (passkeys sync); every put carries it, names are journaled rows resolved at render.
 - **SYNC** - Thumbs and search first; originals later. Free-up verifies before deleting.
 - **SYNC** - Client-side import, one planner, original metadata kept.
 - **SYNC** - Takeout is read by range, never downloaded: one click is all Google counts, five per part.

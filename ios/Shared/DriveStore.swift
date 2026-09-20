@@ -178,6 +178,12 @@ enum DriveStore {
         let key = "\(Int(Date().timeIntervalSince1970 * 1000))-\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(6).lowercased())"
         try put(ses, path: "/j/\(key)", body: DriveCrypto.encrypt(mk: mk, plain: JSONSerialization.data(withJSONObject: rec)))
     }
+    /// A put record as the page writes it, `by` = the device id the page published with the session.
+    static func putRec(_ ses: [String: Any], id: String, path: String, size: Int, h: String, mtime: Any) -> [String: Any] {
+        var rec: [String: Any] = ["op": "put", "id": id, "o": id, "path": path, "size": size, "h": h, "mtime": mtime]
+        if let by = ses["device"] as? String { rec["by"] = by }
+        return rec
+    }
 
     /// drive.js `apply`, the entries part: rm drops ids, mv rewrites a path prefix, meta merges patches, put lands
     /// an entry and supersedes whatever else sat at its path. Own writes and other devices' records go through it alike.

@@ -14,7 +14,6 @@ import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.UUID
 
 class FilesBridge(private val act: ExplorerActivity, private val done: (String, String?, String?) -> Unit) {
     var pendingPick: String? = null
@@ -53,7 +52,7 @@ class FilesBridge(private val act: ExplorerActivity, private val done: (String, 
                         done(cbId, JSONObject().put("ok", true).toString(), null)
                     }
                     "bgEnd" -> { act.stopService(Intent(act, BackupService::class.java)); done(cbId, JSONObject().put("ok", true).toString(), null) }
-                    "deviceId" -> done(cbId, JSONObject().put("id", deviceId()).toString(), null)
+                    "deviceModel" -> done(cbId, JSONObject().put("model", Build.MODEL).toString(), null)
                     "importPick" -> act.runOnUiThread { pickZips(cbId) }
                     "importRead" -> {
                         val buf = Import.read(act, p.getString("id"), p.optLong("offset", 0), p.optInt("length", 0))
@@ -189,12 +188,5 @@ class FilesBridge(private val act: ExplorerActivity, private val done: (String, 
     private fun tempPut(p: JSONObject) {
         val auth = if (p.has("user")) "Basic " + android.util.Base64.encodeToString("${p.getString("user")}:${p.getString("pass")}".toByteArray(), android.util.Base64.NO_WRAP) else null
         DriveDocumentsProvider.upload(p.getString("url"), File(act.cacheDir, p.getString("id")), auth)
-    }
-
-    private fun deviceId(): String {
-        val sp = act.getSharedPreferences("drive", Activity.MODE_PRIVATE)
-        var id = sp.getString("deviceId", null)
-        if (id == null) { id = UUID.randomUUID().toString().replace("-", ""); sp.edit().putString("deviceId", id).apply() }
-        return id
     }
 }

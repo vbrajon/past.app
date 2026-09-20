@@ -51,7 +51,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                 try DriveStore.put(ses, path: "/o/\(oid)", body: try DriveCrypto.encrypt(mk: mk, plain: plain))
                 let mtime = Int(Date().timeIntervalSince1970 * 1000)
                 let h = DriveCrypto.hash(plain)
-                let rec: [String: Any] = ["op": "put", "id": oid, "o": oid, "path": path, "size": plain.count, "h": h, "mtime": mtime]
+                let rec = DriveStore.putRec(ses, id: oid, path: path, size: plain.count, h: h, mtime: mtime)
                 try DriveStore.journal(ses, mk: mk, rec: rec)
                 var entries = ses["entries"] as? [String: Any] ?? [:]
                 DriveStore.apply(&entries, rec)

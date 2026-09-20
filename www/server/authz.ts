@@ -596,7 +596,7 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
           case "GET /creds": {
             await session(req)
             const all = await loadCreds()
-            return Response.json(Object.entries(all).map(([id, c]) => ({ id, label: c.label, at: c.at, hasEnvelope: !!c.envelope })))
+            return Response.json(Object.entries(all).map(([id, c]) => ({ id, label: c.label, at: c.at, hasEnvelope: !!c.envelope, passkey: !!c.pub, ...(c.for ? { for: c.for } : {}) })))
           }
           // Revoking a passkey takes its device codes along (`for`). Your own session's
           // credential cannot be deleted: rotate it through POST /recovery instead.

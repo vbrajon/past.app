@@ -25,7 +25,7 @@
 // `serve` never reaches the hosting layer: what past.app adds (accounts, fleet, signup) is a directory this binary does not know.
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { lookup } from "node:dns/promises"
-import { homedir, tmpdir } from "node:os"
+import { homedir, hostname, tmpdir } from "node:os"
 import { createDecipheriv, createHash, pbkdf2Sync } from "node:crypto"
 import { Database } from "bun:sqlite"
 import { basename, dirname, join, resolve, sep } from "node:path"
@@ -35,7 +35,8 @@ import { openStore } from "../server/store"
 
 type Entry = { o: string; path: string; size: number; mtime: number; k?: string }
 type Share = { op: string; sid: string; key: string; src: { prefix?: string; ids?: string[] }; pw?: boolean; uses?: number; exp?: number }
-type State = { entries: Record<string, Entry>; tomb: Record<string, number>; shares: Record<string, Share>; trash: Record<string, Entry & { at: number }>; maintAt: string; version: string }
+type Device = { model?: string; cred?: string; name?: string; seen: number }
+type State = { entries: Record<string, Entry>; tomb: Record<string, number>; shares: Record<string, Share>; trash: Record<string, Entry & { at: number }>; devices: Record<string, Device>; maintAt: string; version: string }
 const HOME = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "past")
 const SESSION = join(HOME, "session.json")
 // The page's breaker holds every call after a failed one until `online` or a backoff lapses; a command has no later.
@@ -97,14 +98,17 @@ let cacheDir = ""
 let offline = false
 function remember(st: State) {
   mkdirSync(cacheDir, { recursive: true })
-  writeFileSync(join(cacheDir, "state.json"), JSON.stringify({ entries: st.entries, tomb: st.tomb, shares: st.shares, trash: st.trash, maintAt: st.maintAt, version: st.version }))
+  writeFileSync(join(cacheDir, "state.json"), JSON.stringify({ entries: st.entries, tomb: st.tomb, shares: st.shares, trash: st.trash, devices: st.devices, maintAt: st.maintAt, version: st.version }))
 }
 
 async function open(): Promise<State> {
   if (!existsSync(SESSION)) { console.error("not logged in: past login <origin> <code>"); process.exit(1) }
-  const { origin, code, envelope } = JSON.parse(readFileSync(SESSION, "utf8"))
+  const s = JSON.parse(readFileSync(SESSION, "utf8"))
+  if (!s.device) { s.device = drive.randId(); writeFileSync(SESSION, JSON.stringify(s)) }
+  const { origin, code, envelope, device } = s
   drive.origin = origin
   drive._deviceCode = code
+  drive.deviceId = () => device // this computer's row in `devices`; the page keeps its own in localStorage
   try { await drive.recover(code) }
   catch (e) {
     if (!(e instanceof Error && "status" in e && e.status === 503) || !envelope) throw e
@@ -120,7 +124,14 @@ async function open(): Promise<State> {
   // The same rule as the page: compact when the delta grew, at least once a day. Every device keeps the drive healthy.
   const today = new Date().toISOString().slice(0, 10)
   if (!res.hadIndex || res.delta >= 50 || res.maintAt !== today) {
-    await drive.compact({ entries: res.entries, tomb: res.tomb, shares: res.shares, trash: res.trash, maintAt: res.maintAt }, res.version).catch(() => {})
+    await drive.compact({ entries: res.entries, tomb: res.tomb, shares: res.shares, trash: res.trash, devices: res.devices, maintAt: res.maintAt }, res.version).catch(() => {})
+  }
+  // This computer's row, once, again when its hostname changed; the name the owner gave it on the page stays.
+  const cur = res.devices[device]
+  if (cur?.model !== hostname()) {
+    const rec = { op: "meta", d: { [device]: { model: hostname(), ...(cur?.name ? { name: cur.name } : {}) } } }
+    await drive.journal(rec)
+    drive.apply(res, rec)
   }
   remember(res)
   return res
@@ -240,7 +251,7 @@ async function upload(body: ReadableStream<Uint8Array>, path: string, mtime: num
   let src = body, th: Promise<Thumb> = Promise.resolve(null)
   if (MEDIA.test(path)) { const [a, b] = body.tee(); src = a; th = mintThumb(id, path, b) }
   const { size, k, h } = await putStream(`/o/${id}`, src)
-  return { op: "put", id, o: id, path, size, h, mtime, k, ...(await th) }
+  return { op: "put", id, o: id, path, size, h, mtime, k, by: drive.deviceId(), ...(await th) }
 }
 
 // ---- thumbnails, made here so no device has to read the originals for them ----
@@ -834,7 +845,7 @@ switch (cmd) {
     await drive.recover(code) // a bad code or origin fails here, nothing is kept
     const material = new TextEncoder().encode(drive.normalizeCode(code))
     mkdirSync(HOME, { recursive: true })
-    writeFileSync(SESSION, JSON.stringify({ origin: drive.origin, code: drive.normalizeCode(code), envelope: await drive.sealMK(material) }))
+    writeFileSync(SESSION, JSON.stringify({ origin: drive.origin, code: drive.normalizeCode(code), envelope: await drive.sealMK(material), device: drive.randId() }))
     chmodSync(SESSION, 0o600)
     console.log(`logged in to ${drive.origin}`)
     break

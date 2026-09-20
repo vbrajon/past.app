@@ -268,7 +268,7 @@ enum Import {
         let t3 = Date()
         if let old = it["old"] as? String { try DriveStore.journal(ses, mk: mk, rec: ["op": "rm", "id": old]) }
         let mtime: Any = meta["t"] ?? it["mtime"] ?? 0
-        var rec: [String: Any] = ["op": "put", "id": oid, "o": oid, "path": it["path"] ?? "", "size": size, "h": h, "mtime": mtime]
+        var rec = DriveStore.putRec(ses, id: oid, path: it["path"] as? String ?? "", size: size, h: h, mtime: mtime)
         for (k, v) in meta { rec[k] = v }
         try DriveStore.journal(ses, mk: mk, rec: rec)
         let ms = { (a: Date, b: Date) in Int(b.timeIntervalSince(a) * 1000) }

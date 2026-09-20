@@ -73,9 +73,10 @@ enum Backup {
                 _ = rand.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 16, $0.baseAddress!) }
                 let oid = rand.map { String(format: "%02x", $0) }.joined()
                 try DriveStore.putFile(ses, path: "/o/\(oid)", file: sealed)
-                try DriveStore.journal(ses, mk: mk, rec: ["op": "put", "id": oid, "o": oid, "path": path, "size": size, "h": h, "mtime": mtime])
+                let rec = DriveStore.putRec(ses, id: oid, path: path, size: size, h: h, mtime: mtime)
+                try DriveStore.journal(ses, mk: mk, rec: rec)
                 var entries = ses["entries"] as? [String: Any] ?? [:]
-                entries[oid] = ["o": oid, "path": path, "size": size, "h": h, "mtime": mtime]
+                DriveStore.apply(&entries, rec)
                 ses["entries"] = entries
                 DiskSession.save(ses) // per item: a killed task resumes where it left off
                 have.insert(path)
