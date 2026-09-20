@@ -15,10 +15,10 @@ class BackupService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val mgr = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26) {
-            mgr.createNotificationChannel(NotificationChannel("backup", "Drive backup", NotificationManager.IMPORTANCE_LOW))
+            mgr.createNotificationChannel(NotificationChannel("backup", "Past backup", NotificationManager.IMPORTANCE_LOW))
         }
         val n = Notification.Builder(this, "backup")
-            .setContentTitle("Drive")
+            .setContentTitle("Past")
             .setContentText(intent?.getStringExtra("title") ?: "Backup in progress")
             .setSmallIcon(R.drawable.ic_drive)
             .setOngoing(true)

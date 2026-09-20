@@ -260,7 +260,7 @@ final class FilesHost: NSObject {
     }
     private func sessionUnlock(cbId: String) {
         let ctx = LAContext()
-        ctx.localizedReason = "Unlock Drive"
+        ctx.localizedReason = "Unlock Past"
         var q = Self.sessionQuery()
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
