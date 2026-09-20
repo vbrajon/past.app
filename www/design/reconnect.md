@@ -110,7 +110,7 @@ Principle: the drive opens in one screen; the device catches up behind it, in th
 10. Enabling search loads nothing: 77 MB of vectors on the store, "22,774 to index", until the mint ends or a query is typed. Search model row stale after the download.
 11. A returning device re-reads `.index` (4.9 MB, 1.2 s) after every compaction; a busy mint compacts often. The cache painted first, so it costs bytes, not time.
 12. 1.6 GB on the device after two runs; thumbs, model and index account for ~650 MB. The rest is unexplained.
-13. 651 index chunks of past model generations, 42.5 MB, sit on the store for good: nothing reads them, nothing deletes them. Maintenance could retire every `/s/` chunk older than the snapshot's version, dead or live.
+13. 651 index chunks of past model generations, 42.5 MB, sit on the store for good, and so do the 35 MB the snapshot already folds: `maintain` (`drive.js:1079-1094`) retires `/x` by retention, `/j` up to the oldest snapshot's version, and orphans under `/o` and `/t` — `/s`, `/f` and `/ocr` are outside its scope, by design not by omission. Nothing else deletes there. The same rule the journal has — every `/s/` chunk older than `.seek`'s version goes, dead or live — would close it; `/f/` and `/ocr/` have their own snapshots to anchor on.
 
 ## Decisions
 
