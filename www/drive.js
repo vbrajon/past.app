@@ -994,11 +994,12 @@ export const drive = {
     await each(keys, async (k, i) => { out[i] = [k, json.dec(await this.get(`/j/${k}`))] })
     return out
   },
-  // Drive state: .index + journal delta on top. Truth ALWAYS comes from the store;
-  // a client cache (other account, stale tab) must never seed compaction.
-  // `onPaint({ entries, trash, version })`: the device `cached` index at once, no network in the way; again
-  // with the records past it (one listing, before the index is asked for) when there are any; without a
-  // cache, the index once it is in. The store's own replay follows and is what returns.
+  // Drive state: .index + journal delta on top. Truth comes from the store; a client cache (other account, stale
+  // tab) must never seed compaction — unless it is the store's own replay: a cache younger than the retention holds
+  // every record `maintain` could have retired, so cache + the records past it IS the store's state, and .index
+  // (5 MB for 30k entries) stays where it is. `onPaint({ entries, trash, version })`: the device `cached` state at
+  // once, no network in the way; again with the records past it when there are any; without a cache, the index once
+  // it is in. The store's own replay is what returns.
   async loadDrive(onPaint, cached = null) {
     const st = { entries: {}, tomb: {}, shares: {}, trash: {}, devices: {}, maintAt: "" }
     const ms = (k) => Number(k.split("-")[0]) || 0
@@ -1012,6 +1013,12 @@ export const drive = {
       if (head.length) {
         for (const [k, rec] of head) { this.apply(view, rec, ms(k)); view.version = k }
         onPaint?.(view)
+      }
+      if (cached.tomb && cached.shares && cached.devices && ms(cached.version) > Date.now() - this.RETENTION / 2) {
+        Object.assign(st, { entries: { ...cached.entries }, trash: { ...cached.trash }, tomb: { ...cached.tomb }, shares: { ...cached.shares }, devices: { ...cached.devices }, maintAt: cached.maintAt || "" })
+        version = cached.version
+        for (const [k, rec] of head) { this.apply(st, rec, ms(k)); version = k }
+        return { ...st, version, delta: head.length, hadIndex: true }
       }
     }
     try {

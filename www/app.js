@@ -76,6 +76,7 @@ export const state = {
   app: routeApp(), // the URL names it; its module registers under that name
   path: routePath(),
   sel: "", // selected file id — wide Files preview pane
+  pick: null, // long-press selection: Set of keys — a file id ("a" or "a,b": a still with its Live clip), a folder "dir:/path"; null = not selecting
   palette: false,
   pq: null, // in-app header search: null = closed, string = open query
   query: "",
@@ -128,6 +129,7 @@ export function dispatch(a) {
       if (a.app && a.app !== state.app) { state.app = a.app; state.path = "/" } // the path is the app's own: another app starts at its root
       if (a.path != null) state.path = a.path
       state.sel = ""
+      state.pick = null
       state.palette = false
       state.sheet = null
       state.pq = null
@@ -148,12 +150,18 @@ export function dispatch(a) {
         state.path = "/"
       }
       state.sel = ""
+      state.pick = null
       state.palette = false
       break
     case "sel":
       // Selecting a file in a shallower column closes the deeper ones: the path becomes its folder.
       if (a.path != null) state.path = a.path
       state.sel = state.sel === a.id ? "" : (a.id || "")
+      break
+    case "pick":
+      // A key toggles; the set empties → the mode ends. A new Set each time: painters compare by identity.
+      if (a.off) { state.pick = null; break }
+      { const s = new Set(state.pick); s.has(a.key) ? s.delete(a.key) : s.add(a.key); state.pick = s.size ? s : null }
       break
     case "pq":
       state.pq = a.value
@@ -227,6 +235,8 @@ const ICONS = {
   download: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M8 11l4 4 4-4"/><path d="M5 15v3.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V15"/></svg>`,
   shared: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3.5 7a2 2 0 0 1 2-2h3.6a2 2 0 0 1 1.6.8l.9 1.2h6.9a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 16.5v-5M9.5 14l2.5-2.5 2.5 2.5" stroke-linecap="round"/></svg>`,
   trash: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.8 12.5h9.4L17.5 7M10 10.5v6M14 10.5v6"/></svg>`,
+  move: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7a2 2 0 0 1 2-2h3.6a2 2 0 0 1 1.6.8l.9 1.2h6.9a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M9 13.5h6M12.5 11l2.5 2.5-2.5 2.5"/></svg>`,
+  restore: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12a7.5 7.5 0 1 1 2.2 5.3"/><path d="M4.5 7v5h5"/></svg>`,
 }
 
 export function icon(name) { return ICONS[name] || ICONS.file }
@@ -316,6 +326,7 @@ function paintShell() {
       <div id="sheet"></div>`
   }
   if (state.app !== "photos") $app.classList.remove("away")
+  $app.classList.toggle("picking", !!state.pick)
   const busy = $app.querySelector(".busy")
   if (state.busy) { busy.hidden = false; busy.textContent = state.busy }
   else busy.hidden = true
@@ -332,6 +343,7 @@ function paintShell() {
     if (paint) paint(main)
     else main.innerHTML = `<div class="view" role="status"></div>`
   }
+  paintPicks()
   paintPalette($app.querySelector("#overlay"))
   paintSheet($app.querySelector("#sheet"))
   for (const a of Object.values(apps)) a.extra?.()
@@ -340,7 +352,18 @@ function paintShell() {
 // The header: Back, app + place, Search. Share lives in the palette.
 // The search bar: the field between its glyph and ✕ (clears, shown with text) + Cancel (leaves). `cls` names the field, `off`/`clear` the acts.
 export const searchBar = (cls, value, placeholder, off, clear) => `<div class="bar">${icon("search")}<input class="${cls}" type="search" placeholder="${placeholder}" autocomplete="off" value="${esc(value)}" /><span class="n"></span><button class="ghost clear" data-act="${clear}" aria-label="Clear">✕</button><button class="cancel" data-act="${off}">Cancel</button></div>`
+// Selecting: ✕ leaves, the count is the title, the acts on the right — what applies to every picked item at once.
+// The Trash restores or deletes for good; anywhere else shares, moves, trashes.
 function paintChrome(hdr) {
+  if (state.pick) {
+    hdr.className = "hdr"
+    const n = state.pick.size
+    const acts = inTrash()
+      ? `<button class="ghost" data-act="pick-restore" aria-label="Restore">${icon("restore")}</button><button class="ghost" data-act="pick-purge" aria-label="Delete permanently">${icon("trash")}</button>`
+      : `<button class="ghost" data-act="pick-share" aria-label="Share">${icon("share")}</button><button class="ghost" data-act="pick-move" aria-label="Move">${icon("move")}</button><button class="ghost" data-act="pick-rm" aria-label="Delete">${icon("trash")}</button>`
+    hdr.innerHTML = `<button class="ghost" data-act="pick-off" aria-label="Done">✕</button><div class="ttl"><span class="app">${n} selected</span></div><div class="acts">${acts}</div>`
+    return
+  }
   if (apps[state.app]?.chrome?.(hdr)) return
   hdr.className = "hdr"
   if (state.palette) { // open: the field covers the header, the hits fill the pane below (paintPalette)
@@ -358,6 +381,12 @@ function paintChrome(hdr) {
       <span class="place">${place}</span>
     </div>
     <div class="acts"><button class="ghost" data-act="search" aria-label="Search">${icon("search")}</button></div>`
+}
+// The picked rows and tiles wear their mark: set on the painted DOM here, and by rowHTML/tileHTML on what is painted
+// later (the gallery's virtual grid rebuilds tiles as it scrolls).
+export const picked = (key) => !!state.pick?.has(key)
+function paintPicks() {
+  for (const el of $app.querySelectorAll("[data-key]")) el.classList.toggle("picked", picked(el.dataset.key))
 }
 
 // The search pane: the same surface as the photo search (photos.js) — the field in the header, what it finds under it.
@@ -620,6 +649,16 @@ function sheetHTML(s) {
       <input id="sh-url" readonly value="${esc(drive.shareUrl(s.rec))}" />
       <div class="meta">${shareMeta(s.rec)}</div>
       <div class="row"><button class="go" data-act="share-copy">Copy</button>${navigator.share ? `<button class="go" data-act="share-native">Share…</button>` : ""}<button class="alt" data-act="sheet-off">Done</button></div>`
+  }
+  if (s.kind === "move") { // every folder of the drive but the ones on the move (and what is under them); a tap is the move
+    const moving = pickPaths().filter((p) => state.pick.has(`dir:${p}`))
+    const inside = (p) => moving.some((m) => p === m || p.startsWith(m + "/"))
+    const dirs = new Set(["/"])
+    for (const e of Object.values(owned)) { const segs = e.path.split("/").slice(1, -1); let acc = ""; for (const seg of segs) { acc += "/" + seg; dirs.add(acc) } }
+    const rows = [...dirs].filter((p) => !inside(p) && !(state.app === "files" && p === state.path)).sort()
+    return `<h2>Move ${state.pick.size === 1 ? esc(pickPaths()[0].split("/").pop()) : `${state.pick.size} items`} to</h2>
+      ${rows.map((p) => `<button class="row" data-act="move-to" data-path="${esc(p)}">${icon("folder")}<div class="body"><div class="name">${esc(p === "/" ? crumbs("/")[0].name : p.split("/").pop())}</div>${p === "/" ? "" : `<div class="meta">${esc(p)}</div>`}</div></button>`).join("")}
+      <div class="row"><button class="alt" data-act="sheet-off">Cancel</button></div>`
   }
   if (s.kind === "revert") {
     const recs = drive.revertRecords(owned, s.entries)
@@ -1649,6 +1688,7 @@ async function doDelete(ids) {
   const entries = { ...owned }
   applyRec(entries, rec)
   state.sel = ""
+  state.pick = null
   adopt(entries)
   dispatch({ type: "busy", text: `Moved to Trash` })
   setTimeout(() => dispatch({ type: "busy", text: "" }), 1500)
@@ -1666,6 +1706,69 @@ async function doRestore(id) {
   dispatch({ type: "sel", id })
 }
 
+// --- § selection: a long press (or ⌘-click) on a row or a tile picks it; the header then acts on the whole pick ---
+
+const inTrash = () => state.app === "files" && (state.path === "/Trash" || state.path.startsWith("/Trash/"))
+// Where a pick may start: my own live files and folders, the Trash — never a mount, a link, the past.
+const pickable = () => state.session === "unlocked" && !drive.link && !state.past && (state.app === "photos" || (state.app === "files" && (inTrash() || !readOnlyAt(state.path))))
+// The painted paths the pick names: a folder key is its path, a file key its entries' paths (a Live Photo is two).
+function pickPaths() {
+  const out = []
+  for (const k of state.pick) {
+    if (k.startsWith("dir:")) out.push(k.slice(4))
+    else for (const id of k.split(",")) if (state.entries[id]) out.push(state.entries[id].path)
+  }
+  return out
+}
+// The entry ids under the pick: files as they are, folders by everything painted under them.
+function pickIds() {
+  const out = []
+  for (const k of state.pick) {
+    if (!k.startsWith("dir:")) { for (const id of k.split(",")) if (state.entries[id]) out.push(id); continue }
+    const p = k.slice(4)
+    for (const [id, e] of Object.entries(state.entries)) if (e.path === p || e.path.startsWith(p + "/")) out.push(id)
+  }
+  return out
+}
+// Move = one mv record per picked path (a folder is one prefix rename; the objects stay where they are). Refused
+// whole when a name is already taken at the destination or a folder would move into itself: nothing half-moved.
+async function doMove(dest) {
+  const taken = new Set(Object.values(owned).map((e) => e.path))
+  const recs = []
+  for (const from of pickPaths()) {
+    const to = prefixOf(dest) + from.split("/").pop()
+    if (to === from) continue
+    if (dest === from || dest.startsWith(from + "/")) throw new Error(`Cannot move ${from.split("/").pop()} into itself`)
+    if (taken.has(to) || [...taken].some((p) => p.startsWith(to + "/"))) throw new Error(`Already there: ${to}`)
+    taken.add(to)
+    recs.push({ op: "mv", from, to })
+  }
+  dispatch({ type: "sheet", sheet: null })
+  if (!recs.length) { state.pick = null; render(); return }
+  dispatch({ type: "busy", text: "Moving…" })
+  try {
+    const entries = Object.fromEntries(Object.entries(owned).map(([id, e]) => [id, { ...e }])) // mv rewrites paths in place: never on the painted objects
+    for (const rec of recs) { await drive.journal(rec); applyRec(entries, rec) }
+    state.pick = null
+    adopt(entries)
+    dispatch({ type: "busy", text: `Moved to ${dest === "/" ? crumbs("/")[0].name : dest.split("/").pop()}` })
+    setTimeout(() => dispatch({ type: "busy", text: "" }), 1500)
+  } catch (e) { dispatch({ type: "busy", text: "" }); throw e }
+}
+// Restore, many at once: a put per trashed id (doRestore's record), one repaint, the Trash stays open.
+async function doRestoreAll(ids) {
+  const entries = { ...owned }
+  for (const id of ids) {
+    const { at, ...t } = trash[id]
+    const rec = { op: "put", id, ...t }
+    await drive.journal(rec)
+    applyRec(entries, rec)
+  }
+  state.pick = null
+  adopt(entries)
+  if (!Object.keys(trash).length) dispatch({ type: "go", app: "files", path: "/" })
+}
+
 // Delete permanently / Empty Trash: the entries leave the trash and their bytes go now (drive.purge).
 async function doPurge(ids) {
   const known = ids.filter((id) => trash[id]) // a stale palette (another device emptied it) names ids the trash lost
@@ -1678,6 +1781,7 @@ async function doPurge(ids) {
     const entries = { ...owned }
     applyRec(entries, rec)
     state.sel = ""
+    state.pick = null
     adopt(entries)
     if (!Object.keys(trash).length && state.path.startsWith("/Trash")) dispatch({ type: "go", app: "files", path: "/" })
   } finally { dispatch({ type: "busy", text: "" }) }
@@ -1685,12 +1789,13 @@ async function doPurge(ids) {
 
 // Index cache write: OPFS, not localStorage — a photo library's index passes WebKit's 5MB quota, and a silently
 // failed write leaves a stale cache that every boot repaints (folders picked since then pop in ~1s late, forever).
-// Carries the trash: the cached paint shows /Trash exactly when the store truth will.
+// The whole state — trash for the cached paint, tomb/shares/devices/maintAt so a young cache replays as the store's
+// own truth and .index stays on the store (drive.loadDrive).
 async function saveIndex(entries, version) {
   try {
     const f = await indexFile(true)
     const w = await f.createWritable()
-    await w.write(await drive.encrypt(await gzip(new TextEncoder().encode(JSON.stringify({ entries, trash, version })))))
+    await w.write(await drive.encrypt(await gzip(new TextEncoder().encode(JSON.stringify({ entries, trash, tomb: tombstones, shares, devices, maintAt, version })))))
     await w.close()
     catchup.saved = "saved"
   } catch (e) { catchup.saved = `write failed: ${e?.message || e}` } // a WebKit without createWritable would say so here, not boot "no cache" for ever in silence
@@ -2133,7 +2238,8 @@ function rowHTML(r, on) {
   const name = r.dir ? r.name.replace(/^./, (c) => c.toUpperCase()) : r.name
   const date = r.mtime ? new Date(r.mtime).toISOString().slice(0, 10) + " - " : ""
   const meta = date + (r.dir ? `${String(r.n).replace(/\B(?=(\d{3})+(?!\d))/g, ",")} item${r.n === 1 ? "" : "s"}` : pretty(r.size))
-  return `<button class="q-row${on ? " on" : ""}" data-dir="${r.dir ? "1" : "0"}" data-path="${esc(r.path || "")}" data-id="${esc(r.id || "")}" data-name="${esc(r.name)}" data-n="${r.n || 0}" data-size="${r.size || 0}">
+  const key = r.dir ? (r.mount || r.path === "/Trash" ? "" : `dir:${r.path}`) : r.id // a mount and the Trash itself are painted, never picked
+  return `<button class="q-row${on ? " on" : ""}${picked(key) ? " picked" : ""}" data-dir="${r.dir ? "1" : "0"}" data-path="${esc(r.path || "")}" data-id="${esc(r.id || "")}"${key ? ` data-key="${esc(key)}"` : ""} data-name="${esc(r.name)}" data-n="${r.n || 0}" data-size="${r.size || 0}">
     ${glyph(r)}
     <div class="body"><div class="name">${esc(name)}</div><div class="meta">${esc(meta)}</div></div>
     <div class="${r.dir ? "chev" : "chev off"}">›</div>
@@ -2419,14 +2525,45 @@ apps.files = {
 // --- § boot: events + entry — last, so every section is registered ---
 
 $app.addEventListener("click", (e) => {
+  if (held) { held = false; return } // the release of a long press: the hold already acted
   const t = e.target.closest("[data-act], .q-row, .crumb, .go, .alt")
-  if (t) onAct(t)
+  if (!t) return
+  // A row or a tile while selecting (or under ⌘/Ctrl) toggles its pick instead of opening.
+  if (t.dataset.key && pickable() && (state.pick || e.metaKey || e.ctrlKey)) { e.preventDefault(); dispatch({ type: "pick", key: t.dataset.key }); return }
+  onAct(t)
 })
+// Long press: a pointer held HOLD_MS on a row or a tile without drifting HOLD_PX starts the selection with it.
+// A drift is a scroll (the scroller's pointercancel ends it too); the context menu that would come with the hold is refused.
+// `held` marks the click its release raises (a touch may raise none: the next press clears it).
+const HOLD_MS = 450
+const HOLD_PX = 8
+let hold = null
+let held = false
+const holdOff = () => { if (hold) { clearTimeout(hold.t); hold = null } }
+$app.addEventListener("pointerdown", (e) => {
+  held = false
+  const t = e.target.closest("[data-key]")
+  if (!t || e.button !== 0 || !pickable()) return
+  holdOff()
+  hold = { x: e.clientX, y: e.clientY, t: setTimeout(() => { hold = null; held = true; dispatch({ type: "pick", key: t.dataset.key }) }, HOLD_MS) }
+})
+$app.addEventListener("pointermove", (e) => { if (hold && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > HOLD_PX) holdOff() })
+$app.addEventListener("pointerup", holdOff)
+$app.addEventListener("pointercancel", holdOff)
+$app.addEventListener("contextmenu", (e) => { if (e.target.closest("[data-key]") && pickable()) e.preventDefault() })
+
 
 // One action router for the app and the phone preview overlay (which lives outside #app).
 function onAct(t) {
   const act = t.dataset.act
   if (act) for (const a of Object.values(apps)) if (a.act?.(act, t)) return
+  if (act === "pick-off") { dispatch({ type: "pick", off: true }); return }
+  if (act === "pick-share") { dispatch({ type: "sheet", sheet: { kind: "share", src: { ids: pickIds() } } }); return }
+  if (act === "pick-move") { dispatch({ type: "sheet", sheet: { kind: "move" } }); return }
+  if (act === "move-to") { doMove(t.dataset.path).catch((e) => alert(e.message)); return }
+  if (act === "pick-rm") { doDelete(pickIds()).catch((e) => alert(e.message)); return }
+  if (act === "pick-restore") { doRestoreAll(pickIds()).catch((e) => alert(e.message)); return }
+  if (act === "pick-purge") { doPurge(pickIds()).catch((e) => alert(e.message)); return }
   if (act === "unlock") { doUnlock(); return }
   if (act === "recover") { doRecover(); return }
   if (act === "recovery") {
@@ -2583,6 +2720,7 @@ window.addEventListener("keydown", (e) => {
   if (document.querySelector(".lightbox.photo")) closePhoto()
   else if (state.palette) dispatch({ type: "palette", open: false })
   else if (state.sheet) dispatch({ type: "sheet", sheet: null })
+  else if (state.pick) dispatch({ type: "pick", off: true })
   else apps[state.app]?.escape?.()
 })
 addEventListener("popstate", () => {
