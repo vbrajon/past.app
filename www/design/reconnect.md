@@ -132,7 +132,8 @@ All from the page, the `catchup` counters (app.js), kept for the session. Run 1 
 | Metric | Run 1 | Run 2 | Target |
 |---|---|---|---|
 | Unlock → paint, cold | 2.8 s | 1.5 s | ≤ 3 s |
-| Unlock → paint, cached (run A) | — | 131 ms | ≤ 100 ms |
+| Unlock → paint, cached (run A, Mac) | — | 131 ms | ≤ 100 ms |
+| Unlock → paint, cached, iPhone 15 Plus (owner's readings) | 9.9 s: decrypt 9.4 s — the Cache API opening on 14k thumbs, with or without an index cache | < 0.5 s, of which unlock (Face ID, keychain) 0.4 s — boot index in OPFS, no Cache API call before the paint, gzip + batched decrypt | ≤ 100 ms after unlock ✓ |
 | Journal converged, cached (run A) | — | 3.9 s, `.index` 4.9 MB re-read | < 1 s, delta only |
 | Fetch rate | 14/s, 4 in flight | 35/s, 4 in flight | ≥ 40/s |
 | Fetch, this library | ~15 min, 330 MB (extrapolated) | 5 min 57, 307 MB, 12,563 | ≤ 5 min |
