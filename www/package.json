@@ -2,7 +2,7 @@
   "name": "pastapp",
   "version": "0.1.0",
   "description": "Past from the terminal: login, ls, get, export, mount (Finder, Explorer, Files), and `serve` for your own disk. The drive stays end-to-end encrypted; the code from Devices › Add a computer opens it.",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "bin": { "past": "cli/past.ts" },
   "files": ["cli", "server", "apps", "drive.js", "index.html", "app.js", "app.css", "icon.svg", "mp4.js", "video.js", "embed.js", "sw.js", "!**/*.test.ts", "!**/*.test.js"],

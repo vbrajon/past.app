@@ -2,7 +2,7 @@
 
 Files, end-to-end encrypted, synced.
 
-Pitch: Your files, safe, synced on every device. Camera roll uploads, folder back-up, free-up, on native file picker. Unlock with Touch or Face ID. Open-source and self-hostable.
+Pitch: Your files, safe, synced on every device. Camera roll uploads, folder back-up, free-up, on native file picker. Unlock with Touch or Face ID. Open-source (AGPL-3.0) and self-hostable.
 
 Features: Storage, Encryption, Sync, Mount, Apps
 
@@ -43,7 +43,7 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - --- SITE ---
 - [x] **SITE-01** - Landing page, pricing, demo
 - [x] **SITE-02** - Ideas, votes
-- [ ] **SITE-03** - Company, Legal, Terms, OSS Licence
+- [ ] **SITE-03** - Company, Legal, Terms; licence AGPL-3.0
 
 ## Decisions
 
@@ -58,6 +58,7 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - **HOST** - Hosting stays optional; grow boxes before moving accounts.
 - **HOST** - The DO keeps what changes: passkeys, recovery, enrolment, shares, writes.
 - **HOST** - The worker answers what repeats: pages, `/ls`, `/sign` in batches of 512 and `/o`.
+- **SITE** - AGPL-3.0: anyone self-hosts; a hosted fork publishes its changes. The name and the logo are not licensed.
 
 ## Options
 
