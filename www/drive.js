@@ -921,6 +921,8 @@ export const drive = {
   // Record a mutation: { op: "put"|"rm"|"purge"|"mv"|"meta"|"share"|"unshare"|"follow"|"unfollow", ... } —
   // rm takes id or ids[] (live → trash), purge takes ids[] (trash → gone), mv is a prefix rename { from, to }
   // (objects stay put, only paths change), meta patches entries (`m`) and device rows (`d`: whole row, last wins).
+  // No new op: sw.js is stale-while-revalidate, so the first boot after a deploy runs the old build, whose apply
+  // lands an unknown op as an entry and compacts it into the shared index. Extend `meta` instead.
   // Timestamped key (fixed-width ms → lexicographic order = time order).
   async journal(record) {
     const key = `${Date.now()}-${hex(crypto.getRandomValues(new Uint8Array(3)))}`
