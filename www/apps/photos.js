@@ -855,34 +855,34 @@ const seekReady = import("./seek.js").then((m) => {
     const N = (x) => x.toLocaleString()
     let stills = 0, clips = 0, live = 0, ph = 0
     for (const p of items) { if (p.video) clips++; else stills++; if (p.live) live++; if (p.ph) ph++ }
-    const library = { name: "Library", meta: `${N(stills)} photos · ${N(live)} Live Photos · ${N(clips)} videos` }
-    const blurs = { name: "Blurs", meta: ph < items.length ? `${N(items.length - ph)} left · gray until a thumbnail is made` : "Every photo has one" }
+    const library = { name: "Library", meta: `${N(stills)} photos${live ? ` · ${N(live)} Live` : ""} · ${N(clips)} videos` }
+    const blurs = { name: "Blurs", meta: ph < items.length ? `${N(items.length - ph)} left` : "All made" }
     // The thumbnails: on the store, on this device (the fast gallery — counted at the last count, plus what landed since),
-    // still to make here from the originals — and the ones this device tried and could not, by name and reason.
+    // still to make here from the originals — and how many this device tried and could not.
     const here = cached ? Math.min(cached.store, cached.here + catchup.fetch.n - cached.fetched) : 0
-    const failed = cached?.failed.length ? ` · ${N(cached.failed.length)} cannot be made here: ${cached.failed.slice(0, 3).join(", ")}${cached.failed.length > 3 ? "…" : ""}` : ""
-    const held = cached ? `${N(here)} on this device, ${pretty(cached.bytes)}` : ""
+    const failed = cached?.failed.length ? ` · ${N(cached.failed.length)} failed` : ""
+    const held = cached ? `${N(here)} here, ${pretty(cached.bytes)}` : ""
     const thumbs = !cached ? { name: "Thumbnails", meta: "Counting…" }
-      : backfillBusy && mint.total ? { name: "Thumbnails", meta: `Making ${N(mint.done)} of ${N(mint.total)} from the originals${catchup.make.failed ? ` · ${N(catchup.make.failed)} failed` : ""} · ${held}` }
+      : backfillBusy && mint.total ? { name: "Thumbnails", meta: `Making ${N(mint.done)} of ${N(mint.total)}${catchup.make.failed ? ` · ${N(catchup.make.failed)} failed` : ""}` }
       : thumbsFetching() ? { name: "Thumbnails", meta: `Fetching ${N(cached.store - here)} · ${held}` }
-      : here < cached.store ? { name: "Thumbnails", meta: `${N(cached.store - here)} left to fetch${cached.toMake ? `, ${N(cached.toMake)} to make` : ""} · ${held}${failed}`, act: "thumbs-warm", label: "Fetch now" }
-      : cached.toMake ? { name: "Thumbnails", meta: `${N(cached.toMake)} left to make · up to ${pretty(cached.makeBytes)} to read from the originals · ${held}${failed}`, act: "thumbs-mint", label: "Make now" }
-      : { name: "Thumbnails", meta: `Every thumbnail here · ${held}${failed}` }
-    const n = seekPending(), idx = `${N(stills - n)} indexed`
-    const indexes = !seek.enabled() ? { name: "Indexes", meta: "Off. One-time model download; indexing runs on this device. Dates, cameras and places search without it.", act: "seek-on", label: "Enable" }
-      : seek.paused() ? { name: "Indexes", meta: `${N(n)} left · paused · ${idx}`, act: "seek-resume", label: "Resume" }
-      : drive.nativeKind() === "ios" && n ? { name: "Indexes", meta: `${N(n)} left · on the charger, or now · ${idx}`, act: "seek-index-now", label: "Index now" }
-      : n && seek.builds() ? { name: "Indexes", meta: `${N(n)} left · ${/^indexing|^reading text/.test(seek.state) ? "indexing" : "after the thumbnails"} · ${idx}`, act: "seek-pause", label: "Pause" }
-      : { name: "Indexes", meta: n ? `${N(n)} left · waiting for a device that indexes · ${idx}` : `Every photo indexed · ${idx}` }
+      : here < cached.store ? { name: "Thumbnails", meta: `${N(cached.store - here)} to fetch${cached.toMake ? `, ${N(cached.toMake)} to make` : ""} · ${held}`, act: "thumbs-warm", label: "Fetch now" }
+      : cached.toMake ? { name: "Thumbnails", meta: `${N(cached.toMake)} to make, ${pretty(cached.makeBytes)} to read${failed}`, act: "thumbs-mint", label: "Make now" }
+      : { name: "Thumbnails", meta: `All here · ${N(here)}, ${pretty(cached.bytes)}${failed}` }
+    const n = seekPending()
+    const indexes = !seek.enabled() ? { name: "Indexes", meta: "Off · dates and places still search", act: "seek-on", label: "Enable" }
+      : seek.paused() ? { name: "Indexes", meta: `${N(n)} left · paused`, act: "seek-resume", label: "Resume" }
+      : drive.nativeKind() === "ios" && n ? { name: "Indexes", meta: `${N(n)} left · on the charger`, act: "seek-index-now", label: "Index now" }
+      : n && seek.builds() ? { name: "Indexes", meta: `${N(n)} left · ${/^indexing|^reading text/.test(seek.state) ? "indexing" : "after thumbnails"}`, act: "seek-pause", label: "Pause" }
+      : { name: "Indexes", meta: n ? `${N(n)} left · needs an indexing device` : `All indexed · ${N(stills)}` }
     // Cold: on the disk, not in RAM (the first query pays the load). Warm: loaded, a query answers at once. Active: at work.
     const busy = /downloading|compiling|warming/.test(seek.state)
-    const parts = installed ? [installed.text && "text model", installed.vocab && "vocabulary", installed.vision && "photo model"].filter(Boolean).join(", ") : ""
+    const parts = installed ? [installed.text && "text", installed.vocab && "vocabulary", installed.vision && "vision"].filter(Boolean).join(", ") : ""
     const model = !seek.enabled() ? null
       : !installed ? { name: "Model", meta: "Looking…" }
       : busy ? { name: "Model", meta: `Active · ${seek.state}` }
-      : !(installed.text && installed.vocab) ? { name: "Model", meta: `Not downloaded: ${["text model", "vocabulary"].filter((_, i) => !(i ? installed.vocab : installed.text)).join(" and ")} — the first search fetches them (~280 MB), or now`, act: "seek-warm", label: "Download" }
-      : seek.warm() ? { name: "Model", meta: `Warm · ${parts} loaded, ~280 MB on this device; a search answers at once` }
-      : { name: "Model", meta: `Cold · ${parts} on this device, ~280 MB; the first search loads them`, act: "seek-warm", label: "Warm up" }
+      : !(installed.text && installed.vocab) ? { name: "Model", meta: "Not downloaded · ~280 MB", act: "seek-warm", label: "Download" }
+      : seek.warm() ? { name: "Model", meta: `Warm · ${parts}` }
+      : { name: "Model", meta: `Cold · ${parts}`, act: "seek-warm", label: "Warm up" }
     if (seek.enabled() && !installed) seek.installed().then(installedNow)
     if (!cached) countCached()
     return { title: "Photos", app: "photos", rows: [library, blurs, thumbs, indexes, model].filter(Boolean) }

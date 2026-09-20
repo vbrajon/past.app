@@ -8,7 +8,8 @@ import { backup, bgOn, catchup, clock, contributions, diag, dispatch, esc, opene
 
 const N = (n) => n.toLocaleString()
 export const rowHTML = (r) => `<div class="row"><div class="body"><div class="name">${esc(r.name)}</div>${r.meta ? `<div class="meta"${r.id ? ` id="${r.id}"` : ""}>${esc(r.meta)}</div>` : ""}</div>${r.act ? `<button class="alt" data-act="${esc(r.act)}"${r.data ? Object.entries(r.data).map(([k, v]) => ` data-${k}="${esc(String(v))}"`).join("") : ""}>${esc(r.label)}</button>` : ""}</div>`
-export const section = (s) => s?.rows.length ? `<div class="section"${s.app ? ` data-app="${s.app}"` : ""}><h2>${esc(s.title)}</h2>${s.rows.map(rowHTML).join("")}</div>` : ""
+// A meta is one line, cut with an ellipsis; a section with `wrap` (Debug, the crash log) lets it run on.
+export const section = (s) => s?.rows.length ? `<div class="section${s.wrap ? " wrap" : ""}"${s.app ? ` data-app="${s.app}"` : ""}><h2>${esc(s.title)}</h2>${s.rows.map(rowHTML).join("")}</div>` : ""
 const allPages = () => Object.assign({}, pages, ...contributions("pages"), own)
 
 // --- this device: what it is doing now, and how it died ---
@@ -37,14 +38,12 @@ const loadText = (r) => {
   if (!r) return "Measuring…"
   if (r.error) return r.error
   const parts = []
-  if (r.cpu?.app != null) parts.push(`CPU ${r.cpu.app} % this app${r.cpu.device != null ? `, ${r.cpu.device} % the device` : ""} (${r.cpu.cores} cores)`)
-  else if (r.cpu?.cores) parts.push(`${r.cpu.cores} cores; a browser does not tell its CPU share`)
-  if (r.ram?.app != null) parts.push(shell() ? `RAM ${r.ram.app} MB here, ${r.ram.available} MB still allowed, ${(r.ram.device / 1024).toFixed(1)} GB in the phone — the page's own process is not counted` : `JS heap ${r.ram.app} MB${r.ram.device ? ` of ${(r.ram.device / 1024).toFixed(0)} GB` : ""}`)
-  else if (!shell()) parts.push("RAM: not told by this browser")
+  if (r.cpu?.app != null) parts.push(`CPU ${r.cpu.app} % app${r.cpu.device != null ? `, ${r.cpu.device} % device` : ""}`)
+  else if (r.cpu?.cores) parts.push(`${r.cpu.cores} cores`)
+  if (r.ram?.app != null) parts.push(shell() ? `RAM ${r.ram.app} MB, ${r.ram.available} MB left` : `heap ${r.ram.app} MB${r.ram.device ? ` of ${(r.ram.device / 1024).toFixed(0)} GB` : ""}`)
   const gpu = r.metrics?.gpuMetrics?.cumulativeGPUTime
-  if (gpu) parts.push(`GPU ${gpu} over the last day (MetricKit)`)
-  else if (shell()) parts.push("GPU: only MetricKit's daily figure, none received yet")
-  if (r.thermal) parts.push(`thermal ${r.thermal}${r.lowPower ? ", low power mode" : ""}`)
+  if (gpu) parts.push(`GPU ${gpu} today`)
+  if (r.thermal) parts.push(`${r.thermal}${r.lowPower ? ", low power" : ""}`)
   return parts.join(" · ")
 }
 // The catch-up since the drive opened: the open in phases, the thumbnails fetched, the originals read, what the mint
@@ -52,8 +51,8 @@ const loadText = (r) => {
 const catchupText = () => {
   const c = catchup, parts = []
   if (c.paintAt) parts.push(openedText())
-  if (c.fetch.n) parts.push(`${N(c.fetch.n)} thumbnails fetched, ${pretty(c.fetch.bytes)}${c.fetch.end ? ` in ${clock(c.fetch.end - c.fetch.at)}` : ", fetching"}`)
-  if (c.originals.n) parts.push(`${N(c.originals.n)} reads of originals, ${pretty(c.originals.bytes)}`)
+  if (c.fetch.n) parts.push(`${N(c.fetch.n)} thumbs, ${pretty(c.fetch.bytes)}${c.fetch.end ? ` in ${clock(c.fetch.end - c.fetch.at)}` : ", fetching"}`)
+  if (c.originals.n) parts.push(`${N(c.originals.n)} originals, ${pretty(c.originals.bytes)}`)
   if (c.make.at) parts.push(`${N(c.make.made)} made, ${N(c.make.failed)} failed${c.make.end ? ` in ${clock(c.make.end - c.make.at)}` : ", making"}`)
   return parts.join(" · ") || "Nothing yet"
 }
@@ -74,11 +73,11 @@ const crashesText = (r) => {
   if (!r) return "Reading…"
   const deaths = foregroundDeaths(r.log || [])
   const bits = []
-  if (r.crashes.length) bits.push(`${r.crashes.length} from MetricKit, last ${when(r.crashes[0].at)}`)
-  if (deaths.length) bits.push(`${deaths.length} run${deaths.length > 1 ? "s" : ""} ended on screen, last: ${deaths[deaths.length - 1].slice(0, 80)}`)
+  if (r.crashes.length) bits.push(`${r.crashes.length} crash${r.crashes.length > 1 ? "es" : ""}, last ${when(r.crashes[0].at)}`)
+  if (deaths.length) bits.push(`${deaths.length} died on screen`)
   const gone = (r.log || []).filter((l) => / webcontent gone /.test(l)).length
-  if (gone) bits.push(`the page's process was reclaimed ${gone}×`)
-  return bits.join(" · ") || (shell() ? "None recorded; MetricKit hands a crash over at the next launch" : "The page's own errors and boots")
+  if (gone) bits.push(`reclaimed ${gone}×`)
+  return bits.join(" · ") || (shell() ? "None · MetricKit reports at the next launch" : "Page errors and boots")
 }
 const own = {
   crashes: {
@@ -89,10 +88,10 @@ const own = {
       const exits = r.metrics?.applicationExitMetrics
       const exitRow = (name, d) => d ? { name, meta: Object.entries(d).filter(([, n]) => n).map(([k, n]) => `${k.replace(/^cumulative|ExitCount$/g, "")} ${n}`).join(" · ") || "none" } : null
       return [
-        section({ title: "Crashes and hangs", rows: r.crashes.map((c, i) => ({ name: crashLine(c), meta: `${c.diagnosticMetaData?.appVersion ?? ""} (${c.diagnosticMetaData?.appBuildVersion ?? ""}) · iOS ${c.diagnosticMetaData?.osVersion ?? ""} · ${c.diagnosticMetaData?.deviceType ?? ""}`, act: "copy-crash", label: "Copy", data: { i } })) }),
-        section({ title: "Runs that ended on screen", rows: foregroundDeaths(r.log || []).reverse().map((l) => ({ name: l.split(" ").slice(1).join(" "), meta: when(l.split(" ")[0]) })) }),
-        section({ title: "Exits, last day (MetricKit)", rows: exits ? [exitRow("In the foreground", exits.foregroundExitData), exitRow("In the background", exits.backgroundExitData)].filter(Boolean) : [] }),
-        `<div class="section"><h2>Log</h2><div class="row"><div class="meta">${esc(r.error || "Newest first. The shell's lines and the page's; a run that ends without \"scene background\" died on screen.")}</div><button class="alt" data-act="copy-diag">Copy everything</button></div><pre class="diag">${esc((r.log || []).slice().reverse().join("\n") || "Nothing yet.")}</pre></div>`,
+        section({ title: "Crashes and hangs", wrap: true, rows: r.crashes.map((c, i) => ({ name: crashLine(c), meta: `${c.diagnosticMetaData?.appVersion ?? ""} (${c.diagnosticMetaData?.appBuildVersion ?? ""}) · iOS ${c.diagnosticMetaData?.osVersion ?? ""} · ${c.diagnosticMetaData?.deviceType ?? ""}`, act: "copy-crash", label: "Copy", data: { i } })) }),
+        section({ title: "Died on screen", wrap: true, rows: foregroundDeaths(r.log || []).reverse().map((l) => ({ name: l.split(" ").slice(1).join(" "), meta: when(l.split(" ")[0]) })) }),
+        section({ title: "Exits, last day", wrap: true, rows: exits ? [exitRow("Foreground", exits.foregroundExitData), exitRow("Background", exits.backgroundExitData)].filter(Boolean) : [] }),
+        `<div class="section wrap"><h2>Log</h2><div class="row"><div class="meta">${esc(r.error || "Newest first · shell and page")}</div><button class="alt" data-act="copy-diag">Copy all</button></div><pre class="diag">${esc((r.log || []).slice().reverse().join("\n") || "Nothing yet.")}</pre></div>`,
       ].join("")
     },
     fill(main) { readReport().then(() => { if (state.app === "settings" && state.path === "/crashes") main.innerHTML = `<div class="view settings">${own.crashes.html()}</div>` }) }, // as of now: what is in hand painted first
@@ -108,7 +107,7 @@ setInterval(() => {
 let storage = 0
 const cacheText = () => {
   const pinned = pins()
-  return [storage ? `${pretty(storage)} on this device` : "Files opened here stay on the device", pinned.length ? `kept offline: ${pinned.join(", ")}` : ""].filter(Boolean).join(" · ")
+  return [storage ? pretty(storage) : "Nothing yet", pinned.length ? `offline: ${pinned.map((p) => p.split("/").pop()).join(", ")}` : ""].filter(Boolean).join(" · ")
 }
 
 // The screen, as data: sections of rows. What a device has no part in (photos, a shell's folders) is not a row.
@@ -121,22 +120,22 @@ function model() {
   return [
     { title: "Drive", rows: [
       { name: location.host + BASE, meta: `${pretty(Object.values(owned).reduce((n, e) => n + (e.size || 0), 0))} · ${N(Object.keys(owned).length)} files`, act: "logout", label: "Log out" },
-      ...(folders ? [{ name: "Backup", meta: [`${folders} synced folder${folders === 1 ? "" : "s"}${photos ? " (photos among them)" : ""}`, backup.at ? (backup.left ? `${N(backup.left)} files left` : "every file on the drive") : ""].filter(Boolean).join(" · "), act: "backup", label: "Back up" }] : []),
-      ...(photos ? [{ name: "Free up", meta: backup.at ? `${N(backup.total - backup.left)} photos on the phone and on the drive` : "Photos safely on the drive leave the phone — verified first, one by one", act: "freeup", label: "Free up" }] : []),
+      ...(folders ? [{ name: "Backup", meta: `${folders} folder${folders === 1 ? "" : "s"}${backup.at ? ` · ${backup.left ? `${N(backup.left)} left` : "up to date"}` : ""}`, act: "backup", label: "Back up" }] : []),
+      ...(photos ? [{ name: "Free up", meta: backup.at ? `${N(backup.total - backup.left)} photos on the drive` : "Backed-up photos leave the phone", act: "freeup", label: "Free up" }] : []),
     ] },
     { title: "More", rows: ["members", "devices", "shares", "activity"].map(page).filter(Boolean) },
     { title: "Advanced", rows: [
       ...(isShell ? [
-        { name: "Sync folders", meta: trees.length ? trees.map((t) => t.name).join(", ") : "A folder on this device mirrored into the drive", act: "sync-folder", label: "Add" },
-        { name: "Background backup", meta: bgOn ? "On: the phone works on the charger, unlocked or not" : "Off: nothing runs unless the app is open", act: "background", label: bgOn ? "Turn off" : "Turn on" },
+        { name: "Sync folders", meta: trees.length ? trees.map((t) => t.name).join(", ") : "A folder mirrored into the drive", act: "sync-folder", label: "Add" },
+        { name: "Background backup", meta: bgOn ? "On · charger, app closed" : "Off · app open only", act: "background", label: bgOn ? "Turn off" : "Turn on" },
       ] : []),
-      ...(photos ? [{ name: "Free up frequency", meta: "Monthly: photos older than 30 days, on the first open of the month" }] : []),
+      ...(photos ? [{ name: "Free up frequency", meta: "Monthly · photos older than 30 days" }] : []),
       { name: "Cache", meta: cacheText(), id: "cache", act: "clear-data", label: "Clear" },
-      { name: "Trash", meta: trashed ? `${N(trashed)} item${trashed === 1 ? "" : "s"}, kept 30 days` : "Empty", act: trashed ? "empty-trash" : "", label: "Empty trash" },
+      { name: "Trash", meta: trashed ? `${N(trashed)} item${trashed === 1 ? "" : "s"} · 30 days` : "Empty", act: trashed ? "empty-trash" : "", label: "Empty trash" },
       ...(takeout ? [{ name: "Takeout", meta: takeout.meta(), act: "takeout-pick", label: "Import zip" }] : []),
     ] },
     ...contributions("settings"),
-    { title: "Debug", rows: [
+    { title: "Debug", wrap: true, rows: [
       { name: "Metrics", meta: loadText(Date.now() - reportAt < 5000 ? report : null), id: "load" },
       { name: "Timings", meta: catchupText(), id: "catchup" },
       { name: "Crashes", meta: crashesText(Date.now() - reportAt < 5000 ? report : null), id: "crashes", act: "page-crashes", label: "Open" },
