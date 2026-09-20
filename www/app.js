@@ -1193,6 +1193,7 @@ async function warmAll(list) {
   return cold.filter((p) => !warmed.has(p.o)).length
 }
 export const thumbsWarm = () => thumbsAllHere // every stored thumb is on this device — never true between two tries of the pass
+export const thumbsFetching = () => !!warming // a pass is on the line now: Settings shows it instead of offering one
 // The blur placeholder from thumb bytes already in hand: one 8 px decode, journalled in batch.
 async function stagePh(p, bytes) {
   if (!p?.id || p.ph) return
@@ -2838,11 +2839,13 @@ void start()
 // Offline shell (sw.js): once installed, the page and its modules come from the device. Resolves under <base>,
 // one worker per account. The iOS shell lists past.app as app-bound (WKAppBoundDomains), so it has one too.
 if (!framed) navigator.serviceWorker?.register("sw.js").catch(() => {})
-// A deploy (sw.js saw a script change): reload as soon as nothing is being written — never under an upload or a backup.
+// A deploy (sw.js saw a script change): reload once the page is off screen and nothing is being written — never under
+// the user's eyes (a reload means Face ID again on a phone), never under an upload or a backup. Else at the next launch.
 navigator.serviceWorker?.addEventListener("message", (e) => {
   if (e.data?.type !== "update") return
-  const when = () => { if (state.busy || syncBusy) setTimeout(when, 5000); else location.reload() }
+  const when = () => { if (document.hidden && !state.busy && !syncBusy) location.reload() }
   when()
+  document.addEventListener("visibilitychange", when)
 })
 // A module script runs while readyState is already "interactive": a microtask here would settle
 // before apps/photos.js registered, and /photos would fall back to Files. DOMContentLoaded is the
