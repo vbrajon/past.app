@@ -1982,8 +1982,11 @@ async function syncTick(force = false) {
   pinTick().catch(() => {})
 }
 // Writes waiting for the network, shown in the pill while nothing else is: the user knows the drive holds them.
+let queueOpened = false // the first queue.size() is the session's first Cache API open: what it costs is logged once
 async function queued() {
+  const t = performance.now()
   const n = await drive.queue.size().catch(() => 0)
+  if (!queueOpened) { queueOpened = true; diag.note(`queue open ${clock(performance.now() - t)} (first Cache API open)`) }
   const text = n ? `${n} change${n === 1 ? "" : "s"} waiting for the network` : ""
   if (state.busy === text || (state.busy && !/waiting for the network$/.test(state.busy))) return
   dispatch({ type: "busy", text })
