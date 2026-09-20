@@ -39,8 +39,9 @@ Runs: `past.app/vbrajon`, Brave 2026-09 headless on an M4 Pro, recovery code, pa
 
 ### Search (run B: Photo search enabled on that device)
 
-20. The store already held an index from the iPhone: 1,069 `/s/` chunks 77 MB, 204 `/f/` 4 MB, 314 `/ocr/` 1 MB. Enabling did not load it: `kickSeek` waits for the mint (`photos.js:919`), hours away. The row said "22,774 to index" beside 77 MB of vectors nobody read.
-21. A query loaded it: `/o/.seek` snapshot **29.5 MB in 5 s**, 40 delta chunks 3.7 MB in 10 s, `.seek-ocr` 0.6 MB. Coverage: 12,882 left of 22,774 — the phone had indexed 43 %. Then the text tower, **~280 MB, ~100 s** (the worker's fetch: not in the page's resource timing). "sunset" answered 56 hits at ~110 s. Renderer heap peaked 706 MB during the load.
+20. The store already held an index from the iPhone: 1,069 `/s/` chunks 77 MB, 204 `/f/` 4 MB, 314 `/ocr/` 1 MB. Enabling did not load it: `kickSeek` waits for the mint (`photos.js:919`), hours away. The row said "22,774 to index" beside the vectors nobody read.
+21. A query loaded it: `/o/.seek` snapshot **29.5 MB in 5 s** (11,888 ids, current header), delta chunks 3.7 MB in 10 s, `.seek-ocr` 0.6 MB. Coverage: 12,882 left of 22,774 — 9,892 gallery images adopted, the phone had indexed 43 %. Then the text tower, **~280 MB, ~100 s** (the worker's fetch: not in the page's resource timing). "sunset" answered 56 hits at ~110 s. Renderer heap peaked 706 MB during the load.
+21b. Of the 1,069 chunks, read by hand: **651 (42.5 MB, Aug 27 – Sep 5) are older generations** — `siglip2-…-224` model, then 384 without `vis` — and `unpackIndex` refuses them (`seek.js:125`), rightly. 418 (35 MB) are current and folded in the snapshot. Nothing reads the dead ones after a snapshot exists (1 chunk newer than it, 0.1 MB), so they cost storage, not time: 42.5 MB maintenance could retire.
 22. Settings › Search model kept saying "Not downloaded" after the download: the row is filled once, at paint.
 23. Making the index on the web waits for the mint, so it was not measured here; the iPhone makes it natively on the charger. Device storage after both runs: 1,629 MB — thumbs ~340 MB, model ~280 MB, index ~35 MB; the rest is not accounted for.
 
@@ -109,6 +110,7 @@ Principle: the drive opens in one screen; the device catches up behind it, in th
 10. Enabling search loads nothing: 77 MB of vectors on the store, "22,774 to index", until the mint ends or a query is typed. Search model row stale after the download.
 11. A returning device re-reads `.index` (4.9 MB, 1.2 s) after every compaction; a busy mint compacts often. The cache painted first, so it costs bytes, not time.
 12. 1.6 GB on the device after two runs; thumbs, model and index account for ~650 MB. The rest is unexplained.
+13. 651 index chunks of past model generations, 42.5 MB, sit on the store for good: nothing reads them, nothing deletes them. Maintenance could retire every `/s/` chunk older than the snapshot's version, dead or live.
 
 ## Decisions
 
