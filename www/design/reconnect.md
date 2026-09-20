@@ -78,8 +78,8 @@ Principle: the drive opens in one screen; the device catches up behind it, in th
 
 ### Gallery while catching up
 
-- **Empty tile** · A flat tile in the month's tint, never blank. Blur once the mint stages `ph`.
-- **On demand** · The viewport still mints what it shows, HEIC included.
+- **Empty tile** · Already a flat tile in the tint of its id (`app.css:125-128`), blur once the mint stages `ph`. Nothing to build.
+- **On demand** · The viewport mints what it shows, HEIC included; on a phone four originals in flight, so the first tiles land in seconds (`photos.js`, `MAKE_PAR`). The background mint yields to tiles on screen before they are queued.
 
 ### Made once, where the bytes are
 
@@ -104,7 +104,7 @@ Principle: the drive opens in one screen; the device catches up behind it, in th
 4. HEIC without a `thmb` item: 11 of 80 sampled (14 %), Portrait and depth captures, tile grids. On Chromium the whole file is read (1.3 MB average) and fails. Failures live in RAM: read again on every open of every Chromium device. A fail-fast learnt from the first failing file was tried and withdrawn: a corrupt file on Safari would refuse every later one. Needs a known-valid probe, or the journaled failure memory below.
 5. Settings row is a sentence with file names and decoder strings; the act duplicates running work.
 6. Pill: raw counter, resets per pass, covers a row. The fetch pass has no pill at all: six minutes of network with no word.
-7. Blank tiles for thumbless entries.
+7. ~~Blank tiles for thumbless entries~~ · Wrong: tiles are tinted. What is slow is the on-demand read of a whole original per visible tile on a phone — capped at four in flight, shipped.
 8. Ghost entries: 404 for ever, no act.
 9. `/ls /t` every 10 s while busy, 1 s and 346 KB each; grows with the library.
 10. Enabling search loads nothing: 77 MB of vectors on the store, "22,774 to index", until the mint ends or a query is typed. Search model row stale after the download.
