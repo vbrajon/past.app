@@ -68,18 +68,13 @@ async function page(e) {
   catch { return (await kept()) ?? Response.error() }
 }
 
-// Stale-while-revalidate, with one exception: when the network brings a script that differs from the one just served
-// (a deploy), every open page reloads once, now — not at its next launch. Byte length and ETag tell them apart.
-const same = (a, b) => (a.headers.get("etag") && b.headers.get("etag")) ? a.headers.get("etag") === b.headers.get("etag") : a.headers.get("content-length") === b.headers.get("content-length")
-let told = false // a deploy touches several scripts at once: one word for the burst, not one per file
+// Stale-while-revalidate: served at once, refreshed behind, the next launch carries what this one fetched. No reload
+// on a deploy: on a phone a reload is Face ID again, and the shell already reloads after a stay in the background.
 async function asset(e) {
   const url = e.request.url
   const hit = await db.get(url).catch(() => null)
   const net = fetch(e.request).then(async (res) => {
-    if (res.ok && !res.redirected) {
-      await db.put(url, res.clone())
-      if (hit && !told && /\.js$/.test(new URL(url).pathname) && !same(hit, res)) { told = true; for (const c of await self.clients.matchAll({ type: "window" })) c.postMessage({ type: "update" }) } // the page reloads once nothing is being written (app.js)
-    }
+    if (res.ok && !res.redirected) await db.put(url, res.clone())
     return res
   })
   if (!hit) return net
