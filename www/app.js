@@ -590,12 +590,6 @@ async function boot() {
   // Same (non-empty) version as painted: keep object identity (thumb blob URLs live on).
   adopt(painted && painted === res.version ? owned : res.entries)
   void saveIndex(owned, res.version)
-  // Other accounts' caches go, and the pre-sealed ones once: after the paint, since opening the Cache API is the slow part.
-  try {
-    const fp = await drive.fingerprint()
-    if (!localStorage.driveSealed) { for (const k of await caches.keys()) if (k.startsWith("drv-")) await caches.delete(k); localStorage.driveSealed = "1" } // pre-sealed caches held clear thumbs and index
-    for (const k of await caches.keys()) if (k.startsWith("drv-index") || (k.startsWith("drv-") && !k.endsWith(`-${fp}`))) caches.delete(k) // drv-index-*: the boot index's former home
-  } catch {}
   drive.publishDisk?.(owned, tombstones, flags())?.catch(() => {})
   // Compact when the delta grew, and at least once a day: that run snapshots and retires. From the store's own replay,
   // never from the cache: a young cache paints and runs the session (loadDrive), but what rewrites .index rereads it.
@@ -607,6 +601,13 @@ async function boot() {
   ensureDevice().catch(() => {}) // offline: the record waits in the queue like any write
   if (Object.values(shares).some((s) => s.op === "follow")) await mountFollows()
   warmAtRest() // every path into a drive ends here: a restored session warms like a fresh unlock
+  // Other accounts' caches go, and the pre-sealed ones once. Last and unawaited: opening the Cache API is the slow
+  // part on a phone (~10 s over 14k thumbs), and nothing here waits on it.
+  void (async () => {
+    const fp = await drive.fingerprint()
+    if (!localStorage.driveSealed) { for (const k of await caches.keys()) if (k.startsWith("drv-")) await caches.delete(k); localStorage.driveSealed = "1" } // pre-sealed caches held clear thumbs and index
+    for (const k of await caches.keys()) if (k.startsWith("drv-index") || (k.startsWith("drv-") && !k.endsWith(`-${fp}`))) caches.delete(k) // drv-index-*: the boot index's former home
+  })().catch(() => {})
 }
 
 // Share link reader: the fragment key opens the manifest; the app paints it read-only.
