@@ -198,7 +198,7 @@ object Import {
 
     private fun notify(ctx: Context, text: String) {
         val mgr = ctx.getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26) mgr.createNotificationChannel(NotificationChannel("import", "Drive import", NotificationManager.IMPORTANCE_DEFAULT))
+        if (Build.VERSION.SDK_INT >= 26) mgr.createNotificationChannel(NotificationChannel("import", "Past import", NotificationManager.IMPORTANCE_DEFAULT))
         mgr.notify(3, Notification.Builder(ctx, "import").setContentTitle("Import finished").setContentText(text).setSmallIcon(R.drawable.ic_drive).setAutoCancel(true).build())
     }
 
@@ -222,8 +222,8 @@ class ImportService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val mgr = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26) mgr.createNotificationChannel(NotificationChannel("backup", "Drive backup", NotificationManager.IMPORTANCE_LOW))
-        startForeground(2, Notification.Builder(this, "backup").setContentTitle("Drive").setContentText("Import in progress").setSmallIcon(R.drawable.ic_drive).setOngoing(true).build())
+        if (Build.VERSION.SDK_INT >= 26) mgr.createNotificationChannel(NotificationChannel("backup", "Past backup", NotificationManager.IMPORTANCE_LOW))
+        startForeground(2, Notification.Builder(this, "backup").setContentTitle("Past").setContentText("Import in progress").setSmallIcon(R.drawable.ic_drive).setOngoing(true).build())
         Thread {
             val finished = try { Import.run(this) } catch (e: Exception) { Log.w("Import", "run", e); false }
             if (!finished) Import.schedule(this)

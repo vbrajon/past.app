@@ -318,14 +318,14 @@ export const drive = {
     const salt = new Uint8Array(await PRF_SALT())
     const cred = this.nativeKind()
       ? this.credFromJSON(await this.nativeCeremony("create", {
-          challenge, rp: { id: location.hostname, name: "Drive" },
+          challenge, rp: { id: location.hostname, name: "Past" },
           user: { id: user, name, displayName: name },
           pubKeyCredParams: [{ type: "public-key", alg: -7 }],
           authenticatorSelection: { residentKey: "required", userVerification: "required" },
           extensions: { prf: { eval: { first: b64u.enc(salt) } } },
         }))
       : await navigator.credentials.create({ publicKey: {
-          challenge: b64u.dec(challenge), rp: { id: location.hostname, name: "Drive" },
+          challenge: b64u.dec(challenge), rp: { id: location.hostname, name: "Past" },
           user: { id: b64u.dec(user), name, displayName: name },
           pubKeyCredParams: [{ type: "public-key", alg: -7 }],
           authenticatorSelection: { residentKey: "required", userVerification: "required" },

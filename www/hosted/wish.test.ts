@@ -15,9 +15,9 @@ const pem = `-----BEGIN PRIVATE KEY-----\n${Buffer.from(await crypto.subtle.expo
 // GitHub: a repo with one shipped idea and one PR; whatever the worker opens joins the list.
 type Issue = { number: number; title: string; body: string; state: string; labels: { name: string }[]; milestone: { title: string } | null; html_url: string; created_at: string; pull_request?: unknown }
 const issues: Issue[] = [
-  { number: 1, title: "Dark mode", body: "**Votes: 3**\n\nplease", state: "closed", labels: [{ name: "idea" }], milestone: null, html_url: "https://github.com/vbrajon/drive/issues/1", created_at: "2026-01-01T00:00:00Z" },
-  { number: 2, title: "Fix dark mode", body: "", state: "open", labels: [{ name: "idea" }], milestone: null, html_url: "https://github.com/vbrajon/drive/pull/2", created_at: "2026-01-02T00:00:00Z", pull_request: {} },
-  { number: 3, title: "Untracked", body: "", state: "open", labels: [], milestone: null, html_url: "https://github.com/vbrajon/drive/issues/3", created_at: "2026-01-03T00:00:00Z" },
+  { number: 1, title: "Dark mode", body: "**Votes: 3**\n\nplease", state: "closed", labels: [{ name: "idea" }], milestone: null, html_url: "https://github.com/vbrajon/past.app/issues/1", created_at: "2026-01-01T00:00:00Z" },
+  { number: 2, title: "Fix dark mode", body: "", state: "open", labels: [{ name: "idea" }], milestone: null, html_url: "https://github.com/vbrajon/past.app/pull/2", created_at: "2026-01-02T00:00:00Z", pull_request: {} },
+  { number: 3, title: "Untracked", body: "", state: "open", labels: [], milestone: null, html_url: "https://github.com/vbrajon/past.app/issues/3", created_at: "2026-01-03T00:00:00Z" },
 ]
 const calls: string[] = []
 let tokens = 0
@@ -41,13 +41,13 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return Response.json({ token: "ghs_x", expires_at: new Date(Date.now() + 3600_000).toISOString() })
   }
   expect(headers.authorization).toBe("Bearer ghs_x")
-  const path = u.pathname.replace("/repos/vbrajon/drive", "")
+  const path = u.pathname.replace("/repos/vbrajon/past.app", "")
   if (method !== "GET") calls.push(`${method} ${path} ${String(init!.body)}`)
   if (path === "/issues" && method === "GET") return Response.json(issues.filter((i) => i.state === u.searchParams.get("state") && i.labels.some((l) => l.name === u.searchParams.get("labels"))))
   if (path === "/issues" && method === "POST") {
     const { title, body, labels } = JSON.parse(String(init!.body)) as { title: string; body: string; labels: string[] }
     const number = issues.length + 1
-    issues.push({ number, title, body, state: "open", labels: labels.map((name) => ({ name })), milestone: null, html_url: `https://github.com/vbrajon/drive/issues/${number}`, created_at: new Date(number * 1000).toISOString() })
+    issues.push({ number, title, body, state: "open", labels: labels.map((name) => ({ name })), milestone: null, html_url: `https://github.com/vbrajon/past.app/issues/${number}`, created_at: new Date(number * 1000).toISOString() })
     return Response.json(issues.at(-1))
   }
   const one = issues.find((i) => `/issues/${i.number}` === path)
@@ -60,7 +60,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 const votes = new Set<string>()
 const env = {
   ASSETS: { fetch: async () => new Response("") } as unknown as Fetcher,
-  APEX: "past.app", GITHUB_REPO: "vbrajon/drive", GITHUB_APP_ID: "12345", GITHUB_APP_KEY: pem, GITHUB_INSTALLATION: "77", TURNSTILE_SITE: "site_x", TURNSTILE_SECRET: "ts_secret",
+  APEX: "past.app", GITHUB_REPO: "vbrajon/past.app", GITHUB_APP_ID: "12345", GITHUB_APP_KEY: pem, GITHUB_INSTALLATION: "77", TURNSTILE_SITE: "site_x", TURNSTILE_SECRET: "ts_secret",
   AUTHZ: { idFromName: (n: string) => n, get: () => ({ route: async () => null }) } as never,
   WISH: { idFromName: (n: string) => n, get: () => ({
     vote: async (issue: number, email: string) => { const added = !votes.has(`${issue}:${email}`); votes.add(`${issue}:${email}`); return { n: [...votes].filter((k) => k.startsWith(`${issue}:`)).length, added } },
@@ -73,7 +73,7 @@ const human = { "cf-turnstile-response": "human" }
 
 test("board: a line and an email open a labelled issue with its counter, the author votes first, the board paints it most-wanted first; PRs and unlabelled issues stay off", async () => {
   const empty = await (await go("/ideas?text=Share%20an%20album")).text()
-  expect(empty).toBe(`<x>site_x</x><t>Share an album</t><e></e><ol><li class="none">Nothing yet. Yours would be first.</li></ol><ol><li id="i1"><form method="post" action="/ideas/1/vote"><input type="hidden" name="email"><input type="hidden" name="cf-turnstile-response"><button class="up" disabled>▲<b>0</b></button></form><div><a href="https://github.com/vbrajon/drive/issues/1" rel="noopener">Dark mode</a><small>idea · shipped</small></div></li></ol>`)
+  expect(empty).toBe(`<x>site_x</x><t>Share an album</t><e></e><ol><li class="none">Nothing yet. Yours would be first.</li></ol><ol><li id="i1"><form method="post" action="/ideas/1/vote"><input type="hidden" name="email"><input type="hidden" name="cf-turnstile-response"><button class="up" disabled>▲<b>0</b></button></form><div><a href="https://github.com/vbrajon/past.app/issues/1" rel="noopener">Dark mode</a><small>idea · shipped</small></div></li></ol>`)
 
   expect((await post("/ideas", { text: "Share an album", email: "ann@x.io" })).status).toBe(400) // not a human
   const refused = await post("/ideas", { text: "Share an album", email: "ann", ...human })
@@ -91,7 +91,7 @@ test("board: a line and an email open a labelled issue with its counter, the aut
   const board = await (await go("/ideas", { headers: { cookie: "wish=ann%40x.io" } })).text()
   expect(board).toContain(`<e>ann@x.io</e>`)
   expect(board.match(/<li id="i(\d+)">/g)).toEqual([`<li id="i5">`, `<li id="i4">`, `<li id="i1">`]) // one vote each: newest first, then shipped
-  expect(board).toContain(`<button class="up">▲<b>1</b></button></form><div><a href="https://github.com/vbrajon/drive/issues/4" rel="noopener">Share an album &lt;with&gt; my parents</a><small>bug</small>`)
+  expect(board).toContain(`<button class="up">▲<b>1</b></button></form><div><a href="https://github.com/vbrajon/past.app/issues/4" rel="noopener">Share an album &lt;with&gt; my parents</a><small>bug</small>`)
   expect(tokens).toBe(1) // one installation token for every call so far
 })
 

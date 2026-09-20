@@ -252,7 +252,7 @@ class DriveDocumentsProvider : DocumentsProvider() {
     }
 
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
-        val ses = session() ?: throw IllegalStateException("unlock Drive first")
+        val ses = session() ?: throw IllegalStateException("unlock Past first")
         if (!mode.contains("w")) {
             val e = find(ses, documentId) ?: throw IllegalArgumentException(documentId)
             val tmp = File.createTempFile("drv", null, context!!.cacheDir)
@@ -295,7 +295,7 @@ class DriveDocumentsProvider : DocumentsProvider() {
     }
 
     override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String {
-        session() ?: throw IllegalStateException("unlock Drive first")
+        session() ?: throw IllegalStateException("unlock Past first")
         val parent = if (parentDocumentId == "/") "" else parentDocumentId.replace(Regex("/+$"), "")
         return "$parent/$displayName"
     }
@@ -311,7 +311,7 @@ class DriveDocumentsProvider : DocumentsProvider() {
     }
 
     private fun addDoc(c: MatrixCursor, documentId: String) {
-        if (documentId == "/") { addDir(c, "/", "Drive"); return }
+        if (documentId == "/") { addDir(c, "/", "Past"); return }
         val ses = session() ?: return
         find(ses, documentId)?.let { addFile(c, it) } ?: addDir(c, documentId, documentId.substringAfterLast('/'))
     }

@@ -84,7 +84,7 @@ struct WebShell: UIViewRepresentable {
         view.uiDelegate = context.coordinator
         view.navigationDelegate = context.coordinator
         #if DEBUG
-        view.isInspectable = true // Safari › Develop › <device> › Drive: timelines, heap, console
+        view.isInspectable = true // Safari › Develop › <device> › Past: timelines, heap, console
         #endif
         // Opaque, WebKit paints white until the page's first frame whatever the colour set here; translucent it shows
         // driveBg, and the page's html carries the same colour inline, so no frame is ever white.

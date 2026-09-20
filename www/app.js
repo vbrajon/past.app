@@ -224,7 +224,7 @@ export function tint(id) {
   return (h >>> 0) % 8
 }
 
-// Past mark: three triangles, Drive palette. Same paths as www/icon.svg and the marketing sprite.
+// Past mark: three triangles, Google Drive palette. Same paths as www/icon.svg and the marketing sprite.
 export function slot(n = 56) {
   return `<svg width="${n}" height="${n}" viewBox="0 0 24 24"><path fill="#fbbc04" d="M12 2.2 7.4 10.6h9.2z"/><path fill="#34a853" d="M6.8 11.6 2.2 20h9.2z"/><path fill="#4285f4" d="M17.2 11.6 12.6 20h9.2z"/></svg>`
 }

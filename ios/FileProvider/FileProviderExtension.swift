@@ -161,7 +161,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         let t = Enumerator.tree() ?? Enumerator.none
         if id == .rootContainer {
             let s = t.stats["/"] ?? (0, 0)
-            return Item(id: id, parent: .rootContainer, name: "Drive", dir: true, size: 0, mtime: Date(timeIntervalSince1970: s.ms / 1000), children: s.n)
+            return Item(id: id, parent: .rootContainer, name: "Past", dir: true, size: 0, mtime: Date(timeIntervalSince1970: s.ms / 1000), children: s.n)
         }
         let path = id.rawValue
         if let v = t.files[path] { return Enumerator.fileItem(path, v) }
