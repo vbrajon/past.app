@@ -63,7 +63,6 @@ const app = {
   },
   act(act) {
     if (act !== "keep-copy") return false
-    dispatch({ type: "palette", open: false })
     keepCopy(mountAt(state.path))
     return true
   },

@@ -138,10 +138,10 @@ test.skipIf(!CHROME)("first device: passkey, paper code, upload, reload; second 
   })()`)
   expect(reg).toEqual({ names: [expect.stringMatching(/^MacIntel [0-9a-f]{4}$/), expect.stringMatching(/^MacIntel [0-9a-f]{4}$/)], byA: true, cred: true })
   expect(reg.names[0]).not.toBe(reg.names[1])
-  // The page: devices by last write (A wrote, B did not), the two passkeys, the paper code.
+  // The page: devices by last write (A wrote, B did not), the ways in, the two passkeys, the paper code.
   await b.ev("import('/app.js').then((m) => m.dispatch({ type: 'go', app: 'settings', path: '/devices' }))")
-  await b.until("document.querySelectorAll('.settings .section')[1]?.querySelectorAll('.row').length === 2")
+  await b.until("document.querySelectorAll('.settings .section')[2]?.querySelectorAll('.row').length === 2")
   const rows = await b.ev<string[][]>("[...document.querySelectorAll('.settings .section')].map((s) => [...s.querySelectorAll('.row .name')].map((n) => n.textContent))")
-  expect(rows).toEqual([reg.names, ["MacIntel", "MacIntel"], ["paper"]])
+  expect(rows).toEqual([reg.names, ["Add this device", "Add a computer", "Recovery code"], ["MacIntel", "MacIntel"], ["paper"]])
   expect(await b.ev<string[]>("[...document.querySelectorAll('.settings .section')[0].querySelectorAll('.row .meta')].map((n) => n.textContent)")).toEqual([expect.stringMatching(/^1 files · last /), "this device · 0 files · passkey MacIntel"])
 }, 90_000)
