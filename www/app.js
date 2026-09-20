@@ -520,16 +520,21 @@ async function finishUnlock() {
 }
 export let bgOn = true // shells: unattended backup/index/replica allowed (the key in the enclave keychain)
 
+// The boot index lives in OPFS, one sealed file per account, not in the Cache API: WebKit opens an origin's cache
+// storage by loading the record index of every store in it — 14k thumbs in drv-thumbs, 10 s on an iPhone — before
+// the first `keys()` or `match()` answers. Nothing touches the Cache API before the first paint.
+async function indexFile(create) {
+  try { return await (await navigator.storage.getDirectory()).getFileHandle(`index-${await drive.fingerprint()}`, { create }) } catch { return null }
+}
+async function loadIndex() {
+  const f = await indexFile(false)
+  const sealed = f && new Uint8Array(await (await f.getFile()).arrayBuffer())
+  return sealed?.length ? drive.decrypt(sealed) : null
+}
 async function boot() {
-  const fp = await drive.fingerprint()
   for (const k of Object.keys(localStorage)) if (k.startsWith("driveIndex")) localStorage.removeItem(k) // pre-Cache-API home: WebKit's 5MB quota froze big indexes stale
-  try {
-    if (!localStorage.driveSealed) { for (const k of await caches.keys()) if (k.startsWith("drv-")) await caches.delete(k); localStorage.driveSealed = "1" } // pre-sealed caches held clear thumbs and index
-    for (const k of await caches.keys()) if (k.startsWith("drv-") && !k.endsWith(`-${fp}`)) caches.delete(k)
-  } catch {}
-  indexStore = await drive.sealed("drv-index")
   let cached = null, sealedIndex = null
-  try { sealedIndex = await indexStore.match("/index") } catch {}
+  try { sealedIndex = await loadIndex() } catch {}
   catchup.decryptAt = performance.now()
   try { if (sealedIndex) cached = JSON.parse(new TextDecoder().decode(await gunzip(sealedIndex))) } catch {} // gzipped like .index: a 30k-entry index is 5 MB, not 20
   catchup.cacheAt = performance.now()
@@ -556,6 +561,12 @@ async function boot() {
   // Same (non-empty) version as painted: keep object identity (thumb blob URLs live on).
   adopt(painted && painted === res.version ? owned : res.entries)
   void saveIndex(owned, res.version)
+  // Other accounts' caches go, and the pre-sealed ones once: after the paint, since opening the Cache API is the slow part.
+  try {
+    const fp = await drive.fingerprint()
+    if (!localStorage.driveSealed) { for (const k of await caches.keys()) if (k.startsWith("drv-")) await caches.delete(k); localStorage.driveSealed = "1" } // pre-sealed caches held clear thumbs and index
+    for (const k of await caches.keys()) if (k.startsWith("drv-index") || (k.startsWith("drv-") && !k.endsWith(`-${fp}`))) caches.delete(k) // drv-index-*: the boot index's former home
+  } catch {}
   drive.publishDisk?.(owned, tombstones, flags())?.catch(() => {})
   // Compact when the delta grew, and at least once a day: that run snapshots and retires.
   if (!res.hadIndex || res.delta >= 50 || maintAt !== new Date().toISOString().slice(0, 10)) {
@@ -1529,7 +1540,6 @@ export let trash = {} // id → deleted entry + at, replayed from the journal; p
 let maintAt = "" // day of the last snapshot + retention pass (in .index)
 export let owned = {} // my journal's entries; state.entries = owned + mounted + trash view
 export let mounted = {} // sid → { id → entry } of each followed share, mounted under /Shared/<name>
-let indexStore = null // sealed drv-index-<fp>; set by boot() — the index outgrows localStorage on big libraries
 let syncBusy = false
 let folderSyncAt = 0
 
@@ -1670,12 +1680,16 @@ async function doPurge(ids) {
   } finally { dispatch({ type: "busy", text: "" }) }
 }
 
-// Index cache write: Cache API, not localStorage — a photo library's index passes
-// WebKit's 5MB quota, and a silently failed write leaves a stale cache that every
-// boot repaints (folders picked since then pop in ~1s late, forever). Carries the
-// trash: the cached paint shows /Trash exactly when the store truth will.
+// Index cache write: OPFS, not localStorage — a photo library's index passes WebKit's 5MB quota, and a silently
+// failed write leaves a stale cache that every boot repaints (folders picked since then pop in ~1s late, forever).
+// Carries the trash: the cached paint shows /Trash exactly when the store truth will.
 async function saveIndex(entries, version) {
-  try { await indexStore.put("/index", await gzip(new TextEncoder().encode(JSON.stringify({ entries, trash, version })))) } catch {}
+  try {
+    const f = await indexFile(true)
+    const w = await f.createWritable()
+    await w.write(await drive.encrypt(await gzip(new TextEncoder().encode(JSON.stringify({ entries, trash, version })))))
+    await w.close()
+  } catch {}
 }
 
 // Journal carries the object keys (k, tk): a later share needs no head read. `h` = sha-256 of
