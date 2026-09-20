@@ -1,12 +1,14 @@
-// Settings: what is set once and read rarely — the drive and its keys, the shell's background work, the device's
-// caches — and the pages behind it: Activity, Shares, Members, one screen each, Back returns here. Rows of name +
-// meta + one act, in sections; an app adds its own section with `settings()` (Photos: the index) and its own pages
-// with `pages` (members.js). The acts are the core's (app.js onAct): this screen only lays them out.
+// Settings: what is set once and read rarely — the drive, its pages (Members, Devices, Shares, Activity: one screen
+// each, Back returns here), the shell's background work, the device's caches, the photo pipeline, and what this
+// device says about itself. Rows of name + meta + one act, in sections; an app adds its own section with
+// `settings()` (Photos) and its own pages with `pages` (members.js, import.js). Every row with an act is also a hit
+// of the search (`actions`). The acts are the core's (app.js onAct): this screen only lays them out.
 import { BASE, drive } from "../drive.js"
-import { backup, bgOn, catchup, clock, contributions, diag, dispatch, esc, openedText, owned, pages, pins, pretty, register, state } from "../app.js"
+import { backup, bgOn, catchup, clock, contributions, diag, dispatch, esc, openedText, owned, pages, pins, pretty, register, state, trash, trees } from "../app.js"
 
-const row = (name, meta, act, label) => `<div class="row"><div class="body"><div class="name">${esc(name)}</div>${meta ? `<div class="meta">${esc(meta)}</div>` : ""}</div>${act ? `<button class="alt" data-act="${esc(act)}">${esc(label)}</button>` : ""}</div>`
-const section = (title, rows) => rows.length ? `<div class="section"><h2>${esc(title)}</h2>${rows.join("")}</div>` : ""
+const N = (n) => n.toLocaleString()
+export const rowHTML = (r) => `<div class="row"><div class="body"><div class="name">${esc(r.name)}</div>${r.meta ? `<div class="meta"${r.id ? ` id="${r.id}"` : ""}>${esc(r.meta)}</div>` : ""}</div>${r.act ? `<button class="alt" data-act="${esc(r.act)}"${r.data ? Object.entries(r.data).map(([k, v]) => ` data-${k}="${esc(String(v))}"`).join("") : ""}>${esc(r.label)}</button>` : ""}</div>`
+export const section = (s) => s?.rows.length ? `<div class="section"${s.app ? ` data-app="${s.app}"` : ""}><h2>${esc(s.title)}</h2>${s.rows.map(rowHTML).join("")}</div>` : ""
 const allPages = () => Object.assign({}, pages, ...contributions("pages"), own)
 
 // --- this device: what it is doing now, and how it died ---
@@ -50,9 +52,9 @@ const loadText = (r) => {
 const catchupText = () => {
   const c = catchup, parts = []
   if (c.paintAt) parts.push(openedText())
-  if (c.fetch.n) parts.push(`${c.fetch.n.toLocaleString()} thumbnails fetched, ${pretty(c.fetch.bytes)}${c.fetch.end ? ` in ${clock(c.fetch.end - c.fetch.at)}` : ", fetching"}`)
-  if (c.originals.n) parts.push(`${c.originals.n.toLocaleString()} reads of originals, ${pretty(c.originals.bytes)}`)
-  if (c.make.at) parts.push(`${c.make.made.toLocaleString()} made, ${c.make.failed.toLocaleString()} failed${c.make.end ? ` in ${clock(c.make.end - c.make.at)}` : ", making"}`)
+  if (c.fetch.n) parts.push(`${N(c.fetch.n)} thumbnails fetched, ${pretty(c.fetch.bytes)}${c.fetch.end ? ` in ${clock(c.fetch.end - c.fetch.at)}` : ", fetching"}`)
+  if (c.originals.n) parts.push(`${N(c.originals.n)} reads of originals, ${pretty(c.originals.bytes)}`)
+  if (c.make.at) parts.push(`${N(c.make.made)} made, ${N(c.make.failed)} failed${c.make.end ? ` in ${clock(c.make.end - c.make.at)}` : ", making"}`)
   return parts.join(" · ") || "Nothing yet"
 }
 // A run that ends without a "scene background" or a "terminate" line before the next "launch" died on screen.
@@ -85,22 +87,62 @@ const own = {
       const r = report
       if (!r) return `<div class="section"><div class="row"><div class="meta">Reading…</div></div></div>`
       const exits = r.metrics?.applicationExitMetrics
-      const exitRow = (label, d) => d ? row(label, Object.entries(d).filter(([, n]) => n).map(([k, n]) => `${k.replace(/^cumulative|ExitCount$/g, "")} ${n}`).join(" · ") || "none", "", "") : ""
+      const exitRow = (name, d) => d ? { name, meta: Object.entries(d).filter(([, n]) => n).map(([k, n]) => `${k.replace(/^cumulative|ExitCount$/g, "")} ${n}`).join(" · ") || "none" } : null
       return [
-        section("Crashes and hangs", r.crashes.map((c, i) => `<div class="row"><div class="body"><div class="name">${esc(crashLine(c))}</div><div class="meta">${esc(`${c.diagnosticMetaData?.appVersion ?? ""} (${c.diagnosticMetaData?.appBuildVersion ?? ""}) · iOS ${c.diagnosticMetaData?.osVersion ?? ""} · ${c.diagnosticMetaData?.deviceType ?? ""}`)}</div></div><button class="alt" data-act="copy-crash" data-i="${i}">Copy</button></div>`)),
-        section("Runs that ended on screen", foregroundDeaths(r.log || []).reverse().map((l) => row(l.split(" ").slice(1).join(" "), when(l.split(" ")[0]), "", ""))),
-        exits ? section("Exits, last day (MetricKit)", [exitRow("In the foreground", exits.foregroundExitData), exitRow("In the background", exits.backgroundExitData)]) : "",
+        section({ title: "Crashes and hangs", rows: r.crashes.map((c, i) => ({ name: crashLine(c), meta: `${c.diagnosticMetaData?.appVersion ?? ""} (${c.diagnosticMetaData?.appBuildVersion ?? ""}) · iOS ${c.diagnosticMetaData?.osVersion ?? ""} · ${c.diagnosticMetaData?.deviceType ?? ""}`, act: "copy-crash", label: "Copy", data: { i } })) }),
+        section({ title: "Runs that ended on screen", rows: foregroundDeaths(r.log || []).reverse().map((l) => ({ name: l.split(" ").slice(1).join(" "), meta: when(l.split(" ")[0]) })) }),
+        section({ title: "Exits, last day (MetricKit)", rows: exits ? [exitRow("In the foreground", exits.foregroundExitData), exitRow("In the background", exits.backgroundExitData)].filter(Boolean) : [] }),
         `<div class="section"><h2>Log</h2><div class="row"><div class="meta">${esc(r.error || "Newest first. The shell's lines and the page's; a run that ends without \"scene background\" died on screen.")}</div><button class="alt" data-act="copy-diag">Copy everything</button></div><pre class="diag">${esc((r.log || []).slice().reverse().join("\n") || "Nothing yet.")}</pre></div>`,
       ].join("")
     },
     fill(main) { readReport().then(() => { if (state.app === "settings" && state.path === "/crashes") main.innerHTML = `<div class="view settings">${own.crashes.html()}</div>` }) }, // as of now: what is in hand painted first
   },
 }
-// The Load row follows the phone while Settings is up: one `diag` every 2 s, the meta rewritten in place.
+// The Debug rows follow the device while Settings is up: one `diag` every 2 s, the metas rewritten in place.
 setInterval(() => {
   if (state.app !== "settings" || state.path !== "/" || document.hidden) return
-  readReport().then(() => { const load = document.getElementById("load"), cr = document.getElementById("crashes"), cu = document.getElementById("catchup"); if (load) load.textContent = loadText(report); if (cr) cr.textContent = crashesText(report); if (cu) cu.textContent = catchupText() })
+  readReport().then(() => { for (const [id, text] of [["load", loadText(report)], ["crashes", crashesText(report)], ["catchup", catchupText()]]) { const el = document.getElementById(id); if (el) el.textContent = text } })
 }, 2000)
+
+// The device's storage, as the browser estimates it: read on each paint, the Cache row rewritten when it lands.
+let storage = 0
+const cacheText = () => {
+  const pinned = pins()
+  return [storage ? `${pretty(storage)} on this device` : "Files opened here stay on the device", pinned.length ? `kept offline: ${pinned.join(", ")}` : ""].filter(Boolean).join(" · ")
+}
+
+// The screen, as data: sections of rows. What a device has no part in (photos, a shell's folders) is not a row.
+function model() {
+  const isShell = shell(), photos = drive.hasPhotos()
+  const page = (id) => { const p = allPages()[id]; return p ? { name: p.title, meta: p.meta?.() ?? "", act: `page-${id}`, label: "Open" } : null }
+  const folders = trees.length + (photos ? 1 : 0)
+  const trashed = Object.keys(trash).length
+  const takeout = allPages().takeout
+  return [
+    { title: "Drive", rows: [
+      { name: location.host + BASE, meta: `${pretty(Object.values(owned).reduce((n, e) => n + (e.size || 0), 0))} · ${N(Object.keys(owned).length)} files`, act: "logout", label: "Log out" },
+      ...(folders ? [{ name: "Backup", meta: [`${folders} synced folder${folders === 1 ? "" : "s"}${photos ? " (photos among them)" : ""}`, backup.at ? (backup.left ? `${N(backup.left)} files left` : "every file on the drive") : ""].filter(Boolean).join(" · "), act: "backup", label: "Back up" }] : []),
+      ...(photos ? [{ name: "Free up", meta: backup.at ? `${N(backup.total - backup.left)} photos on the phone and on the drive` : "Photos safely on the drive leave the phone — verified first, one by one", act: "freeup", label: "Free up" }] : []),
+    ] },
+    { title: "More", rows: ["members", "devices", "shares", "activity"].map(page).filter(Boolean) },
+    { title: "Advanced", rows: [
+      ...(isShell ? [
+        { name: "Sync folders", meta: trees.length ? trees.map((t) => t.name).join(", ") : "A folder on this device mirrored into the drive", act: "sync-folder", label: "Add" },
+        { name: "Background backup", meta: bgOn ? "On: the phone works on the charger, unlocked or not" : "Off: nothing runs unless the app is open", act: "background", label: bgOn ? "Turn off" : "Turn on" },
+      ] : []),
+      ...(photos ? [{ name: "Free up frequency", meta: "Monthly: photos older than 30 days, on the first open of the month" }] : []),
+      { name: "Cache", meta: cacheText(), id: "cache", act: "clear-data", label: "Clear" },
+      { name: "Trash", meta: trashed ? `${N(trashed)} item${trashed === 1 ? "" : "s"}, kept 30 days` : "Empty", act: trashed ? "empty-trash" : "", label: "Empty trash" },
+      ...(takeout ? [{ name: "Takeout", meta: takeout.meta(), act: "takeout-pick", label: "Import zip" }] : []),
+    ] },
+    ...contributions("settings"),
+    { title: "Debug", rows: [
+      { name: "Metrics", meta: loadText(Date.now() - reportAt < 5000 ? report : null), id: "load" },
+      { name: "Timings", meta: catchupText(), id: "catchup" },
+      { name: "Crashes", meta: crashesText(Date.now() - reportAt < 5000 ? report : null), id: "crashes", act: "page-crashes", label: "Open" },
+    ] },
+  ]
+}
 
 function paintSettings(main) {
   const sub = state.path.slice(1)
@@ -110,32 +152,8 @@ function paintSettings(main) {
     page.fill?.(main)
     return
   }
-  const shell = drive.hasFiles()
-  const pinned = pins()
-  const s = [
-    section("Drive", [
-      row(location.host + BASE, `${Object.keys(owned).length.toLocaleString()} files · ${pretty(Object.values(owned).reduce((n, e) => n + (e.size || 0), 0))}`, "logout", "Log out"),
-      row("Passkeys", state.creds ? `${state.creds} on this drive` : "None yet", "enroll", "Add this device"),
-      row("Computers", "A code for `past login` on a Mac or a PC, tied to this device's passkey", "computer", "Add a computer"),
-      row("Recovery code", "The only way in without a passkey; rotating it voids the old one", "recovery", "New code"),
-    ]),
-    section("More", Object.entries(allPages()).filter(([id]) => !own[id]).map(([id, p]) => row(p.title, p.meta?.() ?? "", `page-${id}`, "Open"))),
-    ...contributions("settings"),
-    section("This device", [
-      ...(drive.hasPhotos() ? [
-        row("Backup", backup.at ? (backup.left ? `${backup.left} of ${backup.total} photos still to back up` : `Every photo backed up · ${backup.total}`) : "The camera roll into the drive, encrypted", "backup", "Back up now"),
-        row("Free up", "Photos safely on the drive leave the phone — verified first, one by one", "freeup", "Free up space"),
-      ] : []),
-      ...(shell ? [row("Background backup & index", bgOn ? "On: the phone works on the charger, unlocked or not" : "Off: nothing runs unless the app is open", "background", bgOn ? "Turn off" : "Turn on")] : []),
-      ...(shell ? [row("Sync folders", "A folder on this device mirrored into the drive", "sync-folder", "Add")] : []),
-      row("Offline originals", pinned.length ? `Kept: ${pinned.join(", ")}` : "Files opened here stay on the device; a folder can be kept whole from the search", "clear-data", "Clear"),
-      `<div class="row"><div class="body"><div class="name">Load</div><div class="meta" id="load">${esc(loadText(Date.now() - reportAt < 5000 ? report : null))}</div></div></div>`,
-      `<div class="row"><div class="body"><div class="name">Catch-up</div><div class="meta" id="catchup">${esc(catchupText())}</div></div></div>`,
-      `<div class="row"><div class="body"><div class="name">Crashes</div><div class="meta" id="crashes">${esc(crashesText(Date.now() - reportAt < 5000 ? report : null))}</div></div><button class="alt" data-act="page-crashes">Open</button></div>`,
-    ]),
-  ]
-  main.innerHTML = `<div class="view settings">${s.join("")}<div id="storage" class="meta"></div></div>`
-  navigator.storage?.estimate?.().then((est) => { const el = main.querySelector("#storage"); if (el && est?.usage) el.textContent = `${pretty(est.usage)} of this device's storage in use by Past` }).catch(() => {})
+  main.innerHTML = `<div class="view settings">${model().map(section).join("")}</div>`
+  navigator.storage?.estimate?.().then((est) => { storage = est?.usage || 0; const el = main.querySelector("#cache"); if (el) el.textContent = cacheText() }).catch(() => {})
   if (Date.now() - reportAt >= 5000) readReport().then(() => { const load = main.querySelector("#load"), cr = main.querySelector("#crashes"); if (load) load.textContent = loadText(report); if (cr) cr.textContent = crashesText(report) })
 }
 
@@ -143,6 +161,8 @@ register("settings", {
   title: "Settings",
   paint: paintSettings,
   place() { const p = allPages()[state.path.slice(1)]; return p ? esc(p.title) : "" },
+  // Every row with an act, here and on the pages: what the search finds under a query.
+  actions: () => [...model().flatMap((s) => s.rows), ...Object.values(allPages()).flatMap((p) => p.acts?.() ?? [])].filter((r) => r.act),
   act(act, el) {
     if (act === "copy-diag" || act === "copy-crash") {
       const text = JSON.stringify(act === "copy-diag" ? { ...report, catchup } : report?.crashes[Number(el.dataset.i)], null, 1)

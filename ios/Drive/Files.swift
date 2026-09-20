@@ -134,7 +134,7 @@ final class FilesHost: NSObject {
                     self.ok(cbId, ["started": Index.kick()])
                 case "indexState":
                     self.ok(cbId, Index.state)
-                case "diag": // Settings › This device: load, crashes, the log
+                case "diag": // Settings › Debug: metrics, crashes, the log
                     self.ok(cbId, Diag.report())
                 case "diagNote": // the page's own errors, in the same log as the shell's
                     Diag.note("page \(p["msg"] as? String ?? "")")

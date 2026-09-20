@@ -28,7 +28,8 @@ const healthReady = fetch(`${BASE}/health`).then((r) => r.json()).then((h) => {
 // section. An app registration may provide: title, paint(main), place() → header
 // text/html, chrome(hdr) → bool (took the header over), act(act, el) →
 // bool (consumed), input(e), escape(), extra() → after every shell paint,
-// commands() → search chips (acts of the moment), settings() → html section for the Settings screen, pages() → { id: { title, meta(), html(), fill(main), open() } } behind it,
+// commands() → search chips (acts of the moment), actions() → every row of Settings and its pages as { name, meta, act, label }: the search finds them under a query,
+// settings() → { title, rows } for the Settings screen, pages() → { id: { title, meta(), html(), fill(main), open(), acts } } behind it,
 // footer() → html under the Files root (the drive's gauge), warm() → the search is about to open,
 // sheet(s) → html for its own sheet kinds, find(id) → photo record, tick() → after each sync tick,
 // flags() → page-side state the shells honour (publishDisk, with the journal version the File Provider pulls from), lightbox(overlay, id, video, signal) → adds to the viewer; `signal` aborts when it closes.
@@ -248,8 +249,8 @@ const ICONS = {
 
 export function icon(name) { return ICONS[name] || ICONS.file }
 
-// The search's own hits: where to go (every screen), what to do here and now (quick acts on the folder in view, the
-// trash, a backup) — as chips, like the photo search's facets. Everything that is set once lives in Settings.
+// The search's own hits: where to go (every screen), what to do here and now (quick acts on the folder in view, Upload,
+// what runs) — as chips, like the photo search's facets. Everything else is a row of Settings: a query finds those rows.
 function paletteHits(query, entries) {
   const q = query.trim().toLowerCase()
   const go = Object.entries(apps)
@@ -267,21 +268,20 @@ function paletteHits(query, entries) {
   // Three kinds, in the order a hand reaches for them: what applies to the folder in view, where to go, then what
   // the drive can do anywhere. `here` is the folder's own name, so its acts read as sentences about it.
   const here = state.app === "files" && state.path !== "/" ? state.path.split("/").pop() : ""
+  const byName = (x) => !q || x.name.toLowerCase().includes(q)
   const mine = drive.link || state.past || !here ? [] : [
     ...(readOnlyAt(state.path) ? [] : [{ name: `Share ${here}`, act: "share-folder" }, { name: `Delete ${here}`, act: "rm-folder" }]),
     pins().includes(state.path) ? { name: `Stop keeping ${here} offline`, act: "unpin" } : { name: `Keep ${here} offline`, act: "pin" },
-  ].filter((x) => !q || x.name.toLowerCase().includes(q))
+  ].filter(byName)
+  // A Settings row as a chip: its name when the button only opens it, else name · button ("Trash · Empty trash").
+  const rows = q ? Object.values(apps).flatMap((a) => a.actions?.() ?? []) : []
   const cmds = drive.link ? [] : state.past ? [
     { name: "Back to now", act: "back-now" },
     { name: `Revert everything to ${pastLabel(state.past.at)}`, act: "revert" },
-  ] : [
-    { name: "Upload", act: "upload" },
-    ...(drive.hasPhotos() && !showcase ? [{ name: "Backup photos", act: "backup" }, { name: "Free up space", act: "freeup" }] : []),
-    { name: "Activity", act: "activity" },
-    { name: "Shares", n: Object.keys(shares).length, act: "shares" },
-    ...(Object.keys(trash).length ? [{ name: "Trash", n: Object.keys(trash).length, act: "trash" }, { name: "Empty Trash", act: "empty-trash" }] : []),
-    ...Object.values(apps).flatMap((a) => a.commands?.() ?? []),
-  ].filter((x) => !q || x.name.toLowerCase().includes(q))
+  ].filter(byName) : [
+    ...[{ name: "Upload", act: "upload" }, ...Object.values(apps).flatMap((a) => a.commands?.() ?? [])].filter(byName),
+    ...rows.filter((x) => `${x.name} ${x.label} ${x.meta}`.toLowerCase().includes(q)).map((x) => ({ name: x.label === "Open" ? x.name : `${x.name} · ${x.label}`, act: x.act })),
+  ]
   return { go, files, cmds, mine, here }
 }
 
@@ -714,12 +714,17 @@ export const pages = {
     },
     fill(main) { fillShareStats(main) },
   },
-  // Every device that wrote, by its name; the passkeys, and the codes hanging off them (quick unlock, `past login`).
-  // `creds` comes from the authorizer on entry; the devices are the journal's.
+  // Every device that wrote, by its name; the passkeys, and the codes hanging off them (quick unlock, `past login`);
+  // the ways in (`acts`, rows the search finds too). `creds` comes from the authorizer on entry; the devices are the journal's.
   devices: {
     title: "Devices",
     meta: () => { const n = Object.keys(devices).length; return n ? `${n} device${n === 1 ? "" : "s"} wrote to this drive` : "The phones and computers on this drive, their passkeys and codes" },
     open() { fillCreds() },
+    acts: () => [
+      { name: "Add this device", meta: state.creds ? `${state.creds} passkey${state.creds === 1 ? "" : "s"} on this drive` : "No passkey yet", act: "enroll", label: "Add" },
+      { name: "Add a computer", meta: "A code for `past login` on a Mac or a PC, tied to this device's passkey", act: "computer", label: "Add" },
+      { name: "Recovery code", meta: "The only way in without a passkey; rotating it voids the old one", act: "recovery", label: "New code" },
+    ],
     html() {
       const me = drive.deviceId()
       const files = {}
@@ -733,7 +738,9 @@ export const pages = {
       const codeName = (c) => { const dev = c.label.match(/^device-([0-9a-f]{32})$/)?.[1]; return dev ? `${deviceName(dev)} · quick unlock` : c.label }
       const credRow = (c) => `<div class="row"><div class="body"><div class="name">${esc(c.passkey ? c.label : codeName(c))}</div><div class="meta">${esc([pastLabel(c.at), c.for ? `via ${labelOf(c.for) ?? "a passkey"}` : ""].filter(Boolean).join(" · "))}</div></div>${c.id === drive.credId() ? "" : `<button class="alt" data-act="cred-revoke" data-id="${esc(c.id)}">Revoke</button>`}</div>`
       const loading = `<div class="row"><div class="meta">Loading…</div></div>`
+      const actRow = (r) => `<div class="row"><div class="body"><div class="name">${esc(r.name)}</div><div class="meta">${esc(r.meta)}</div></div><button class="alt" data-act="${r.act}">${r.label}</button></div>`
       return `<div class="section"><h2>Devices</h2>${rows.join("") || `<div class="row"><div class="meta">Nothing written yet.</div></div>`}</div>
+        <div class="section"><h2>Add</h2>${pages.devices.acts().map(actRow).join("")}</div>
         <div class="section"><h2>Passkeys</h2>${creds ? creds.filter((c) => c.passkey).map(credRow).join("") : loading}</div>
         <div class="section"><h2>Codes</h2>${creds ? creds.filter((c) => !c.passkey).map(credRow).join("") || `<div class="row"><div class="meta">None.</div></div>` : loading}</div>`
     },
@@ -1104,7 +1111,7 @@ export async function thumbOnlyBytes(p) {
   cache?.put(key, bytes).catch(() => {})
   return bytes
 }
-// This device's catch-up since the drive opened, for Settings › This device: the open in phases (unlock → session →
+// This device's catch-up since the drive opened, for Settings › Debug › Timings: the open in phases (unlock → session →
 // cache decrypt → parse → paint → journal), the thumbs fetched (counted where they land), the originals read (wire
 // bytes, from resource timing: the same origin tells transferSize), and what the mint made of them (photos.js). RAM only.
 export const catchup = { unlockAt: 0, sessionAt: 0, decryptAt: 0, cacheAt: 0, cached: false, saved: "", paintAt: 0, fetch: { at: 0, end: 0, n: 0, bytes: 0 }, originals: { n: 0, bytes: 0 }, make: { at: 0, end: 0, made: 0, failed: 0 } }
@@ -1938,9 +1945,10 @@ export async function refreshDrive() {
 }
 
 // Up-sync every picked folder: new or newer local files become drive objects at /<folder>/<relpath>.
+export let trees = [] // the shell's picked folders as of the last pass: what Settings › Sync folders lists
 async function syncFolders() {
   if (!drive.hasFiles()) return
-  const trees = (await drive.nativeCall("filesTrees").catch(() => null)) || []
+  trees = (await drive.nativeCall("filesTrees").catch(() => null)) || []
   for (const t of trees) {
     const files = (await drive.nativeCall("filesList", { treeId: t.treeId }).catch(() => null)) || []
     const have = byPath(owned)
@@ -2044,9 +2052,8 @@ export const failed = (errors) => (errors.length ? `\nFailed:\n${errors.slice(0,
 
 export let mediaBusy = false // one photo pipeline at a time: a second tap must not stack a run
 export const backup = { total: 0, left: 0, at: 0 } // the camera roll against the drive, as of the last pass: what the footer says
-// `auto` (unattended, see autoMedia): no palette, no dialogs — the busy pill is the only trace.
+// `auto` (unattended, see autoMedia): no dialogs — the busy pill is the only trace.
 async function doBackup(auto = false) {
-  if (!auto) dispatch({ type: "palette", open: false })
   if (mediaBusy) return
   mediaBusy = true
   await drive.nativeCall("bgStart", { title: "Backup in progress" }).catch(() => {})
@@ -2110,7 +2117,6 @@ async function doBackup(auto = false) {
 // Delete local media ONLY after the drive object is re-checked present (GET).
 // `auto` keeps the last LOCAL_RETENTION days on the phone and stays silent.
 async function doFreeup(auto = false) {
-  if (!auto) dispatch({ type: "palette", open: false })
   if (mediaBusy) return
   mediaBusy = true
   try {
@@ -2153,7 +2159,6 @@ async function autoMedia() {
 }
 
 async function doAddFolder() {
-  dispatch({ type: "palette", open: false })
   try {
     const t = await drive.nativeCall("filesPickTree")
     dispatch({ type: "busy", text: `Syncing ${t.name}…` })
@@ -2601,6 +2606,7 @@ $app.addEventListener("contextmenu", (e) => { if (e.target.closest("[data-key]")
 // One action router for the app and the phone preview overlay (which lives outside #app).
 function onAct(t) {
   const act = t.dataset.act
+  if (state.palette && t.closest(".searchpane")) dispatch({ type: "palette", open: false }) // a hit taken: the search is done
   if (act) for (const a of Object.values(apps)) if (a.act?.(act, t)) return
   if (act === "pick-off") { dispatch({ type: "pick", off: true }); return }
   if (act === "pick-all") { dispatch({ type: "pick", keys: pickAllKeys() }); return }
@@ -2612,14 +2618,9 @@ function onAct(t) {
   if (act === "pick-purge") { doPurge(pickIds()).catch((e) => alert(e.message)); return }
   if (act === "unlock") { doUnlock(); return }
   if (act === "recover") { doRecover(); return }
-  if (act === "recovery") {
-    dispatch({ type: "palette", open: false })
-    drive.revoke("recovery").catch(() => {}).then(() => drive.makeRecovery()).then((code) => alert(code)).catch((e) => alert(e.message))
-    return
-  }
+  if (act === "recovery") { drive.revoke("recovery").catch(() => {}).then(() => drive.makeRecovery()).then((code) => alert(code)).catch((e) => alert(e.message)); return }
   if (act === "computer") {
     // A code for `past login`: its own envelope, tied to this device's passkey (revoking either kills both), named after the machine.
-    dispatch({ type: "palette", open: false })
     const name = prompt("Name of the computer (what `past login` will be called in Devices)", "laptop")?.trim()
     if (!name) return
     drive.makeRecovery(`cli-${name.replace(/[^\w.-]+/g, "-")}`, drive.credId() ?? undefined)
@@ -2628,7 +2629,6 @@ function onAct(t) {
     return
   }
   if (act === "enroll") {
-    dispatch({ type: "palette", open: false })
     drive.enroll(model)
       .then(() => ensureDevice()).then(() => { state.creds++; creds = null; render() })
       .catch((e) => { if (!cancelled(e)) alert(e.message) })
@@ -2641,10 +2641,10 @@ function onAct(t) {
   if (act === "palette-off") { dispatch({ type: "palette", open: false }); return }
   if (act === "palette-clear") { const q = document.querySelector(".hdr .q"); if (q) { q.value = ""; q.focus() } dispatch({ type: "query", value: "" }); return }
   if (act === "go") { dispatch({ type: "go", app: t.dataset.app, path: t.dataset.app === "files" ? "/" : undefined }); return }
-  if (act === "upload") { dispatch({ type: "palette", open: false }); document.getElementById("pick").click(); return }
+  if (act === "upload") { document.getElementById("pick").click(); return }
   // The lock screen's `host/<handle>` line: another drive — a handle on this origin, or the full address of a self-hosted
   // one. The page moves there; on past.app the worker's handle cookie makes it this device's drive from then on
-  // (drive.past.app/ redirects to it), so a shell that landed on the demo leaves it for good. Log out first: the palette has no switch.
+  // (drive.past.app/ redirects to it), so a shell that landed on the demo leaves it for good. Log out first: the search has no switch.
   // The iOS shell is bound to past.app (WKAppBoundDomains, the price of its offline page): handles only there.
   if (act === "switch-drive") {
     const shell = !!window.webkit?.messageHandlers?.files // Android's shell navigates anywhere
@@ -2658,16 +2658,12 @@ function onAct(t) {
     return
   }
   // Log out: the session, the MK cache, the index caches and the shell's Keychain code go; the passkey stays.
-  if (act === "logout") {
-    dispatch({ type: "palette", open: false })
-    drive.forget().catch(() => {}).then(() => { drive.lock(); dispatch({ type: "session", session: "locked" }) })
-    return
-  }
-  if (act === "backup") { doBackup(); return }
+  if (act === "logout") { drive.forget().catch(() => {}).then(() => { drive.lock(); dispatch({ type: "session", session: "locked" }) }); return }
+  // Back up: the camera roll (doBackup), and the synced folders through the tick that mirrors them
+  if (act === "backup") { if (drive.hasPhotos()) doBackup(); syncTick(true); return }
   if (act === "freeup") { doFreeup(); return }
   if (act === "sync-folder") { doAddFolder(); return }
   if (act === "pin" || act === "unpin") {
-    dispatch({ type: "palette", open: false })
     const at = pins().filter((p) => p !== state.path)
     if (act === "pin") at.push(state.path)
     try { localStorage.setItem(PINS, JSON.stringify(at)) } catch {}
@@ -2688,7 +2684,7 @@ function onAct(t) {
     painted.app = ""; render()
     return
   }
-  if (act === "open-file") { dispatch({ type: "palette", open: false }); openBlob(t.dataset.id, t.dataset.name); return }
+  if (act === "open-file") { openBlob(t.dataset.id, t.dataset.name); return }
   if (act === "download") { openBlob(t.dataset.id, t.dataset.name); return }
   if (act === "share-folder") { dispatch({ type: "sheet", sheet: { kind: "share", src: { prefix: state.path } } }); return }
   if (act === "share-file") { dispatch({ type: "sheet", sheet: { kind: "share", src: { ids: [t.dataset.id] } } }); return }
@@ -2703,16 +2699,13 @@ function onAct(t) {
   }
   if (act === "restore") { doRestore(t.dataset.id).catch((e) => alert(e.message)); return }
   if (act === "purge") { doPurge([t.dataset.id]).catch((e) => alert(e.message)); return }
-  if (act === "empty-trash") { dispatch({ type: "palette", open: false }); doPurge(Object.keys(trash)).catch((e) => alert(e.message)); return }
-  if (act === "trash") { dispatch({ type: "go", app: "files", path: "/Trash" }); return }
-  if (act === "activity") { activity = null; dispatch({ type: "go", app: "settings", path: "/activity" }); return }
+  if (act === "empty-trash") { doPurge(Object.keys(trash)).catch((e) => alert(e.message)); return }
   if (act === "view-at") { viewAt(Number(t.dataset.at)); return }
   if (act === "view-at-input") { const v = document.getElementById("ac-at").value; if (v) viewAt(new Date(v).getTime()); return }
   if (act === "back-now") { leavePast(); return }
   if (act === "revert") { dispatch({ type: "sheet", sheet: { kind: "revert", at: state.past.at, entries: state.past.entries } }); return }
   if (act === "revert-go") { doRevert(state.sheet); return }
   if (act === "restore-past") { doRestorePast(t.dataset.id).catch((e) => alert(e.message)); return }
-  if (act === "shares") { dispatch({ type: "go", app: "settings", path: "/shares" }); return }
   if (act === "sheet-off") { dispatch({ type: "sheet", sheet: null }); return }
   if (act === "share-create") {
     const days = Number(document.getElementById("sh-exp").value)
