@@ -2,7 +2,7 @@
 // registry, takes core's state and services from its exports. Delete this file's <script> in index.html and the
 // page boots without a Photos app.
 import { drive } from "../drive.js"
-import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, catchup, deviceName, dispatch, esc, flushMeta, framed, genThumb, genVideoThumb, listThumbs, loadThumb, painted, photosFolder, phUrl, pretty, register, render, searchBar, state, thumbCache, thumbKnown, thumbOnlyBytes, thumbsWarm, tint, videoCells, warmThumbs, wide } from "../app.js"
+import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, catchup, deviceName, dispatch, esc, flushMeta, framed, genThumb, genVideoThumb, listThumbs, loadThumb, painted, photosFolder, phUrl, picked, pretty, register, render, searchBar, state, thumbCache, thumbKnown, thumbOnlyBytes, thumbsFetching, thumbsWarm, tint, videoCells, warmThumbs, wide } from "../app.js"
 
 
 // A Live Photo lands as two files: the still and, beside it, a clip of the same name — the still's
@@ -88,16 +88,19 @@ function gallery() {
   value.monthByLabel = new Map(value.months.map((mo) => [mo.label, mo]))
   value.ids = new Set() // a seek hit on a Live Photo's clip counts for its still, as findPhoto resolves it
   for (const mo of value.months) for (const p of mo.items) { value.ids.add(p.id); if (p.live) value.ids.add(p.live.id) }
+  value.keys = value.months.flatMap((mo) => mo.items.map(keyOf)) // what All takes, once per build: the header asks on every paint
   galleryCache = value
   return value
 }
 
+const keyOf = (p) => p.live ? `${p.id},${p.live.id}` : p.id // a Live Photo is picked whole: the still and its clip move, share and go together
 function tileHTML(p) {
   const blur = !p.url && p.ph ? `<img class="blur" src="${phUrl(p)}" alt="">` : ""
   const img = p.url
     ? `<img data-pid="${esc(p.id)}" src="${p.url}" decoding="async" class="on" alt="">`
     : `<img data-pid="${esc(p.id)}" decoding="async" alt="">`
-  return `<div class="th t${tint(p.id)}" data-act="photo" data-id="${esc(p.id)}">${blur}${img}${p.video ? `<span class="play"></span>` : ""}</div>`
+  const key = keyOf(p)
+  return `<div class="th t${tint(p.id)}${picked(key) ? " picked" : ""}" data-act="photo" data-id="${esc(p.id)}" data-key="${esc(key)}">${blur}${img}${p.video ? `<span class="play"></span>` : ""}</div>`
 }
 
 function photoCols() { return wide() ? 5 : 3 }
@@ -454,7 +457,6 @@ async function backfillThumbs(now = false) {
         cache?.put(`/t/${p.o}`, bytes).catch(() => {})
         minted++
         catchup.make.made++
-        if (minted % 200 === 0) { cached = null; const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || "" }
       } catch (e) {
         if (e?.status === 429 || e?.status === 500 || e?.status === 503) stop = true
         else { p._noThumb = e?.message || String(e); catchup.make.failed++ }
@@ -467,7 +469,7 @@ async function backfillThumbs(now = false) {
     if (minted && !document.querySelector(".lightbox")) kickSeek()
     await warmThumbs(photos().items)
     await flushMeta()
-  } catch {} finally { backfillBusy = false; catchup.make.end = performance.now(); paintWorkBadge(); cached = null; const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || "" }
+  } catch {} finally { backfillBusy = false; catchup.make.end = performance.now(); paintWorkBadge(); cached = null; repaintSettings() }
 }
 // Minting no longer waits for the gallery: a drive is a drive whatever screen is on, and the
 // backlog is what makes every other device instant. Still off while the tab is hidden, while the
@@ -482,7 +484,11 @@ let photoSeek = { q: "", ids: [] }
 let pqTimer = null
 let seek = null // the seek layer below, once loaded; everything guards with seek?. — declared here: register() paints before that block runs
 let installedNow = () => {} // Settings › Search model: set once seek is in
-let cached = null // Settings › Thumbnails: { here, store, bytes } as of the last count
+let cached = null // Settings › Photos: { here, store, bytes, toMake, makeBytes, failed } as of the last count; null asks for one
+// The Photos section of Settings, redrawn in place when it is on screen: a count landed, a pass ended — and every 2 s
+// while thumbs are fetched or made, so the rows count along without a rebuild per file.
+const repaintSettings = () => { const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || "" }
+setInterval(() => { if (backfillBusy || thumbsFetching()) repaintSettings() }, 2000)
 let counting = false
 // Metadata predicates: "2013", "june 2013", "2013-06", "redmi", "video", "italy", "monterosso al mare", "IMG_2193" —
 // pure local filter on index fields (t, cam, lens, place, by, name, kind), instant, works without the model.
@@ -682,6 +688,7 @@ const app = {
   paint: paintPhotos,
   extra: paintSeekPane,
   find: findPhoto,
+  pickAll: () => (state.pq != null && photoSeek.q ? photoSeek.ids.map(findPhoto).filter(Boolean).map(keyOf) : gallery().keys), // All: a search's hits while one is open, else the gallery
   place() { // the count — and, on a gallery other than the drive's own, the folder it is: "Photos-Pro · 1,240 photos"
     const n = gallery().total, at = folder()
     const count = n ? `${n.toLocaleString()} photo${n === 1 ? "" : "s"}` : ""
@@ -701,8 +708,9 @@ const app = {
     if (act === "seek-index-now") { indexNow(); return true }
     if (act === "seek-pause") { seek.pause(true); painted.app = ""; render(); return true }
     if (act === "seek-resume") { seek.pause(false); kickSeek(); painted.app = ""; render(); return true }
-    if (act === "thumbs-mint") { backfillThumbs(true); cached = null; const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || ""; return true }
-    if (act === "thumbs-warm") { cached = null; warmThumbs(photos().items).then(() => backfillThumbs()).finally(() => { cached = null; const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || "" }); return true }
+    // The user's own act relists t/ first: another device may have minted since this page opened.
+    if (act === "thumbs-mint") { cached = null; repaintSettings(); listThumbs(true).then(() => backfillThumbs(true)); return true }
+    if (act === "thumbs-warm") { listThumbs(true).then(() => { const pass = warmThumbs(photos().items); repaintSettings(); return pass }).then(() => backfillThumbs()).finally(() => { cached = null; repaintSettings() }); return true }
     if (act === "seek-warm") { seek.warmText().then(() => seek.installed()).then((i) => { installedNow(i) }); return true } // the text tower onto the disk and into RAM; the row follows seek.onchange
     if (state.app !== "photos") return false
     if (act === "pq-set") { // a facet chip: the filter lands in the field as if typed
@@ -810,36 +818,60 @@ const seekReady = import("./seek.js").then((m) => {
   }
   app.kick = kickSeek
   app.warm = () => { if (seek.enabled() && !seek.lean()) seek.warmText?.() } // the text tower; a lean device (phone, shell) keeps its RAM until the search bar opens
-  // Settings › Photos: the index's state and the one act it takes — on, resume, index now (iOS: the phone does it),
-  // pause — and what the search has on this device: the model and the vocabulary, downloaded once (`installed`,
-  // asked on paint; the row is filled when it answers).
+  // Settings › Photos: the library in numbers, one per row. The store's thumbs from the Set the grid already keeps
+  // (listThumbs, fed by every mint and fetch here) — never a fresh listing of t/ for a row: 18k lines, 1.5 MB, on the
+  // link the work below saturates. The device's thumbs from one walk of the sealed store, sized from the same keys.
+  // Counted once per paint of Settings, again after a pass or on the user's own act; the mint's own row follows `mint`.
   const countCached = async () => {
     if (counting) return
     counting = true
     try {
-      const [cache, have] = await Promise.all([thumbCache(), listThumbs(true)]) // the store as it is now: another device may have minted since
+      const [cache, have] = await Promise.all([thumbCache(), listThumbs()])
       const keys = cache ? await cache.keys() : []
-      const ids = new Set(photos().items.map((p) => p.o))
       const held = new Set(keys.map((k) => k.slice(3)))
-      const store = [...ids].filter((o) => have.has(o)) // the thumbs that exist: on the store, or minted here a moment ago
-      const toMake = photos().items.filter((p) => !have.has(p.o) && !p._noThumb)
-      const failed = photos().items.filter((p) => !have.has(p.o) && p._noThumb).map((p) => `${p.name} (${p._noThumb})`)
-      cached = { here: store.filter((o) => held.has(o)).length, store: store.length, bytes: cache ? await cache.size() : 0, toMake: toMake.length, makeBytes: toMake.reduce((n, p) => n + (p.size || 0), 0), failed, at: Date.now() }
-    } catch { cached = { here: 0, store: 0, bytes: 0, toMake: 0, makeBytes: 0, failed: [], at: Date.now() } }
+      const seen = new Set() // an album's copy names the same object: one thumb, counted once
+      let store = 0, here = 0
+      const toMake = [], failed = []
+      for (const p of photos().items) {
+        if (seen.has(p.o)) continue
+        seen.add(p.o)
+        if (have.has(p.o)) { store++; if (held.has(p.o)) here++ }
+        else if (p._noThumb) failed.push(`${p.name} (${p._noThumb})`)
+        else toMake.push(p)
+      }
+      cached = { here, store, bytes: cache ? await cache.size(keys) : 0, toMake: toMake.length, makeBytes: toMake.reduce((n, p) => n + (p.size || 0), 0), failed, fetched: catchup.fetch.n }
+    } catch { cached = { here: 0, store: 0, bytes: 0, toMake: 0, makeBytes: 0, failed: [], fetched: catchup.fetch.n } }
     finally { counting = false }
-    const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || ""
+    repaintSettings()
   }
   let installed = null
-  installedNow = (i) => { installed = i; if (state.app !== "settings") return; const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = app.settings() || "" }
+  installedNow = (i) => { installed = i; repaintSettings() }
   app.settings = () => {
-    if (!photos().items.length) return ""
+    const items = photos().items
+    if (!items.length) return ""
     const row = (name, meta, act, label) => `<div class="row"><div class="body"><div class="name">${esc(name)}</div><div class="meta">${esc(meta)}</div></div>${act ? `<button class="alt" data-act="${act}">${label}</button>` : ""}</div>`
-    const n = seekPending()
+    const N = (x) => x.toLocaleString()
+    let stills = 0, clips = 0, live = 0, ph = 0
+    for (const p of items) { if (p.video) clips++; else stills++; if (p.live) live++; if (p.ph) ph++ }
+    const blur = row("Blur placeholders", `${N(ph)} of ${N(items.length)} have one${ph < items.length ? ` · the other ${N(items.length - ph)} stay gray until a thumbnail is made` : ""}`, "", "")
+    const library = row("Library", `${N(stills)} photos · ${N(clips)} videos${live ? ` · ${N(live)} Live Photos` : ""}`, "", "")
+    // The thumbnails: on the store, on this device (the fast gallery — counted at the last count, plus what landed since),
+    // still to make here from the originals — and the ones this device tried and could not, by name and reason.
+    const here = cached ? Math.min(cached.store, cached.here + catchup.fetch.n - cached.fetched) : 0
+    const thumbs = !cached ? row("Thumbnails", "Counting…", "", "")
+      : thumbsFetching() ? row("Thumbnails", `${N(cached.store)} in the store · ${N(here)} on this device · fetching the rest`, "", "")
+      : row("Thumbnails", `${N(cached.store)} in the store · ${N(here)} on this device · ${pretty(cached.bytes)}`, here < cached.store ? "thumbs-warm" : "", "Fetch now")
+    const failed = cached?.failed.length ? ` · ${N(cached.failed.length)} cannot be made here: ${cached.failed.slice(0, 3).join(", ")}${cached.failed.length > 3 ? "…" : ""}` : ""
+    const make = !cached ? ""
+      : backfillBusy && mint.total ? row("To make", `Making ${N(mint.done)} of ${N(mint.total)} here, from the originals${catchup.make.failed ? ` · ${N(catchup.make.failed)} failed` : ""}`, "", "")
+      : cached.toMake ? row("To make", `${N(cached.toMake)} not made yet · up to ${pretty(cached.makeBytes)} to read from the originals${failed}`, "thumbs-mint", "Make now")
+      : row("To make", `Every thumbnail made${failed}`, "", "")
+    const n = seekPending(), idx = `${N(stills - n)} indexed`
     const line = !seek.enabled() ? row("Photo search", "Off. One-time model download; indexing runs on this device. Dates, cameras and places search without it.", "seek-on", "Enable")
-      : seek.paused() ? row("Photo search", `Paused · ${n} photos waiting`, "seek-resume", "Resume")
-      : drive.nativeKind() === "ios" && n ? row("Photo search", `${n} photos to index — on the charger, or now`, "seek-index-now", "Index now")
-      : n && seek.builds() ? (/^indexing|^reading text/.test(seek.state) ? row("Photo search", `Indexing · ${n} left`, "seek-pause", "Pause") : row("Photo search", `${n} to index — after the thumbnails`, "seek-pause", "Pause"))
-      : row("Photo search", n ? `${n} photos waiting for a device that indexes` : "Every photo indexed", "", "")
+      : seek.paused() ? row("Photo search", `${idx} · paused, ${N(n)} waiting`, "seek-resume", "Resume")
+      : drive.nativeKind() === "ios" && n ? row("Photo search", `${idx} · ${N(n)} to index — on the charger, or now`, "seek-index-now", "Index now")
+      : n && seek.builds() ? (/^indexing|^reading text/.test(seek.state) ? row("Photo search", `${idx} · indexing, ${N(n)} left`, "seek-pause", "Pause") : row("Photo search", `${idx} · ${N(n)} to index — after the thumbnails`, "seek-pause", "Pause"))
+      : row("Photo search", n ? `${idx} · ${N(n)} waiting for a device that indexes` : `${idx} · every photo`, "", "")
     // Cold: on the disk, not in RAM (the first query pays the load). Warm: loaded, a query answers at once. Active: at work.
     const busy = /downloading|compiling|warming/.test(seek.state)
     const parts = installed ? [installed.text && "text model", installed.vocab && "vocabulary", installed.vision && "photo model"].filter(Boolean).join(", ") : ""
@@ -850,17 +882,8 @@ const seekReady = import("./seek.js").then((m) => {
       : seek.warm() ? row("Search model", `Warm · ${parts} loaded, a search answers at once`, "", "")
       : row("Search model", `Cold · ${parts} on this device; the first search loads them`, "seek-warm", "Warm up")
     if (seek.enabled() && !installed) seek.installed().then(installedNow)
-    // The thumbnails: how many of the library are on this device (the fast gallery), how many the store holds, how many
-    // are still to make — and the ones this device tried and could not, by name and reason (a pass names them; before it
-    // they are "not made yet"). Counted once per paint from the device cache and the store listing; never cleared from here.
-    const media = photos().items.length
-    const thumbs = cached
-      ? row("Thumbnails", `${cached.here.toLocaleString()} of ${media.toLocaleString()} on this device · ${pretty(cached.bytes)}${cached.here < cached.store ? ` · ${(cached.store - cached.here).toLocaleString()} to download` : ""}${cached.toMake ? ` · ${cached.toMake.toLocaleString()} not made yet${backfillBusy ? ", making" : ` — made here from the originals, up to ${pretty(cached.makeBytes)} to read`}` : ""}${cached.failed.length ? ` · ${cached.failed.length} cannot be made here: ${cached.failed.slice(0, 3).join(", ")}${cached.failed.length > 3 ? "…" : ""}` : ""}`,
-        cached.here < cached.store ? "thumbs-warm" : cached.toMake && !backfillBusy ? "thumbs-mint" : "", cached.here < cached.store ? "Fetch now" : "Make now")
-      : row("Thumbnails", "Counting…", "", "")
     if (!cached) countCached()
-    else if (Date.now() - cached.at > 10_000 && (backfillBusy || cached.here < cached.store)) countCached() // work under way: count again every 10 s
-    return `<div class="section" data-app="photos"><h2>Photos</h2>${thumbs}${line}${model}</div>`
+    return `<div class="section" data-app="photos"><h2>Photos</h2>${blur}${library}${thumbs}${make}${line}${model}</div>`
   }
   app.flags = () => ({ seek: seek.enabled() }) // publishDisk: the shells' background tasks honour the opt-in
   if (state.pq) seekOn() // a ?q= scene painted before this module loaded

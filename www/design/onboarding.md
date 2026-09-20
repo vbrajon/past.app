@@ -26,7 +26,6 @@ Today, from code. Then the ideal, per persona. Then what to test. Every "today" 
 5. Free-up runs monthly, deletes originals after verify, OS dialog only (`app.js:1863-1904`).
 6. Files app integration appears on first `publishDisk`, unannounced (`Files.swift:289-311`).
 7. Android: no quick unlock (`FilesBridge.kt:71`), no cross-device passkey fallback (`ExplorerActivity.kt:78`).
-8. `limitsNavigationsToAppBoundDomains = true` with no `WKAppBoundDomains` in `ios/` — [INFERENCE] every load fails at HEAD unless the build injects it.
 
 ### Self-host
 
