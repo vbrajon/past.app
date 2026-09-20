@@ -209,6 +209,7 @@ export const drive = {
   async forget() {
     try { for (const k of Object.keys(localStorage)) if (k.startsWith("drive") && k.endsWith(BASE ? `@${BASE}` : "")) localStorage.removeItem(k) } catch {}
     try { for (const k of await caches.keys()) if (k.startsWith("drv-")) await caches.delete(k) } catch {}
+    try { const dir = await navigator.storage.getDirectory(); for await (const name of dir.keys()) if (name.startsWith("index-")) await dir.removeEntry(name) } catch {} // the boot index (app.js), one file per account
     if (this.hasFiles()) await this.nativeCall("sessionForget").catch(() => {})
   },
   async fingerprint() {
