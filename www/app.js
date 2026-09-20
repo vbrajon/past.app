@@ -507,9 +507,11 @@ async function finishUnlock() {
   state.lockErr = ""
   state.session = "unlocked"
   state.busy = "Loading…"
+  catchup.sessionAt = performance.now()
   render()
   try { await boot() } catch {} // offline: the cached paint stands; `wake` signs in for real when the network is back
   finally { state.busy = ""; render() }
+  if (catchup.paintAt) diag.note(openedText())
   setTimeout(() => syncTick(), 1000) // first sync + unattended backup right after the first paint, not at the first 15 s tick
   // Not unlocked via Face ID: rotate this device's quick-unlock code (keychain), then republish with it.
   drive.nativeProvision().then(() => drive.publishDisk?.(owned, tombstones, flags())).catch(() => {})
@@ -528,6 +530,8 @@ async function boot() {
   indexStore = await drive.sealed("drv-index")
   let cached = null
   try { cached = JSON.parse(new TextDecoder().decode(await indexStore.match("/index"))) } catch {}
+  catchup.cacheAt = performance.now()
+  catchup.cached = !!cached?.entries
   listThumbs().catch(() => {}) // one /ls of t/ gates every thumb read: asked now, beside the index, not after the first tile
   // The device cache paints at once and the busy pill goes; the store's newest records repaint it before any
   // index download; without a cache, the index once it is in. Its own map: the replay mutates the store's, and
@@ -1033,10 +1037,18 @@ export async function thumbOnlyBytes(p) {
   cache?.put(key, bytes).catch(() => {})
   return bytes
 }
-// This device's catch-up since the drive opened, for Settings › This device: unlock to paint, the thumbs
-// fetched (counted where they land), the originals read (wire bytes, from resource timing: the same origin
-// tells transferSize), and what the mint made of them (photos.js counts). One session, RAM only.
-export const catchup = { unlockAt: 0, paintAt: 0, fetch: { at: 0, end: 0, n: 0, bytes: 0 }, originals: { n: 0, bytes: 0 }, make: { at: 0, end: 0, made: 0, failed: 0 } }
+// This device's catch-up since the drive opened, for Settings › This device: the open in phases (unlock → session →
+// cache read → paint → journal), the thumbs fetched (counted where they land), the originals read (wire bytes, from
+// resource timing: the same origin tells transferSize), and what the mint made of them (photos.js counts). RAM only.
+export const catchup = { unlockAt: 0, sessionAt: 0, cacheAt: 0, cached: false, paintAt: 0, fetch: { at: 0, end: 0, n: 0, bytes: 0 }, originals: { n: 0, bytes: 0 }, make: { at: 0, end: 0, made: 0, failed: 0 } }
+export const clock = (ms) => ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)}`
+// "Opened in 5.1 s: unlock 0.3 s · cache 4.2 s · paint 0.1 s · journal 3.9 s" — the same line for the row and the log.
+export function openedText() {
+  const c = catchup
+  if (!c.paintAt) return ""
+  const phases = [["unlock", c.unlockAt, c.sessionAt], [c.cached ? "cache" : "no cache", c.sessionAt, c.cacheAt], ["paint", c.cacheAt, c.paintAt], ["journal", c.paintAt, c.fetch.at]].filter(([, a, b]) => a && b)
+  return `Opened in ${clock(c.paintAt - c.unlockAt)}: ${phases.map(([n, a, b]) => `${n} ${clock(b - a)}`).join(" · ")}`
+}
 new PerformanceObserver((l) => {
   for (const e of l.getEntries()) if (e.name.includes(`${BASE}/o/o/`)) { catchup.originals.n++; catchup.originals.bytes += e.transferSize }
 }).observe({ type: "resource" })
