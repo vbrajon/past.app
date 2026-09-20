@@ -71,11 +71,11 @@ async function hkdfBits(secret, info) {
   const k = await crypto.subtle.importKey("raw", secret, "HKDF", false, ["deriveBits"])
   return new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(32), info: new TextEncoder().encode(info) }, k, 256))
 }
-async function gzip(bytes) {
+export async function gzip(bytes) {
   const s = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))
   return new Uint8Array(await new Response(s).arrayBuffer())
 }
-async function gunzip(bytes) {
+export async function gunzip(bytes) {
   const s = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))
   return new Uint8Array(await new Response(s).arrayBuffer())
 }
