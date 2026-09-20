@@ -1297,17 +1297,18 @@ export const drive = {
     const wk = await crypto.subtle.importKey("raw", wrap, "AES-GCM", false, ["decrypt"])
     return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.slice(4, 16) }, wk, buf.slice(16, 64)))
   },
-  // Body chunks under a raw file key — what a share recipient holds instead of the wrap key.
+  // Body chunks under a raw file key — what a share recipient holds instead of the wrap key. Chunks are
+  // independent (a nonce per index): all in flight at once — WKWebView pays an IPC per WebCrypto call.
   async decryptBody(buf, fileKeyRaw) {
     const fk = await crypto.subtle.importKey("raw", fileKeyRaw, "AES-GCM", false, ["decrypt"])
-    const parts = []
+    const jobs = []
     for (let o = 64, i = 0; o < buf.length; i++) {
       const size = Math.min(this.CHUNK + 16, buf.length - o)
       const final = o + size >= buf.length
-      parts.push(new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: this.nonce(i, final) }, fk, buf.slice(o, o + size))))
+      jobs.push(crypto.subtle.decrypt({ name: "AES-GCM", iv: this.nonce(i, final) }, fk, buf.slice(o, o + size)))
       o += size
     }
-    return concat(...parts)
+    return concat(...(await Promise.all(jobs)).map((p) => new Uint8Array(p)))
   },
   async decrypt(buf, wrap = this.mk) { return this.decryptBody(buf, await this.unwrapKey(buf, wrap)) },
   // Same body, new owner: the file key (b64u, as records carry it) re-wrapped under `wrap`, the

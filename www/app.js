@@ -528,8 +528,10 @@ async function boot() {
     for (const k of await caches.keys()) if (k.startsWith("drv-") && !k.endsWith(`-${fp}`)) caches.delete(k)
   } catch {}
   indexStore = await drive.sealed("drv-index")
-  let cached = null
-  try { cached = JSON.parse(new TextDecoder().decode(await gunzip(await indexStore.match("/index")))) } catch {} // gzipped like .index: a 30k-entry index is 5 MB, not 20 — a sealed 64 KB chunk is one WebCrypto call, and WKWebView pays an IPC per call
+  let cached = null, sealedIndex = null
+  try { sealedIndex = await indexStore.match("/index") } catch {}
+  catchup.decryptAt = performance.now()
+  try { if (sealedIndex) cached = JSON.parse(new TextDecoder().decode(await gunzip(sealedIndex))) } catch {} // gzipped like .index: a 30k-entry index is 5 MB, not 20
   catchup.cacheAt = performance.now()
   catchup.cached = !!cached?.entries
   listThumbs().catch(() => {}) // one /ls of t/ gates every thumb read: asked now, beside the index, not after the first tile
@@ -1038,15 +1040,15 @@ export async function thumbOnlyBytes(p) {
   return bytes
 }
 // This device's catch-up since the drive opened, for Settings › This device: the open in phases (unlock → session →
-// cache read → paint → journal), the thumbs fetched (counted where they land), the originals read (wire bytes, from
-// resource timing: the same origin tells transferSize), and what the mint made of them (photos.js counts). RAM only.
-export const catchup = { unlockAt: 0, sessionAt: 0, cacheAt: 0, cached: false, paintAt: 0, fetch: { at: 0, end: 0, n: 0, bytes: 0 }, originals: { n: 0, bytes: 0 }, make: { at: 0, end: 0, made: 0, failed: 0 } }
+// cache decrypt → parse → paint → journal), the thumbs fetched (counted where they land), the originals read (wire
+// bytes, from resource timing: the same origin tells transferSize), and what the mint made of them (photos.js). RAM only.
+export const catchup = { unlockAt: 0, sessionAt: 0, decryptAt: 0, cacheAt: 0, cached: false, paintAt: 0, fetch: { at: 0, end: 0, n: 0, bytes: 0 }, originals: { n: 0, bytes: 0 }, make: { at: 0, end: 0, made: 0, failed: 0 } }
 export const clock = (ms) => ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)}`
-// "Opened in 5.1 s: unlock 0.3 s · cache 4.2 s · paint 0.1 s · journal 3.9 s" — the same line for the row and the log.
+// "Opened in 5.1 s: unlock 0.3 s · decrypt 4.0 s · parse 0.2 s · paint 0.1 s · journal 3.9 s" — the row and the log.
 export function openedText() {
   const c = catchup
   if (!c.paintAt) return ""
-  const phases = [["unlock", c.unlockAt, c.sessionAt], [c.cached ? "cache" : "no cache", c.sessionAt, c.cacheAt], ["paint", c.cacheAt, c.paintAt], ["journal", c.paintAt, c.fetch.at]].filter(([, a, b]) => a && b)
+  const phases = [["unlock", c.unlockAt, c.sessionAt], [c.cached ? "decrypt" : "no cache", c.sessionAt, c.decryptAt], ...(c.cached ? [["parse", c.decryptAt, c.cacheAt]] : []), ["paint", c.cacheAt, c.paintAt], ["journal", c.paintAt, c.fetch.at]].filter(([, a, b]) => a && b)
   return `Opened in ${clock(c.paintAt - c.unlockAt)}: ${phases.map(([n, a, b]) => `${n} ${clock(b - a)}`).join(" · ")}`
 }
 new PerformanceObserver((l) => {
