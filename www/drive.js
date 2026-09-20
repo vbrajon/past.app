@@ -1014,11 +1014,13 @@ export const drive = {
         for (const [k, rec] of head) { this.apply(view, rec, ms(k)); view.version = k }
         onPaint?.(view)
       }
+      // Young cache: the store's own replay for the screen and the running state. Not for compaction — that path
+      // rereads .index (app.js boot): a cache must never seed what rewrites the store.
       if (cached.tomb && cached.shares && cached.devices && ms(cached.version) > Date.now() - this.RETENTION / 2) {
         Object.assign(st, { entries: { ...cached.entries }, trash: { ...cached.trash }, tomb: { ...cached.tomb }, shares: { ...cached.shares }, devices: { ...cached.devices }, maintAt: cached.maintAt || "" })
         version = cached.version
         for (const [k, rec] of head) { this.apply(st, rec, ms(k)); version = k }
-        return { ...st, version, delta: head.length, hadIndex: true }
+        return { ...st, version, delta: head.length, hadIndex: true, fromCache: true }
       }
     }
     try {
