@@ -3,7 +3,7 @@
 // meta + one act, in sections; an app adds its own section with `settings()` (Photos: the index) and its own pages
 // with `pages` (members.js). The acts are the core's (app.js onAct): this screen only lays them out.
 import { BASE, drive } from "../drive.js"
-import { backup, bgOn, catchup, contributions, diag, dispatch, esc, owned, pages, pins, pretty, register, state } from "../app.js"
+import { backup, bgOn, catchup, clock, contributions, diag, dispatch, esc, openedText, owned, pages, pins, pretty, register, state } from "../app.js"
 
 const row = (name, meta, act, label) => `<div class="row"><div class="body"><div class="name">${esc(name)}</div>${meta ? `<div class="meta">${esc(meta)}</div>` : ""}</div>${act ? `<button class="alt" data-act="${esc(act)}">${esc(label)}</button>` : ""}</div>`
 const section = (title, rows) => rows.length ? `<div class="section"><h2>${esc(title)}</h2>${rows.join("")}</div>` : ""
@@ -45,12 +45,11 @@ const loadText = (r) => {
   if (r.thermal) parts.push(`thermal ${r.thermal}${r.lowPower ? ", low power mode" : ""}`)
   return parts.join(" · ")
 }
-// The catch-up since the drive opened: unlock to paint, the thumbnails fetched, the originals read, what the mint
+// The catch-up since the drive opened: the open in phases, the thumbnails fetched, the originals read, what the mint
 // made of them. Numbers, one line, from `catchup` (app.js); "Nothing yet" until the drive is open.
-const clock = (ms) => ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)}`
 const catchupText = () => {
   const c = catchup, parts = []
-  if (c.paintAt) parts.push(`Opened in ${clock(c.paintAt - c.unlockAt)}`)
+  if (c.paintAt) parts.push(openedText())
   if (c.fetch.n) parts.push(`${c.fetch.n.toLocaleString()} thumbnails fetched, ${pretty(c.fetch.bytes)}${c.fetch.end ? ` in ${clock(c.fetch.end - c.fetch.at)}` : ", fetching"}`)
   if (c.originals.n) parts.push(`${c.originals.n.toLocaleString()} reads of originals, ${pretty(c.originals.bytes)}`)
   if (c.make.at) parts.push(`${c.make.made.toLocaleString()} made, ${c.make.failed.toLocaleString()} failed${c.make.end ? ` in ${clock(c.make.end - c.make.at)}` : ", making"}`)
