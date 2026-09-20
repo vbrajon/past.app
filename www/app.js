@@ -597,9 +597,12 @@ async function boot() {
     for (const k of await caches.keys()) if (k.startsWith("drv-index") || (k.startsWith("drv-") && !k.endsWith(`-${fp}`))) caches.delete(k) // drv-index-*: the boot index's former home
   } catch {}
   drive.publishDisk?.(owned, tombstones, flags())?.catch(() => {})
-  // Compact when the delta grew, and at least once a day: that run snapshots and retires.
+  // Compact when the delta grew, and at least once a day: that run snapshots and retires. From the store's own replay,
+  // never from the cache: a young cache paints and runs the session (loadDrive), but what rewrites .index rereads it.
   if (!res.hadIndex || res.delta >= 50 || maintAt !== new Date().toISOString().slice(0, 10)) {
-    drive.compact({ entries: owned, tomb: tombstones, shares, trash, devices, maintAt }, res.version).then(() => { maintAt = new Date().toISOString().slice(0, 10) }, () => {})
+    (res.fromCache ? drive.loadDrive(null) : Promise.resolve(res))
+      .then((truth) => drive.compact({ entries: truth.entries, tomb: truth.tomb, shares: truth.shares, trash: truth.trash, devices: truth.devices, maintAt: truth.maintAt }, truth.version))
+      .then(() => { maintAt = new Date().toISOString().slice(0, 10) }, () => {})
   }
   ensureDevice().catch(() => {}) // offline: the record waits in the queue like any write
   if (Object.values(shares).some((s) => s.op === "follow")) await mountFollows()
@@ -2793,6 +2796,12 @@ void start()
 // Offline shell (sw.js): once installed, the page and its modules come from the device. Resolves under <base>,
 // one worker per account. The iOS shell lists past.app as app-bound (WKAppBoundDomains), so it has one too.
 if (!framed) navigator.serviceWorker?.register("sw.js").catch(() => {})
+// A deploy (sw.js saw a script change): reload as soon as nothing is being written — never under an upload or a backup.
+navigator.serviceWorker?.addEventListener("message", (e) => {
+  if (e.data?.type !== "update") return
+  const when = () => { if (state.busy || syncBusy) setTimeout(when, 5000); else location.reload() }
+  when()
+})
 // A module script runs while readyState is already "interactive": a microtask here would settle
 // before apps/photos.js registered, and /photos would fall back to Files. DOMContentLoaded is the
 // first moment every deferred module has run.
