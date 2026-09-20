@@ -1019,6 +1019,7 @@ function rememberThumb(o) {
   thumbMinted.add(o)
   thumbHave?.add(o)
 }
+export const thumbKnown = (o) => thumbHave?.has(o) ?? true // sync, for the grid's pacing: unknown until the first /ls answers — then treated as held
 export async function listThumbs(fresh = false) {
   if (thumbHave && !fresh) return thumbHave
   if (fresh) thumbHaveP = null
