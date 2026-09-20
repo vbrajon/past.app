@@ -394,8 +394,11 @@ function enqueueThumb(el, p) {
   thumbQ.push([el, p])
   return true
 }
+// Twelve reads in flight on a desktop; four on a phone: a tile without a thumb reads its whole original (2–3 MB), and
+// four landing one after another beat twelve landing together thirty seconds later.
+const THUMB_PAR = drive.nativeKind() || /iPhone|iPad|Android/.test(navigator.userAgent) ? 4 : 12
 function pumpThumbs() {
-  while (thumbActive < 12 && thumbQ.length) {
+  while (thumbActive < THUMB_PAR && thumbQ.length) {
     const [el, p] = thumbQ.shift()
     thumbActive++
     loadThumb(el, p).catch((e) => {
