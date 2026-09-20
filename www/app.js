@@ -1053,14 +1053,14 @@ export async function thumbOnlyBytes(p) {
 // This device's catch-up since the drive opened, for Settings › This device: the open in phases (unlock → session →
 // cache decrypt → parse → paint → journal), the thumbs fetched (counted where they land), the originals read (wire
 // bytes, from resource timing: the same origin tells transferSize), and what the mint made of them (photos.js). RAM only.
-export const catchup = { unlockAt: 0, sessionAt: 0, decryptAt: 0, cacheAt: 0, cached: false, paintAt: 0, fetch: { at: 0, end: 0, n: 0, bytes: 0 }, originals: { n: 0, bytes: 0 }, make: { at: 0, end: 0, made: 0, failed: 0 } }
+export const catchup = { unlockAt: 0, sessionAt: 0, decryptAt: 0, cacheAt: 0, cached: false, saved: "", paintAt: 0, fetch: { at: 0, end: 0, n: 0, bytes: 0 }, originals: { n: 0, bytes: 0 }, make: { at: 0, end: 0, made: 0, failed: 0 } }
 export const clock = (ms) => ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)}`
 // "Opened in 5.1 s: unlock 0.3 s · decrypt 4.0 s · parse 0.2 s · paint 0.1 s · journal 3.9 s" — the row and the log.
 export function openedText() {
   const c = catchup
   if (!c.paintAt) return ""
   const phases = [["unlock", c.unlockAt, c.sessionAt], [c.cached ? "decrypt" : "no cache", c.sessionAt, c.decryptAt], ...(c.cached ? [["parse", c.decryptAt, c.cacheAt]] : []), ["paint", c.cacheAt, c.paintAt], ["journal", c.paintAt, c.fetch.at]].filter(([, a, b]) => a && b)
-  return `Opened in ${clock(c.paintAt - c.unlockAt)}: ${phases.map(([n, a, b]) => `${n} ${clock(b - a)}`).join(" · ")}`
+  return `Opened in ${clock(c.paintAt - c.unlockAt)}: ${phases.map(([n, a, b]) => `${n} ${clock(b - a)}`).join(" · ")}${c.saved ? ` · index ${c.saved}` : ""}`
 }
 new PerformanceObserver((l) => {
   for (const e of l.getEntries()) if (e.name.includes(`${BASE}/o/o/`)) { catchup.originals.n++; catchup.originals.bytes += e.transferSize }
@@ -1689,7 +1689,8 @@ async function saveIndex(entries, version) {
     const w = await f.createWritable()
     await w.write(await drive.encrypt(await gzip(new TextEncoder().encode(JSON.stringify({ entries, trash, version })))))
     await w.close()
-  } catch {}
+    catchup.saved = "saved"
+  } catch (e) { catchup.saved = `write failed: ${e?.message || e}` } // a WebKit without createWritable would say so here, not boot "no cache" for ever in silence
 }
 
 // Journal carries the object keys (k, tk): a later share needs no head read. `h` = sha-256 of
