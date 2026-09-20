@@ -107,7 +107,13 @@ export const diag = {
 }
 addEventListener("error", (e) => diag.note(`error ${e.message || ""} @${(e.filename || "").split("/").pop()}:${e.lineno || 0}`), true)
 addEventListener("unhandledrejection", (e) => diag.note(`reject ${e.reason?.stack?.split("\n").slice(0, 2).join(" ") || e.reason?.message || e.reason}`))
-diag.note(`boot ${performance.getEntriesByType("navigation")[0]?.type || "?"}${document.hidden ? " hidden" : ""}`)
+// The boot line carries where the time before this script went: the service worker's start, the page's first byte
+// (from it or the network), this script's run — a shell's black screen is one of those three.
+{
+  const nav = performance.getEntriesByType("navigation")[0]
+  const s = (ms) => `${(ms / 1000).toFixed(1)} s`
+  diag.note(`boot ${nav?.type || "?"}${document.hidden ? " hidden" : ""}${nav ? `: worker ${s(nav.workerStart)} · response ${s(nav.responseStart)} · script ${s(performance.now())}` : ""}`)
+}
 
 export function wide() {
   return matchMedia("(min-width: 768px)").matches
@@ -159,8 +165,9 @@ export function dispatch(a) {
       state.sel = state.sel === a.id ? "" : (a.id || "")
       break
     case "pick":
-      // A key toggles; the set empties → the mode ends. A new Set each time: painters compare by identity.
+      // A key toggles; `keys` replaces the set (All / None); the set empties → the mode ends. A new Set each time: painters compare by identity.
       if (a.off) { state.pick = null; break }
+      if (a.keys) { state.pick = a.keys.length ? new Set(a.keys) : null; break }
       { const s = new Set(state.pick); s.has(a.key) ? s.delete(a.key) : s.add(a.key); state.pick = s.size ? s : null }
       break
     case "pq":
@@ -352,16 +359,17 @@ function paintShell() {
 // The header: Back, app + place, Search. Share lives in the palette.
 // The search bar: the field between its glyph and ✕ (clears, shown with text) + Cancel (leaves). `cls` names the field, `off`/`clear` the acts.
 export const searchBar = (cls, value, placeholder, off, clear) => `<div class="bar">${icon("search")}<input class="${cls}" type="search" placeholder="${placeholder}" autocomplete="off" value="${esc(value)}" /><span class="n"></span><button class="ghost clear" data-act="${clear}" aria-label="Clear">✕</button><button class="cancel" data-act="${off}">Cancel</button></div>`
-// Selecting: ✕ leaves, the count is the title, the acts on the right — what applies to every picked item at once.
-// The Trash restores or deletes for good; anywhere else shares, moves, trashes.
+// Selecting: ✕ leaves, All / None takes or drops everything on the screen, the count is the title, the acts on the right —
+// what applies to every picked item at once. The Trash restores or deletes for good; anywhere else shares, moves, trashes.
 function paintChrome(hdr) {
   if (state.pick) {
     hdr.className = "hdr"
-    const n = state.pick.size
+    const all = pickAllKeys()
+    const more = !all.every((k) => state.pick.has(k)) // All only while it would take something; ✕ is how everything is dropped
     const acts = inTrash()
       ? `<button class="ghost" data-act="pick-restore" aria-label="Restore">${icon("restore")}</button><button class="ghost" data-act="pick-purge" aria-label="Delete permanently">${icon("trash")}</button>`
       : `<button class="ghost" data-act="pick-share" aria-label="Share">${icon("share")}</button><button class="ghost" data-act="pick-move" aria-label="Move">${icon("move")}</button><button class="ghost" data-act="pick-rm" aria-label="Delete">${icon("trash")}</button>`
-    hdr.innerHTML = `<button class="ghost" data-act="pick-off" aria-label="Done">✕</button><div class="ttl"><span class="app">${n} selected</span></div><div class="acts">${acts}</div>`
+    hdr.innerHTML = `<div class="acts"><button class="ghost" data-act="pick-off" aria-label="Done">✕</button>${more ? `<button class="txt" data-act="pick-all">All</button>` : ""}</div><div class="ttl"><span class="app">${state.pick.size} selected</span></div><div class="acts">${acts}</div>`
     return
   }
   if (apps[state.app]?.chrome?.(hdr)) return
@@ -549,21 +557,13 @@ async function finishUnlock() {
 }
 export let bgOn = true // shells: unattended backup/index/replica allowed (the key in the enclave keychain)
 
-// The boot index lives in OPFS, one sealed file per account, not in the Cache API: WebKit opens an origin's cache
-// storage by loading the record index of every store in it — 14k thumbs in drv-thumbs, 10 s on an iPhone — before
-// the first `keys()` or `match()` answers. Nothing touches the Cache API before the first paint.
-async function indexFile(create) {
-  try { return await (await navigator.storage.getDirectory()).getFileHandle(`index-${await drive.fingerprint()}`, { create }) } catch { return null }
-}
-async function loadIndex() {
-  const f = await indexFile(false)
-  const sealed = f && new Uint8Array(await (await f.getFile()).arrayBuffer())
-  return sealed?.length ? drive.decrypt(sealed) : null
-}
+// The boot index is one more sealed store (drive.sealed, OPFS): a file per account, no Cache API before the paint —
+// WebKit opens that by loading the record index of every store in the origin, 10 s on an iPhone when 14k thumbs lived there.
+const indexStore = () => drive.sealed("drv-index")
 async function boot() {
   for (const k of Object.keys(localStorage)) if (k.startsWith("driveIndex")) localStorage.removeItem(k) // pre-Cache-API home: WebKit's 5MB quota froze big indexes stale
   let cached = null, sealedIndex = null
-  try { sealedIndex = await loadIndex() } catch {}
+  try { sealedIndex = await (await indexStore())?.match("index") } catch {}
   catchup.decryptAt = performance.now()
   try { if (sealedIndex) cached = JSON.parse(new TextDecoder().decode(await gunzip(sealedIndex))) } catch {} // gzipped like .index: a 30k-entry index is 5 MB, not 20
   catchup.cacheAt = performance.now()
@@ -601,12 +601,15 @@ async function boot() {
   ensureDevice().catch(() => {}) // offline: the record waits in the queue like any write
   if (Object.values(shares).some((s) => s.op === "follow")) await mountFollows()
   warmAtRest() // every path into a drive ends here: a restored session warms like a fresh unlock
-  // Other accounts' caches go, and the pre-sealed ones once. Last and unawaited: opening the Cache API is the slow
-  // part on a phone (~10 s over 14k thumbs), and nothing here waits on it.
+  // Other accounts' stores go, the pre-sealed ones once, and every Cache API store that is not this account's originals
+  // or write queue — thumbs and the seek index moved to OPFS (drive.sealed), and a store of 14k stale records would keep
+  // the Cache API slow to open. Last and unawaited: opening it is the slow part on a phone, and nothing here waits on it.
   void (async () => {
     const fp = await drive.fingerprint()
     if (!localStorage.driveSealed) { for (const k of await caches.keys()) if (k.startsWith("drv-")) await caches.delete(k); localStorage.driveSealed = "1" } // pre-sealed caches held clear thumbs and index
-    for (const k of await caches.keys()) if (k.startsWith("drv-index") || (k.startsWith("drv-") && !k.endsWith(`-${fp}`))) caches.delete(k) // drv-index-*: the boot index's former home
+    for (const k of await caches.keys()) if (k.startsWith("drv-") && k !== `drv-data-${fp}` && k !== `drv-queue-${fp}`) caches.delete(k)
+    const root = await navigator.storage.getDirectory()
+    for await (const name of root.keys()) if ((name.startsWith("drv-") && !name.endsWith(`-${fp}`)) || name.startsWith("index-")) root.removeEntry(name, { recursive: true }).catch(() => {}) // index-*: one build's home for the boot index
   })().catch(() => {})
 }
 
@@ -941,8 +944,15 @@ function galleryAt() {
   return state.app === "files" && GALLERY.test(root) ? root : photosFolder()
 }
 
-// Thumb cache: sealed under the MK like the index, disposable, wiped with the account.
-export function thumbCache() { return drive.sealed("drv-thumbs") }
+// Thumb cache: sealed under the MK like the index, disposable, wiped with the account. The first open is timed:
+// the store is the suspect when a grid stays blurred (the Cache API paid 10 s here over 14k thumbs).
+let storeOpenMs = -1
+export async function thumbCache() {
+  const t = performance.now()
+  const c = await drive.sealed("drv-thumbs")
+  if (storeOpenMs < 0) storeOpenMs = performance.now() - t
+  return c
+}
 // Placeholder: ≤8px RGB packed [w, h, rgb…] → b64, ~70 chars carried by the journal
 // entry (op meta) — the whole library's blurry grid ships inside .index, zero requests.
 export function phOf(bmp) {
@@ -1211,7 +1221,12 @@ export async function loadThumb(el, p) {
     el.src = p.url
   }
   stagePh(p, bytes) // an entry imported without one (Takeout, an older mint) gets its blur here
-  if (!firstThumbAt) { firstThumbAt = true; performance.mark("photos:first-thumb") }
+  if (!firstThumbAt) { // one line per session: where the wait before the first sharp tile went
+    firstThumbAt = true
+    performance.mark("photos:first-thumb")
+    const grid = performance.getEntriesByName("photos:grid").at(-1)?.startTime
+    diag.note(`first thumb ${grid ? clock(performance.now() - grid) : "?"} after the grid: store open ${clock(storeOpenMs)}${catchup.fetch.n ? ` · fetched ${catchup.fetch.n}` : " · held"}`)
+  }
 }
 async function scaleBlob(bmp, max, quality) {
   const s = Math.min(1, max / Math.max(bmp.width, bmp.height))
@@ -1797,10 +1812,7 @@ async function doPurge(ids) {
 // own truth and .index stays on the store (drive.loadDrive).
 async function saveIndex(entries, version) {
   try {
-    const f = await indexFile(true)
-    const w = await f.createWritable()
-    await w.write(await drive.encrypt(await gzip(new TextEncoder().encode(JSON.stringify({ entries, trash, tomb: tombstones, shares, devices, maintAt, version })))))
-    await w.close()
+    await (await indexStore()).put("index", await gzip(new TextEncoder().encode(JSON.stringify({ entries, trash, tomb: tombstones, shares, devices, maintAt, version }))))
     catchup.saved = "saved"
   } catch (e) { catchup.saved = `write failed: ${e?.message || e}` } // a WebKit without createWritable would say so here, not boot "no cache" for ever in silence
 }
@@ -2242,13 +2254,17 @@ function rowHTML(r, on) {
   const name = r.dir ? r.name.replace(/^./, (c) => c.toUpperCase()) : r.name
   const date = r.mtime ? new Date(r.mtime).toISOString().slice(0, 10) + " - " : ""
   const meta = date + (r.dir ? `${String(r.n).replace(/\B(?=(\d{3})+(?!\d))/g, ",")} item${r.n === 1 ? "" : "s"}` : pretty(r.size))
-  const key = r.dir ? (r.mount || r.path === "/Trash" ? "" : `dir:${r.path}`) : r.id // a mount and the Trash itself are painted, never picked
+  const key = rowKey(r)
   return `<button class="q-row${on ? " on" : ""}${picked(key) ? " picked" : ""}" data-dir="${r.dir ? "1" : "0"}" data-path="${esc(r.path || "")}" data-id="${esc(r.id || "")}"${key ? ` data-key="${esc(key)}"` : ""} data-name="${esc(r.name)}" data-n="${r.n || 0}" data-size="${r.size || 0}">
     ${glyph(r)}
     <div class="body"><div class="name">${esc(name)}</div><div class="meta">${esc(meta)}</div></div>
     <div class="${r.dir ? "chev" : "chev off"}">›</div>
   </button>`
 }
+// A mount and the Trash itself are painted, never picked: no key.
+const rowKey = (r) => r.dir ? (r.mount || r.path === "/Trash" ? "" : `dir:${r.path}`) : r.id
+// Everything All would take: the app's own answer (the gallery, a search's hits), else the folder in view.
+const pickAllKeys = () => apps[state.app]?.pickAll?.() ?? rowsAt(state.path, state.entries).map(rowKey).filter(Boolean)
 
 // --- file preview: pane on wide, overlay on phone; thumbs/ph reused, originals only on demand ---
 
@@ -2536,24 +2552,45 @@ $app.addEventListener("click", (e) => {
   if (t.dataset.key && pickable() && (state.pick || e.metaKey || e.ctrlKey)) { e.preventDefault(); dispatch({ type: "pick", key: t.dataset.key }); return }
   onAct(t)
 })
-// Long press: a pointer held HOLD_MS on a row or a tile without drifting HOLD_PX starts the selection with it.
-// A drift is a scroll (the scroller's pointercancel ends it too); the context menu that would come with the hold is refused.
-// `held` marks the click its release raises (a touch may raise none: the next press clears it).
+// Long press: a pointer held HOLD_MS on a row or a tile without drifting HOLD_PX starts the selection with it. A drift is
+// a scroll (the scroller's pointercancel ends it too); the context menu that would come with the hold is refused.
+// The finger then slides on: every row or tile it enters flips once (`sweep.seen`). While selecting, any press sweeps
+// from its first drift (the origin flips too): rows and tiles then carry `touch-action: pan-y`, so a vertical pan is the
+// scroller's (a pointercancel ends the sweep before it flipped anything) and a sideways one is ours for the whole gesture.
+// `held` marks the click the release raises (a touch may raise none: the next press clears it); the touchmove of a sweep
+// under way is refused so a scroller never takes the finger after a hold.
 const HOLD_MS = 450
 const HOLD_PX = 8
 let hold = null
 let held = false
+let sweep = null // { seen, x, y, from } — `from` set until the first drift flips it (a mouse press while selecting)
 const holdOff = () => { if (hold) { clearTimeout(hold.t); hold = null } }
+const sweepOff = () => { holdOff(); sweep = null }
+const flip = (key) => { sweep.seen.add(key); dispatch({ type: "pick", key }) }
 $app.addEventListener("pointerdown", (e) => {
   held = false
   const t = e.target.closest("[data-key]")
   if (!t || e.button !== 0 || !pickable()) return
-  holdOff()
-  hold = { x: e.clientX, y: e.clientY, t: setTimeout(() => { hold = null; held = true; dispatch({ type: "pick", key: t.dataset.key }) }, HOLD_MS) }
+  sweepOff()
+  const key = t.dataset.key
+  if (state.pick) { sweep = { seen: new Set(), x: e.clientX, y: e.clientY, from: key }; return }
+  hold = { x: e.clientX, y: e.clientY, t: setTimeout(() => { hold = null; held = true; sweep = { seen: new Set() }; flip(key) }, HOLD_MS) }
 })
-$app.addEventListener("pointermove", (e) => { if (hold && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > HOLD_PX) holdOff() })
-$app.addEventListener("pointerup", holdOff)
-$app.addEventListener("pointercancel", holdOff)
+$app.addEventListener("pointermove", (e) => {
+  if (hold && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > HOLD_PX) holdOff()
+  if (!sweep) return
+  if (sweep.from) {
+    const dx = Math.abs(e.clientX - sweep.x), dy = Math.abs(e.clientY - sweep.y)
+    if (Math.hypot(dx, dy) <= HOLD_PX) return
+    if (dy > dx && e.pointerType !== "mouse") { sweep = null; return } // a finger going up or down is scrolling
+    held = true; flip(sweep.from); sweep.from = ""
+  }
+  const t = document.elementFromPoint(e.clientX, e.clientY)?.closest("[data-key]")
+  if (t && !sweep.seen.has(t.dataset.key)) flip(t.dataset.key)
+})
+$app.addEventListener("pointerup", sweepOff)
+$app.addEventListener("pointercancel", sweepOff)
+$app.addEventListener("touchmove", (e) => { if (sweep && !sweep.from) e.preventDefault() }, { passive: false })
 $app.addEventListener("contextmenu", (e) => { if (e.target.closest("[data-key]") && pickable()) e.preventDefault() })
 
 
@@ -2562,6 +2599,7 @@ function onAct(t) {
   const act = t.dataset.act
   if (act) for (const a of Object.values(apps)) if (a.act?.(act, t)) return
   if (act === "pick-off") { dispatch({ type: "pick", off: true }); return }
+  if (act === "pick-all") { dispatch({ type: "pick", keys: pickAllKeys() }); return }
   if (act === "pick-share") { dispatch({ type: "sheet", sheet: { kind: "share", src: { ids: pickIds() } } }); return }
   if (act === "pick-move") { dispatch({ type: "sheet", sheet: { kind: "move" } }); return }
   if (act === "move-to") { doMove(t.dataset.path).catch((e) => alert(e.message)); return }
