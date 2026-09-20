@@ -1074,11 +1074,13 @@ function warmAtRest() {
   // Best-effort persistence: without it a browser evicts this origin's caches under pressure
   // (WebKit after a week unused), and the whole library is downloaded again for nothing.
   navigator.storage?.persist?.().catch(() => {})
+  // Newest first: the gallery opens on the latest months, and those tiles are the ones to have before the rest.
   const media = []
   for (const [id, e] of Object.entries(state.entries)) {
     const name = (e.path || "").split("/").pop() || ""
-    if (!e.trash && (IMAGE.test(name) || VIDEO.test(name))) media.push({ id, o: e.o, ph: e.ph })
+    if (!e.trash && (IMAGE.test(name) || VIDEO.test(name))) media.push({ id, o: e.o, ph: e.ph, t: e.t || e.mtime || 0 })
   }
+  media.sort((a, b) => b.t - a.t)
   // A busy store (429/503) leaves the pass unfinished: come back for the rest rather than
   // waiting for the next unlock. The search tower starts only once nothing is left to warm.
   thumbsAllHere = false
