@@ -25,6 +25,9 @@ targets:
         UILaunchScreen: { UIColorName: LaunchBackground }
         NSPhotoLibraryUsageDescription: Encrypted backup of your photos to your drive, and verified local space freeing.
         NSFaceIDUsageDescription: Unlock your drive.
+        # The only hosts the shell may load, and the only ones where WebKit runs a service worker (sw.js: the page
+        # reopens offline). past.app covers drive./box./<handle>; localhost is the simulator's authorizer.
+        WKAppBoundDomains: [past.app, localhost, drive.localhost]
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         UIBackgroundModes: [processing, fetch]

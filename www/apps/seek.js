@@ -515,7 +515,7 @@ function embed(msg, transfer = []) {
 }
 
 // The vector index is ~4 KB per photo (31 MB at 8k): keep the last folded copy in the
-// Cache API, namespaced by MK fingerprint like thumbs — a session pays the store once
+// OPFS (drive.sealed), namespaced by MK fingerprint like thumbs — a session pays the store once
 // per device, then only the s/ delta. Disposable: truth stays /.seek + s/ chunks.
 let savedVersion = ""
 const localIndex = () => drive.sealed("drv-seek")

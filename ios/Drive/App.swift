@@ -8,8 +8,9 @@ import AuthenticationServices
 // every OS. WKWebView has no WebAuthn (Apple limitation): the `webauthn` bridge
 // delegates the ceremony to ASAuthorization (native passkeys, PRF included); protocol,
 // envelopes and crypto stay in the page (drive.js).
-// The drive to open: the last `past.app/<handle>` link this device received (a claim link
-// first of all), else drive.past.app — the cookie's drive, or the public demo.
+// The drive to open: the last `past.app/<handle>/` this shell showed (a claim link first of all), else
+// drive.past.app — a redirect to the cookie's drive, or to the public demo. The service worker lives at
+// `past.app/<handle>/`: a cold start must land there, not on the redirect, to open offline.
 #if targetEnvironment(simulator)
 let defaultDriveURL = "http://localhost:8090"
 #else
@@ -17,13 +18,16 @@ let defaultDriveURL = "https://drive.past.app/"
 #endif
 enum Drive {
     static var url: URL { URL(string: ProcessInfo.processInfo.environment["DRIVE_URL"] ?? UserDefaults.standard.string(forKey: "driveURL") ?? defaultDriveURL)! }
-    // A universal link names a drive: remember it, open the link as given so a claim sets its cookie.
-    static func adopt(_ link: URL) -> URL? {
+    // A drive URL (a universal link, a committed navigation): remember it, return it as given so a claim sets its cookie.
+    @discardableResult static func adopt(_ link: URL) -> URL? {
         guard link.host == "past.app", let handle = link.pathComponents.dropFirst().first,
               handle.range(of: "^[a-z0-9][a-z0-9-]{0,31}$", options: .regularExpression) != nil else { return nil }
         UserDefaults.standard.set("https://past.app/\(handle)/", forKey: "driveURL")
         return link
     }
+    // WKAppBoundDomains (Info.plist): the hosts this web view may load, matched like WebKit does, by registrable domain.
+    static let bound = Bundle.main.object(forInfoDictionaryKey: "WKAppBoundDomains") as? [String] ?? []
+    static func isBound(_ host: String) -> Bool { bound.contains { host == $0 || host.hasSuffix(".\($0)") } }
 }
 let driveBg = UIColor { t in
     t.userInterfaceStyle == .dark
@@ -121,6 +125,19 @@ struct WebShell: UIViewRepresentable {
             // sees as a flash; the line is what says how much room there was.
             Diag.note("webcontent gone footprint=\(Diag.footprintMB())MB available=\(Diag.availableMB())MB")
             webView.reload()
+        }
+        // Where the page really is (drive.past.app/ redirected): the next cold start goes straight there.
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            if let url = webView.url { Drive.adopt(url) }
+        }
+        // A host outside WKAppBoundDomains would fail here ("App-bound domain failure"): Stripe's billing portal
+        // and any other outside link open in Safari instead.
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            if action.targetFrame?.isMainFrame != false, let url = action.request.url, let host = url.host?.lowercased(), !Drive.isBound(host) {
+                UIApplication.shared.open(url)
+                return decisionHandler(.cancel)
+            }
+            decisionHandler(.allow)
         }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             showLoadError(webView, error)
