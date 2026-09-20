@@ -209,7 +209,8 @@ export const drive = {
   async forget() {
     try { for (const k of Object.keys(localStorage)) if (k.startsWith("drive") && k.endsWith(BASE ? `@${BASE}` : "")) localStorage.removeItem(k) } catch {}
     try { for (const k of await caches.keys()) if (k.startsWith("drv-")) await caches.delete(k) } catch {}
-    try { const dir = await navigator.storage.getDirectory(); for await (const name of dir.keys()) if (name.startsWith("index-")) await dir.removeEntry(name) } catch {} // the boot index (app.js), one file per account
+    try { const dir = await navigator.storage.getDirectory(); for await (const name of dir.keys()) if (name.startsWith("drv-")) await dir.removeEntry(name, { recursive: true }) } catch {} // the sealed stores (index, thumbs, seek), per account
+    this._dirs.clear()
     if (this.hasFiles()) await this.nativeCall("sessionForget").catch(() => {})
   },
   async fingerprint() {
@@ -673,31 +674,43 @@ export const drive = {
     return bytes
   },
   // ---- device caches ----
-  // Nothing decrypted persists past RAM: every Cache API store holds DRV1 under the MK, bytes in, bytes
-  // out. Named by the MK fingerprint: another account's caches are wiped at boot, a revocation wipes all.
+  // Nothing decrypted persists past RAM: every store holds DRV1 under the MK, bytes in, bytes out. Named by the MK
+  // fingerprint: another account's stores are wiped at boot, a revocation wipes all. On OPFS, one file per key, not
+  // the Cache API: WebKit opens an origin's cache storage by reading the record index of every store in it — 14k
+  // thumbs, 10 s on an iPhone before the first tile — where a file is found by its name. Originals and the write
+  // queue stay in the Cache API (drive.data, drive.queue): hundreds of records, not thousands.
+  _dirs: new Map(), // name-fp → directory handle: a tile costs a file lookup, not a directory open and a hash
   async sealed(name) {
-    let c
-    try { c = await caches.open(`${name}-${await this.fingerprint()}`) } catch { return undefined }
+    let dir
+    try {
+      const full = `${name}-${await this.fingerprint()}`
+      dir = await (this._dirs.get(full) ?? this._dirs.set(full, navigator.storage.getDirectory().then((root) => root.getDirectoryHandle(full, { create: true })).catch((e) => { this._dirs.delete(full); throw e })).get(full))
+    } catch { return undefined }
     const drive = this
+    const file = (key) => encodeURIComponent(key)
+    const read = async (f) => new Uint8Array(await (await (await dir.getFileHandle(f)).getFile()).arrayBuffer())
     return {
       async match(key) {
-        const hit = await c.match(key).catch(() => null)
-        if (!hit) return null
-        try { return await drive.decrypt(new Uint8Array(await hit.arrayBuffer())) } catch { c.delete(key); return null } // another key, or the pre-sealed clear form
+        let sealed
+        try { sealed = await read(file(key)) } catch { return null }
+        try { return await drive.decrypt(sealed) } catch { dir.removeEntry(file(key)).catch(() => {}); return null } // another key
       },
-      async put(key, bytes) { await c.put(key, new Response(await drive.encrypt(bytes))) },
-      async keys() { return (await c.keys()).map((r) => new URL(r.url).pathname) }, // what is held, in one call: a read per key would decrypt the lot
-      // Bytes held, sealed. A read per entry sizes a small cache exactly; a big one (thousands of thumbs) is sized from
-      // a sample of SAMPLE entries — thumbs are alike, and the figure is for a Settings row, not a ledger.
-      async size() {
-        const keys = await c.keys()
+      async put(key, bytes) {
+        const w = await (await dir.getFileHandle(file(key), { create: true })).createWritable()
+        try { await w.write(await drive.encrypt(bytes)); await w.close() } catch (e) { await w.abort().catch(() => {}); throw e }
+      },
+      async keys() { const out = []; for await (const f of dir.keys()) out.push(decodeURIComponent(f)); return out }, // what is held, in one call: a read per key would decrypt the lot
+      // Bytes held, sealed, from the keys the caller has already listed — the directory is walked once. A small store
+      // is sized exactly; a big one (thousands of thumbs) from a sample of SAMPLE entries — thumbs are alike, and the
+      // figure is for a Settings row, not a ledger.
+      async size(keys) {
         const SAMPLE = 200
         const pick = keys.length > SAMPLE * 10 ? keys.filter((_, i) => i % Math.ceil(keys.length / SAMPLE) === 0) : keys
         let n = 0
-        for (const r of pick) { const h = await c.match(r); n += (await h?.blob())?.size || 0 }
+        for (const k of pick) n += (await (await dir.getFileHandle(file(k))).getFile()).size
         return Math.round(n * keys.length / Math.max(1, pick.length))
       },
-      delete: (key) => c.delete(key),
+      delete: (key) => dir.removeEntry(file(key)).catch(() => {}),
     }
   },
   // Originals read whole (viewer, download, share) stay on the device as fetched — ciphertext already, no
