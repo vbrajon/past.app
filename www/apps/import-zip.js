@@ -208,7 +208,7 @@ export async function putBundles(drv, plan, onBundle = () => {}) {
     const plain = new TextEncoder().encode(lines.join("\n"))
     const id = drv.randId()
     const { size, k, h } = await putStream(drv, `/o/${id}`, new Blob([plain]).stream())
-    await drv.journal({ op: "put", id, o: id, path: b.path, size, h, mtime: b.blob.lastModified ?? Date.now(), k })
+    await drv.journal({ op: "put", id, o: id, path: b.path, size, h, mtime: b.blob.lastModified ?? Date.now(), k, by: drv.deviceId() })
     n++
     onBundle({ done: n, total: plan.bundles.length, name: b.path, read: b.jsons.length, sidecars: b.jsons.length, written: true })
   }
@@ -251,7 +251,7 @@ export async function importTakeout(drv, plan, { items = plan.items, parallel = 
         const { size, k, h } = await putStream(drv, `/o/${id}`, src)
         const old = byPath.get(path)
         if (old) await drv.journal({ op: "rm", id: old.id })
-        const rec = { op: "put", id, o: id, path, size, h, mtime: meta.t ?? e.mtime, k, ...meta, ...(await th) }
+        const rec = { op: "put", id, o: id, path, size, h, mtime: meta.t ?? e.mtime, k, by: drv.deviceId(), ...meta, ...(await th) }
         await drv.journal(rec)
         byPath.set(path, rec)
         if (it.src) sources.set(it.src, rec)

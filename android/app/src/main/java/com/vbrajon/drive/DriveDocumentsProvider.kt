@@ -133,6 +133,13 @@ class DriveDocumentsProvider : DocumentsProvider() {
             if (status !in 200..299) throw java.io.IOException("PUT ${URL(url).path} -> $status")
         }
 
+        /** A put record as the page writes it; `by` = the device id the page published with the session. */
+        fun putRec(ses: JSONObject, id: String, path: String, size: Long, h: String, mtime: Long): JSONObject {
+            val rec = JSONObject().put("op", "put").put("id", id).put("o", id).put("path", path).put("size", size).put("h", h).put("mtime", mtime)
+            ses.optString("device").takeIf { it.isNotEmpty() }?.let { rec.put("by", it) }
+            return rec
+        }
+
         fun journal(ctx: Context, ses: JSONObject, rec: JSONObject) {
             val key = "${System.currentTimeMillis()}-${UUID.randomUUID().toString().replace("-", "").take(6)}"
             val plain = rec.toString().toByteArray()
@@ -276,7 +283,7 @@ class DriveDocumentsProvider : DocumentsProvider() {
                         val h = FileInputStream(tmp).use { inn -> FileOutputStream(sealed).use { out -> DriveCrypto.encrypt(b64u(ses.getString("mk")), inn, out, size) } }
                         putFile(context!!, ses, "/o/$oid", sealed)
                         val mtime = System.currentTimeMillis()
-                        journal(context!!, ses, JSONObject().put("op", "put").put("id", oid).put("o", oid).put("path", documentId).put("size", size).put("h", h).put("mtime", mtime))
+                        journal(context!!, ses, putRec(ses, oid, documentId, size, h, mtime))
                         ses.getJSONObject("entries").put(oid, JSONObject().put("o", oid).put("path", documentId).put("size", size).put("h", h).put("mtime", mtime))
                         DiskSession.save(context!!, ses)
                         sealed.delete()

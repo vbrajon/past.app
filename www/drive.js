@@ -876,7 +876,7 @@ export const drive = {
     if (!this.hasFiles() || !this.mk) return
     await this.nativeCall("publishDisk", {
       mk: b64u.enc(this.mk), token: this.token, store: this.storeInfo,
-      origin: location.origin + BASE, entries, tomb, ...flags,
+      origin: location.origin + BASE, device: this.deviceId(), entries, tomb, ...flags,
       ...(this._deviceCode ? { code: this._deviceCode } : {}), // File Provider re-mints 1h tokens on 401
     })
   },
@@ -888,11 +888,13 @@ export const drive = {
   // Several entries may name one object (an album, a copy, the same photo under two names):
   // `h` finds the twin, the new entry reuses its `o`, nothing is uploaded. An object dies
   // when no entry or trash item names it (maintain).
-  // Drive state = { entries, tomb, shares, trash }:
-  //   entries  id → { path, o, size, mtime, h?, ph?, k?, tk? } — h: sha-256 of the bytes (b64u)
+  // Drive state = { entries, tomb, shares, trash, devices }:
+  //   entries  id → { path, o, size, mtime, h?, ph?, k?, tk?, by? } — h: sha-256 of the bytes (b64u), by: the device id that put it
   //   tomb     path → deleted-at ms; mirrors (backup, folder sync) never resurrect these
   //   shares   sid → share record, follow:<sid> → follow record
   //   trash    id → entry + { at }: rm'd or superseded, restorable for RETENTION (objects stay put) unless purged
+  //   devices  id → { model, cred?, name?, seen }: every device that ever wrote, its passkey, the name the owner gave it,
+  //            the ms of its last put. `by` on a put is this id: stable across renames, unique without coordination.
   RETENTION: 30 * 864e5,
   // One more name for the same bytes: a put reusing another entry's object, keys, thumb and EXIF.
   linkRec(src, path, mtime = src.mtime) {
@@ -904,7 +906,7 @@ export const drive = {
   hash(bytes) { const s = sha256(); s.update(bytes); return s.digest() },
   // Record a mutation: { op: "put"|"rm"|"purge"|"mv"|"meta"|"share"|"unshare"|"follow"|"unfollow", ... } —
   // rm takes id or ids[] (live → trash), purge takes ids[] (trash → gone), mv is a prefix rename { from, to }
-  // (objects stay put, only paths change).
+  // (objects stay put, only paths change), meta patches entries (`m`) and device rows (`d`: whole row, last wins).
   // Timestamped key (fixed-width ms → lexicographic order = time order).
   async journal(record) {
     const key = `${Date.now()}-${hex(crypto.getRandomValues(new Uint8Array(3)))}`
@@ -923,7 +925,7 @@ export const drive = {
     await each(dead.flatMap((o) => [`/o/${o}`, `/t/${o}`]), (p) => this.rm(p))
     return rec
   },
-  apply({ entries, tomb = null, shares = null, trash = null }, rec, when = 0) {
+  apply({ entries, tomb = null, shares = null, trash = null, devices = null }, rec, when = 0) {
     if (rec.op === "rm") {
       for (const id of rec.ids || [rec.id]) {
         const e = entries[id]
@@ -940,18 +942,20 @@ export const drive = {
       }
     }
     else if (rec.op === "meta") {
-      // Batched metadata merge: { op: "meta", m: { [id]: patch } }; null deletes a key.
+      // Batched metadata merge: { op: "meta", m: { [id]: patch }, d: { [deviceId]: row } }; null deletes a key.
+      // Device rows travel here and not as their own op: a build that predates them skips a meta it has no ids for.
       for (const [id, patch] of Object.entries(rec.m || {})) {
         const e = entries[id]
         if (!e) continue
         for (const [k, v] of Object.entries(patch)) { if (v == null) delete e[k]; else e[k] = v }
       }
+      if (devices) for (const [id, row] of Object.entries(rec.d || {})) devices[id] = { seen: devices[id]?.seen ?? 0, ...row }
     }
     else if (rec.op === "share") { if (shares) shares[rec.sid] = rec }
     else if (rec.op === "unshare") { if (shares) delete shares[rec.sid] }
     else if (rec.op === "follow") { if (shares) shares[`follow:${rec.sid}`] = rec } // own key: one may follow one's own link
     else if (rec.op === "unfollow") { if (shares) delete shares[`follow:${rec.sid}`] }
-    else {
+    else if (rec.op === "put") { // an op this build does not know (a newer device's) must not land as an entry
       // Filesystem semantics: a path is unique. A later put over the same path
       // supersedes the older entry (ghost retry, or a restore over a live file):
       // last wins, the superseded one waits in trash like an rm.
@@ -962,6 +966,7 @@ export const drive = {
       }
       const { op, id, ...fields } = rec // path, size, mtime, ph, k, tk, EXIF… — a restore keeps them all
       entries[id] = fields
+      if (devices && rec.by) { const d = devices[rec.by] ??= { seen: 0 }; if (when > d.seen) d.seen = when } // a put may land before its device row
       if (tomb) delete tomb[rec.path]
       if (trash) delete trash[rec.id]
     }
@@ -994,7 +999,7 @@ export const drive = {
   // with the records past it (one listing, before the index is asked for) when there are any; without a
   // cache, the index once it is in. The store's own replay follows and is what returns.
   async loadDrive(onPaint, cached = null) {
-    const st = { entries: {}, tomb: {}, shares: {}, trash: {}, maintAt: "" }
+    const st = { entries: {}, tomb: {}, shares: {}, trash: {}, devices: {}, maintAt: "" }
     const ms = (k) => Number(k.split("-")[0]) || 0
     let version = ""
     let hadIndex = false
@@ -1015,6 +1020,7 @@ export const drive = {
       st.tomb = idx.tomb || {}
       st.shares = idx.shares || {}
       st.trash = idx.trash || {}
+      st.devices = idx.devices || {}
       st.maintAt = idx.maintAt || ""
       hadIndex = true
     } catch (e) {
@@ -1045,7 +1051,7 @@ export const drive = {
   },
   // Lazy compaction: gzip before encrypt (we generate the index). Once a day the same
   // bytes also land in x/<day>, then maintenance runs (see maintain).
-  async compact({ entries, tomb = {}, shares = {}, trash = {}, maintAt = "" }, version) {
+  async compact({ entries, tomb = {}, shares = {}, trash = {}, devices = {}, maintAt = "" }, version) {
     const keys = await this.loadKeys()
     let learned = false
     const slim = (map) => Object.fromEntries(Object.entries(map).map(([id, e]) => {
@@ -1056,7 +1062,7 @@ export const drive = {
     }))
     const now = Date.now()
     const day = new Date(now).toISOString().slice(0, 10)
-    const index = { version, entries: slim(entries), tomb: {}, shares, trash: {}, maintAt: day }
+    const index = { version, entries: slim(entries), tomb: {}, shares, trash: {}, devices, maintAt: day }
     for (const [p, t] of Object.entries(tomb)) if (t > now - 90 * 864e5) index.tomb[p] = t // outlives every mirror's sync cadence
     for (const [id, e] of Object.entries(slim(trash))) if (e.at > now - this.RETENTION) index.trash[id] = e
     const bytes = await gzip(json.enc(index))
@@ -1097,7 +1103,7 @@ export const drive = {
       if ((Number(idx.version.split("-")[0]) || 0) <= t) { st = idx; break }
     }
     if (!st && days.length) throw new Error("no history that far back")
-    const state = { entries: st?.entries ?? {}, tomb: st?.tomb ?? {}, shares: st?.shares ?? {}, trash: st?.trash ?? {} }
+    const state = { entries: st?.entries ?? {}, tomb: st?.tomb ?? {}, shares: st?.shares ?? {}, trash: st?.trash ?? {}, devices: st?.devices ?? {} }
     for (const [k, rec] of await this.journalSince(st?.version ?? "")) {
       const ms = Number(k.split("-")[0]) || 0
       if (ms > t) break

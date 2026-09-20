@@ -1,0 +1,137 @@
+# Reconnect
+
+A device opens a drive that already has a library: a new browser, a cleared cache, a second phone. Today, measured. Then the ideal. Then what to measure to get there. Every "today" line cites the file or the run.
+
+Runs: `past.app/vbrajon`, Brave 2026-09 headless on an M4 Pro, recovery code, passkey declined. 30,706 entries, 29,748 media, 26,344 gallery items (Live Photo clips folded), 13,134 thumbs on the store. Run 1 is the code before the gap fixes below; run 2 the same device after them, deployed `99af62e5`.
+
+## Today
+
+### Open
+
+1. Lock screen paints in 0.3 s (`app.js:284-297`). Same screen for a device with a passkey and one without (`onboarding.md`).
+2. Code → drive: 2.8 s, `boot:index-paint` (`app.js:538`). Before it: `/recover` 0.25 s, `/members`, 3 `/sign`, 3 `/ls` (0.6 s each, 346 KB), 16 `/o/` reads, 5 MB (index, journal). Files root paints; the pill says "Loading…".
+3. A returning device paints from the sealed index cache before the network (`app.js:525-539`, `boot:cache-paint`). Not measured here.
+
+### Catch-up
+
+4. Warm pass at unlock (`app.js:981-1001`): one `/ls /t`, signatures per 512, 4 GETs in flight (`app.js:1027`). Measured 14 thumbs/s, 27 KB each: 5,874 in 6 min 47, 156 MB. 12,355 to pull → ~15 min, ~330 MB.
+5. Mint starts at t+27 s, beside the warm pass: the 60 s interval and `paintPhotos` call it blind (`photos.js:233,464`), though core meant it after (`app.js:996`). Two originals in flight (`photos.js:416`). Both passes share the line.
+6. Mint reads whole originals: 565 `/o/` reads, 968 MB in 6 min 47. Made and failed are not counted by the run: the pill resets each pass, the row said 263 failed at 4 min 36; PUTs were not observed. `embedded()` returns null without `p.k` (`app.js:890`); compaction strips `k` from every entry (`drive.js:1051-1056`), so 0 of 29,748 has it. `plainRange` reads the key from the 64-byte head anyway (`drive.js:1246,1340-1350`): the gate is wrong, not the data.
+7. HEIC on Chromium: the whole 3 MB original into `createImageBitmap` → "The source image could not be decoded." Checked in the page: `heifThumb` finds a 320×240 `hvc1.3.e.L60.B0` item of 5–18 KB in each of the 4 tried, and `VideoDecoder.isConfigSupported` says yes. Run 2 proved the path: 861 HEIC made and on the store in 6 min. 3,133 HEIC in the backlog, 6 GB: in run 1 every one tried failed, and every one is retried at every reload, `_noThumb` is RAM (`photos.js:440,447`).
+8. Mint order is newest first: the 2026 iPhone HEIC go first, so the first hour is failures.
+9. Backlog: 16,275 without a thumb, 185 GB of originals. 15,603 have neither `ph` nor `tk`. Of the 14,320 still bare at the end of run 2: 11,863 carry the sidecar time `t` and 7,002 a place `ll` — Takeout imports; 2,457 carry only the record's basics. None carries `by`, which at the time only the app's uploader wrote (and it mints at upload): none came from it. [INFERENCE] Which importer left them bare, the records cannot say: the web path passes no `thumb` (`import.js:170`), and the CLI's `mintThumb` is caught to null when sips or ffmpeg fails (`import-zip.js:250`); 14,755 thumbed entries are equally without `by`, so the CLI did mint for a large part of the library. 7,470 JPG 8 GB, 3,133 HEIC 6 GB, 5,469 clips 170 GB (range reads, `app.js:1088`), 132 PNG.
+10. Ghosts: ~48 entries of 2011, 2012 and 2015 whose object is gone (15 of 15 sampled there, 0 of 65 elsewhere). 404 at every mint, "cannot be made here" for ever, no way out.
+11. Device storage after 5 min: 620 MB. `navigator.storage.persist()` asked (`app.js:984`).
+
+### What the user sees
+
+12. Pill: "making thumbnails 25/12816" (`photos.js:884`). Raw counter, resets to 0 at each pass (`photos.js:426`), will run for hours. In Settings it sits on the row beneath (screenshot: the Photo search line under it).
+13. Settings › Photos › Thumbnails (`photos.js:844`): one 400-character sentence: "2,769 of 26,344 on this device · 96.8 MB · 9,597 to download · 12,795 not made yet, making · 263 cannot be made here: IMG_0163(1).HEIC (The source image could not be decoded.), …". File names and decoder strings inline. The act says "Fetch now" while the fetch runs.
+14. The count behind it lists `/t` afresh every 10 s while busy (`photos.js:806,848`): 33 `/ls` in the run, 1 s each.
+15. Gallery: a tile with no thumb and no blur is blank. The viewport mints on demand (`app.js:1055-1062`): one original per tile, 2–3 MB, HEIC blank on Chromium.
+16. Search: "Off" until enabled; indexing waits for the warm pass, then the mint (`photos.js:919`). Right order, no word about it.
+
+## Ideal
+
+Principle: the drive opens in one screen; the device catches up behind it, in the order the eye needs, one worker on the line at a time. One sentence says what runs and when it ends. A thumbnail is made once, where the bytes already are. Numbers on request, names on a page, never in a sentence.
+
+### Open
+
+- **Lock** · As `onboarding.md`: passkey, or "No passkey on this device yet" and the code field.
+- **Paint** · ≤ 3 s cold, ≤ 1 s from the cache. Files or Photos, whichever the address names. No "Loading…" once the index is in.
+
+### Catch-up, in order
+
+- **Viewport** · The tiles on screen first, always. Already so (`app.js:1022`).
+- **Fetch** · Thumbs the store has, newest first. 8 in flight on a desktop, 4 on a phone; 429/503 halves it. Target 12k in 5 min.
+- **Make** · Only once the fetch is through: `backfillThumbs` gated on `thumbsWarm()`, the interval and the grid no longer start it blind. Cheapest first: HEIC from its own preview (12 KB), clips from one sample (≤ 1 MB), then JPEG and PNG whole. Newest first within each. Desktop: 2 at a time. Phone: on the charger and Wi‑Fi, or "Make now".
+- **Index** · Then the search index, then the model, unchanged.
+
+### One pill
+
+- **Text** · Stage and time left: "Fetching thumbnails · 12 min", "Making thumbnails · 2 h", "Indexing · 40 min". Time from the last 30 s of rate. No `x/y`.
+- **Rhythm** · A stage change repaints; a number never interrupts. Dismiss hides until the stage changes. As today.
+- **Place** · Never over content: the view reserves its height while it shows.
+
+### Settings › Photos › Thumbnails
+
+- **Meta** · One line, state first. "All here · 26,344 · 700 MB" · "Fetching · 9,597 left · 12 min · 300 MB" · "Making · 12,795 left · 2 h · 14 GB to read on this device" · "Paused · 12,795 to make".
+- **Act** · Pause / Resume. "Make now" only where the mint waits for the charger.
+- **Trouble** · A second line only when non-zero: "263 cannot be made here · 48 originals missing", each a link.
+- **Page, cannot be made here** · Grouped by cause, one sentence and one act each. HEIC without a decoder: "Open the drive once in Safari or the iPhone app; it makes them." Corrupt: the names, Download. Originals missing: "Listed, but the bytes are gone", Remove from the drive.
+- **Count** · From the device cache and one `/ls`, once per screen. The row follows the pass's own counters, not a new listing every 10 s.
+
+### Gallery while catching up
+
+- **Empty tile** · A flat tile in the month's tint, never blank. Blur once the mint stages `ph`.
+- **On demand** · The viewport still mints what it shows, HEIC included.
+
+### Made once, where the bytes are
+
+- **Import** · The web Takeout import tees the stream to `genThumb` like the CLI does; the CLI says how many it could not make at the end of a run instead of swallowing them. The backlog never forms in silence.
+- **Failure** · A mint that fails is journaled as a `meta` patch `nt: <cause>`: `heic` (no preview, no decoder), `gone` (404), `bad` (the decoder refused). Keyed by cause so a Safari device still tries a Chromium HEIC. No device retries the same cause; the page above lists them.
+- **Ghosts** · Surface on the page with Remove. No automation: the maintenance pass cannot list `/o` behind the worker cap.
+
+## Variants
+
+- **Phone, shell** · Fetch on any network; make and index on the charger and Wi‑Fi (`bgOn`). The pill on a phone says the same words.
+- **Safari** · Decodes HEIC natively; the preview path still wins on bytes. Same screens.
+- **Returning device** · Cache paints, fetch finds nothing cold, no pill. Only new thumbs since the last open.
+- **Offline** · Cache paints; the pill says nothing; the pass resumes on `online`.
+- **Two devices open** · Both fetch; the mint is one PUT per thumb, the second device finds it and skips. As today.
+- **Library without a backlog** · Fetch, then index. The Thumbnails row reads "All here".
+
+## Gaps ranked
+
+1. ~~`embedded()` never runs on a compacted drive~~ · Fixed: the `k` gate is gone (`app.js`), `plainRange` reads the key from the head. Run 2: 1,270 HEIC and JPEG made in 7 min 49, thumbs on the store 13,134 → 14,413.
+2. ~~Make beside fetch~~ · Fixed: `backfillThumbs` waits for `thumbsWarm()`; only the user's "Make now" bypasses. Run 2: 0 original reads during the fetch; the fetch went from 14/s to 35/s.
+3. A Takeout import can leave a file without a thumb: the web path never mints, the CLI's failed mint is silent. 15,603 entries, the backlog exists at all.
+4. HEIC without a `thmb` item: 11 of 80 sampled (14 %), Portrait and depth captures, tile grids. On Chromium the whole file is read (1.3 MB average) and fails. Failures live in RAM: read again on every open of every Chromium device. A fail-fast learnt from the first failing file was tried and withdrawn: a corrupt file on Safari would refuse every later one. Needs a known-valid probe, or the journaled failure memory below.
+5. Settings row is a sentence with file names and decoder strings; the act duplicates running work.
+6. Pill: raw counter, resets per pass, covers a row. The fetch pass has no pill at all: six minutes of network with no word.
+7. Blank tiles for thumbless entries.
+8. Ghost entries: 404 for ever, no act.
+9. `/ls /t` every 10 s while busy, 1 s and 346 KB each; grows with the library.
+
+## Decisions
+
+Open. Default named; say otherwise.
+
+- **Fetch in flight** · 8 on desktop, 4 on phone; halve on 429/503. The box sub-account allows 10 connections (`webdav.ts:4`) and the worker fronts them. Measure before raising.
+- **Thumb packs** · One object per month instead of one per thumb would cut 12k GETs to ~120. Big change to compaction and readers. Not now.
+- **JPEG on Chromium** · Whole originals, 8 GB here. Desktop mints; phone waits for the charger. Nobody else has these bytes.
+- **Failed mint memory** · Journal, keyed by cause. Not device-local.
+- **HEIC without a preview on Chromium** · 14 % of the HEIC, 1.3 MB each, read for nothing at every open. Either a capability probe on a known-valid 300-byte HEIC shipped with the app, or the journaled failure memory alone. Default: the journal; the probe only if a session's waste stays over 100 MB after it.
+- **Ghosts** · Page and a Remove act. No automatic trash.
+- **Pill** · Stage and time left. Counts on the Settings row only.
+- **Perf surface** · One Settings row and the existing Copy report. A timeline page only if the row is not enough.
+
+## Metrics
+
+All from the page, the `catchup` counters (app.js), kept for the session. Run 1 is the baseline; run 2 the same device after gaps 1 and 2.
+
+| Metric | Run 1 | Run 2 | Target |
+|---|---|---|---|
+| Unlock → paint, cold | 2.8 s | 1.5 s | ≤ 3 s |
+| Unlock → paint, cached | — | — | ≤ 1 s |
+| Fetch rate | 14/s, 4 in flight | 35/s, 4 in flight | ≥ 40/s |
+| Fetch, this library | ~15 min, 330 MB (extrapolated) | 5 min 57, 307 MB, 12,563 | ≤ 5 min |
+| Original reads during the fetch | 565, 968 MB | 0 | 0 |
+| Make rate | not counted | 2.7/s | — |
+| Make, bytes per item | 1.7 MB | 0.11 MB | ≤ 64 KB for a HEIC with a preview |
+| Make, failed | 263 at 4 min 36 | 143 of 1,413 (10 %), all HEIC without a preview | 0 with a preview |
+| Bytes read for a known failure, per reload | whole file | whole file | 0 |
+| `/ls /t` per minute while busy | 6 | 6 | 0 after the first |
+| Pill text | `making thumbnails 25/12816` | same | stage · time left |
+| Thumbnails row | 400 chars, names inline | same | ≤ 60 chars, one act |
+
+- **Counters** · `catchup` in app.js: `unlockAt`, `paintAt`, `fetch { at, end, n, bytes }` counted where a thumb lands, `originals { n, bytes }` from resource timing on `/o/o/` (wire bytes, same origin), `make { at, end, made, failed }` from the mint. Failed by cause: next.
+- **Row** · Settings › This device › Catch-up, shipped: "Opened in 1.5 s · 12,563 thumbnails fetched, 306.8 MB in 5 min 57 · 3,517 reads of originals, 392.5 MB · 1,325 made, 146 failed, making". Copy report carries it.
+- **Test** · `reconnect.test.ts`, the `onboarding.test.ts` harness against `past serve` on a seeded `fs` store: JPEG with and without an EXIF preview, HEIC with a preview, one MP4, half without thumbs, one ghost. It prints the table and asserts: paint ≤ 3 s; no `/o/` read while the fetch runs; a HEIC thumb costs ≤ 64 KB; a failed mint reads 0 bytes after reload; the pill text has no `/`; the row is one line.
+
+## Tests
+
+- **`reconnect.test.ts`** · Above.
+- **`drive.test.js`** · `plainRange` without `k` reads the key from the head once and caches it.
+- **`import-zip.test.js`** · The web path mints: an imported JPEG has `ph` and `tk`, `/t/<id>` exists.
+- **`onboarding.test.ts`** · Unchanged: the journey ends where this one starts.

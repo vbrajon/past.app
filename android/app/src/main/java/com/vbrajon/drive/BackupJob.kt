@@ -96,7 +96,7 @@ class BackupJob : JobService() {
             val h = FileInputStream(tmp).use { inn -> FileOutputStream(sealed).use { out -> DriveCrypto.encrypt(mk, inn, out, size) } }
             val oid = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
             DriveDocumentsProvider.putFile(this, ses, "/o/$oid", sealed)
-            DriveDocumentsProvider.journal(this, ses, JSONObject().put("op", "put").put("id", oid).put("o", oid).put("path", path).put("size", size).put("h", h).put("mtime", mtime))
+            DriveDocumentsProvider.journal(this, ses, DriveDocumentsProvider.putRec(ses, oid, path, size, h, mtime))
             ses.getJSONObject("entries").put(oid, JSONObject().put("o", oid).put("path", path).put("size", size).put("h", h).put("mtime", mtime))
             DiskSession.save(this, ses) // after every item: crash-resumable
             true
