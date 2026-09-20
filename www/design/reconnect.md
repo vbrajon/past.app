@@ -31,6 +31,19 @@ Runs: `past.app/vbrajon`, Brave 2026-09 headless on an M4 Pro, recovery code, pa
 15. Gallery: a tile with no thumb and no blur is blank. The viewport mints on demand (`app.js:1055-1062`): one original per tile, 2–3 MB, HEIC blank on Chromium.
 16. Search: "Off" until enabled; indexing waits for the warm pass, then the mint (`photos.js:919`). Right order, no word about it.
 
+### Returning device (run A: the run-2 profile opened again, 7 min later)
+
+17. Cache paint **131 ms** after the unlock click, `/recover` (50 ms) included: the sealed index decrypts, gunzips and parses 30k entries in ~80 ms.
+18. Journal converged **3.9 s** later: 2 `/ls` (0.55 s), 6 records, then `/o/.index` again — **4.9 MB, 1.2 s** — because a compaction ran since (the mint's meta patches pushed the delta past 50); then 49 records, 477 KB, in batches, 3.1 s. The cache painted, so nothing waited on it; the bytes were spent all the same.
+19. Fetch found 51 cold thumbs (another device minted since): 2.5 MB, 4 s.
+
+### Search (run B: Photo search enabled on that device)
+
+20. The store already held an index from the iPhone: 1,069 `/s/` chunks 77 MB, 204 `/f/` 4 MB, 314 `/ocr/` 1 MB. Enabling did not load it: `kickSeek` waits for the mint (`photos.js:919`), hours away. The row said "22,774 to index" beside 77 MB of vectors nobody read.
+21. A query loaded it: `/o/.seek` snapshot **29.5 MB in 5 s**, 40 delta chunks 3.7 MB in 10 s, `.seek-ocr` 0.6 MB. Coverage: 12,882 left of 22,774 — the phone had indexed 43 %. Then the text tower, **~280 MB, ~100 s** (the worker's fetch: not in the page's resource timing). "sunset" answered 56 hits at ~110 s. Renderer heap peaked 706 MB during the load.
+22. Settings › Search model kept saying "Not downloaded" after the download: the row is filled once, at paint.
+23. Making the index on the web waits for the mint, so it was not measured here; the iPhone makes it natively on the charger. Device storage after both runs: 1,629 MB — thumbs ~340 MB, model ~280 MB, index ~35 MB; the rest is not accounted for.
+
 ## Ideal
 
 Principle: the drive opens in one screen; the device catches up behind it, in the order the eye needs, one worker on the line at a time. One sentence says what runs and when it ends. A thumbnail is made once, where the bytes already are. Numbers on request, names on a page, never in a sentence.
@@ -45,7 +58,8 @@ Principle: the drive opens in one screen; the device catches up behind it, in th
 - **Viewport** · The tiles on screen first, always. Already so (`app.js:1022`).
 - **Fetch** · Thumbs the store has, newest first. 8 in flight on a desktop, 4 on a phone; 429/503 halves it. Target 12k in 5 min.
 - **Make** · Only once the fetch is through: `backfillThumbs` gated on `thumbsWarm()`, the interval and the grid no longer start it blind. Cheapest first: HEIC from its own preview (12 KB), clips from one sample (≤ 1 MB), then JPEG and PNG whole. Newest first within each. Desktop: 2 at a time. Phone: on the charger and Wi‑Fi, or "Make now".
-- **Index** · Then the search index, then the model, unchanged.
+- **Index, load** · Right after the fetch, before the make: the vectors another device made (33 MB here) answer a search at once. Today they wait for the mint (`photos.js:919`): hours.
+- **Index, make** · After the fetch, beside the make on a desktop — it reads the device cache, not the line; on a phone, natively, on the charger. Then the text tower, on the first query or "Download".
 
 ### One pill
 
@@ -92,6 +106,9 @@ Principle: the drive opens in one screen; the device catches up behind it, in th
 7. Blank tiles for thumbless entries.
 8. Ghost entries: 404 for ever, no act.
 9. `/ls /t` every 10 s while busy, 1 s and 346 KB each; grows with the library.
+10. Enabling search loads nothing: 77 MB of vectors on the store, "22,774 to index", until the mint ends or a query is typed. Search model row stale after the download.
+11. A returning device re-reads `.index` (4.9 MB, 1.2 s) after every compaction; a busy mint compacts often. The cache painted first, so it costs bytes, not time.
+12. 1.6 GB on the device after two runs; thumbs, model and index account for ~650 MB. The rest is unexplained.
 
 ## Decisions
 
@@ -113,17 +130,22 @@ All from the page, the `catchup` counters (app.js), kept for the session. Run 1 
 | Metric | Run 1 | Run 2 | Target |
 |---|---|---|---|
 | Unlock → paint, cold | 2.8 s | 1.5 s | ≤ 3 s |
-| Unlock → paint, cached | — | — | ≤ 1 s |
+| Unlock → paint, cached (run A) | — | 131 ms | ≤ 100 ms |
+| Journal converged, cached (run A) | — | 3.9 s, `.index` 4.9 MB re-read | < 1 s, delta only |
 | Fetch rate | 14/s, 4 in flight | 35/s, 4 in flight | ≥ 40/s |
 | Fetch, this library | ~15 min, 330 MB (extrapolated) | 5 min 57, 307 MB, 12,563 | ≤ 5 min |
 | Original reads during the fetch | 565, 968 MB | 0 | 0 |
-| Make rate | not counted | 2.7/s | — |
-| Make, bytes per item | 1.7 MB | 0.11 MB | ≤ 64 KB for a HEIC with a preview |
-| Make, failed | 263 at 4 min 36 | 143 of 1,413 (10 %), all HEIC without a preview | 0 with a preview |
+| Make rate | not counted | 2.7–3.0/s | — |
+| Make, bytes per item | 1.7 MB | 0.11 MB (0.08 made, 1.3 failed) | ≤ 64 KB for a HEIC with a preview |
+| Make, failed | 263 at 4 min 36 | 10–15 %, all HEIC without a preview | 0 with a preview |
 | Bytes read for a known failure, per reload | whole file | whole file | 0 |
+| Index load (run B) | — | 33 MB, 17 s, only on a query | at enable, before the mint |
+| Text tower (run B) | — | ~280 MB, ~100 s, once | once |
+| Index make, web | — | not run: gated behind the mint | after the fetch, beside the mint |
 | `/ls /t` per minute while busy | 6 | 6 | 0 after the first |
 | Pill text | `making thumbnails 25/12816` | same | stage · time left |
 | Thumbnails row | 400 chars, names inline | same | ≤ 60 chars, one act |
+| Device storage | 620 MB at 5 min | 1,629 MB after A+B | thumbs + model + index, nothing else |
 
 - **Counters** · `catchup` in app.js: `unlockAt`, `paintAt`, `fetch { at, end, n, bytes }` counted where a thumb lands, `originals { n, bytes }` from resource timing on `/o/o/` (wire bytes, same origin), `make { at, end, made, failed }` from the mint. Failed by cause: next.
 - **Row** · Settings › This device › Catch-up, shipped: "Opened in 1.5 s · 12,563 thumbnails fetched, 306.8 MB in 5 min 57 · 3,517 reads of originals, 392.5 MB · 1,325 made, 146 failed, making". Copy report carries it.
