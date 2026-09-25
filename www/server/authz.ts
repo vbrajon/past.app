@@ -189,7 +189,7 @@ const ANDROID_ORIGIN = "android:apk-key-hash:" + b64u.enc(new Uint8Array(Buffer.
 // drive (`/<handle>…`, a claim link first of all) opens the app; the site, share pages and
 // files stay in the browser.
 const APP = "WM79663592.com.vbrajon.drive"
-const NOT_A_DRIVE = ["/", "/s/*", "/demo", "/demo/*", "/marketing/*", "/board/*", "/design/*", "/importer/*", "/img/*", "/variants/*", "/vendor/*", "/*.*"]
+const NOT_A_DRIVE = ["/", "/s/*", "/demo", "/demo/*", "/marketing/*", "/board/*", "/design/*", "/importer/*", "/import/*", "/img/*", "/variants/*", "/vendor/*", "/welcome", "/welcome/*", "/join/*", "/stripe/*", "/ideas", "/ideas/*", "/*.*"]
 export function wellKnown(method: string, pathname: string): Response | null {
   if ((method === "GET" || method === "HEAD") && (pathname === "/.well-known/apple-app-site-association" || pathname === "/apple-app-site-association")) {
     return Response.json({
