@@ -15,7 +15,9 @@ const dir = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); tmp.push(
 const procs: { kill(): void }[] = []
 afterAll(() => { for (const p of procs) try { p.kill() } catch {} for (const d of tmp) rmSync(d, { recursive: true, force: true }) })
 
-const port = 19000 + Math.floor(Math.random() * 500)
+// Ports the OS hands out, not guesses in a range: the authorizer suite runs beside this one.
+const freePort = () => { const p = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() }); const port = p.port; p.stop(true); return port }
+const port = freePort()
 const health = () => fetch(`http://127.0.0.1:${port}/health`).then((r) => r.json())
 // Two processes come up on their own clock: the poll names what it waits for, and a miss says which.
 async function ready<T>(url: string): Promise<T> {
@@ -27,7 +29,7 @@ async function ready<T>(url: string): Promise<T> {
 type Dialog = { type: string; message: string }
 type Msg = { id?: number; method?: string; params?: Dialog; sessionId?: string; result?: unknown; error?: unknown }
 async function browser() {
-  const dbg = 19500 + Math.floor(Math.random() * 500)
+  const dbg = freePort()
   procs.push(Bun.spawn([CHROME!, "--headless=new", `--remote-debugging-port=${dbg}`, `--user-data-dir=${dir("past-onboarding-browser-")}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "about:blank"], { stdout: "ignore", stderr: "ignore" }))
   const ws = new WebSocket((await ready<{ webSocketDebuggerUrl: string }>(`http://127.0.0.1:${dbg}/json/version`)).webSocketDebuggerUrl)
   const opened = Promise.withResolvers<void>()

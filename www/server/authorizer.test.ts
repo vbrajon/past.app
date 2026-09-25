@@ -6,6 +6,8 @@ import { join } from "node:path"
 const ROOT = join(import.meta.dir, "..")
 type Child = { kill(): void; exited: Promise<number> }
 const children: Child[] = []
+// A port the OS hands out, not a guess in a range: two files guessing the same range talked to each other's server.
+const freePort = () => { const p = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() }); const port = p.port; p.stop(true); return port }
 
 async function waitHealth(port: number, proc: Child) {
   const health = (async () => {
@@ -53,7 +55,7 @@ writeFileSync(
   JSON.stringify({ dummy: { pub: "AA", label: "t", counter: 0, at: 0 } }),
 )
 
-const portSeeded = 18000 + Math.floor(Math.random() * 500)
+const portSeeded = freePort()
 const seeded = spawnServer({ port: portSeeded, driveRoot: seededRoot })
 await waitHealth(portSeeded, seeded)
 
@@ -82,7 +84,7 @@ test("GET /health reports creds === 1", async () => {
 
 test("POST /register {} is not 401 against empty DRIVE_ROOT", async () => {
   const emptyRoot = mkdtempSync(join(tmpdir(), "drive-authz-empty-"))
-  const portEmpty = 18500 + Math.floor(Math.random() * 499)
+  const portEmpty = freePort()
   const empty = spawnServer({ port: portEmpty, driveRoot: emptyRoot })
   await waitHealth(portEmpty, empty)
   const r = await fetch(`http://127.0.0.1:${portEmpty}/register`, {
@@ -124,7 +126,7 @@ async function spawnLoggedIn(driveRoot: string, port: number, proof = origProof)
 
 test("POST /recovery is 409 on a slot another session owns", async () => {
   const root = seedDummyAndRecovery()
-  const port = 19000 + Math.floor(Math.random() * 400)
+  const port = freePort()
   const token = await spawnLoggedIn(root, port, otherProof)
   const r = await fetch(`http://127.0.0.1:${port}/recovery`, {
     method: "POST",
@@ -139,7 +141,7 @@ test("POST /recovery is 409 on a slot another session owns", async () => {
 
 test("own slot: DELETE is 409, POST /recovery rotates it and re-mints the session", async () => {
   const root = seedDummyAndRecovery()
-  const port = 19400 + Math.floor(Math.random() * 400)
+  const port = freePort()
   const base = `http://127.0.0.1:${port}`
   const token = await spawnLoggedIn(root, port)
   const del = await fetch(`${base}/cred?id=recovery`, { method: "DELETE", headers: { authorization: `Bearer ${token}` } })
@@ -168,7 +170,7 @@ test("own slot: DELETE is 409, POST /recovery rotates it and re-mints the sessio
 
 test("revoked credential: its token dies at once, its device codes go with it", async () => {
   const root = seedDummyAndRecovery()
-  const port = 20600 + Math.floor(Math.random() * 400)
+  const port = freePort()
   const base = `http://127.0.0.1:${port}`
   const token = await spawnLoggedIn(root, port)
   const owner = { "content-type": "application/json", authorization: `Bearer ${token}` }
@@ -187,7 +189,7 @@ test("revoked credential: its token dies at once, its device codes go with it", 
 
 test("POST /recovery labeled slots 409 on the same label", async () => {
   const root = seedDummyAndRecovery()
-  const port = 19800 + Math.floor(Math.random() * 400)
+  const port = freePort()
   const token = await spawnLoggedIn(root, port)
   const headers = { "content-type": "application/json", authorization: `Bearer ${token}` }
   const first = await fetch(`http://127.0.0.1:${port}/recovery`, {
@@ -215,7 +217,7 @@ test("POST /recovery labeled slots 409 on the same label", async () => {
 
 test("concurrent rotation of the own slot: one 200, one 409, one proof persisted", async () => {
   const root = seedDummyAndRecovery()
-  const port = 20200 + Math.floor(Math.random() * 400)
+  const port = freePort()
   const token = await spawnLoggedIn(root, port)
   const headers = { "content-type": "application/json", authorization: `Bearer ${token}` }
   const [a, b] = await Promise.all([
@@ -262,7 +264,7 @@ test("self-host carries no hosting: the bundle is hosted-free", async () => {
 
 test("share scope: GET on listed ids only, Range slices, expiry and revoke close it", async () => {
   const root = seedDummyAndRecovery()
-  const port = 19800 + Math.floor(Math.random() * 400)
+  const port = freePort()
   const base = `http://127.0.0.1:${port}`
   const token = await spawnLoggedIn(root, port)
   const owner = { authorization: `Bearer ${token}`, "content-type": "application/json" }
@@ -322,7 +324,7 @@ test("share scope: GET on listed ids only, Range slices, expiry and revoke close
 
 // Every account's objects come from the app's origin: a key named like a page must not become one.
 test("an object named like a page comes back inert: no sniffing, sandboxed, a download", async () => {
-  const port = 21400 + Math.floor(Math.random() * 400)
+  const port = freePort()
   const origin = `http://127.0.0.1:${port}`
   const token = await spawnLoggedIn(seedDummyAndRecovery(), port)
   const sign = async (method: string) => ((await (await fetch(`${origin}/sign?method=${method}&path=/page.html`, { headers: { authorization: `Bearer ${token}` } })).json()) as { url: string }).url
@@ -333,7 +335,7 @@ test("an object named like a page comes back inert: no sniffing, sandboxed, a do
 })
 
 test("past serve hands out the app, never its source, config or tests", async () => {
-  const port = 21800 + Math.floor(Math.random() * 400)
+  const port = freePort()
   await waitHealth(port, spawnServer({ port, driveRoot: mkdtempSync(join(tmpdir(), "drive-authz-www-")) }))
   const paths = ["/", "/files", "/app.js", "/apps/photos.js", "/sw.js", "/design/deck/", "/design/marketing/site.css", "/server/authz.ts", "/cli/past.ts", "/package.json", "/hosted/wrangler.jsonc", "/apps/seek.test.js", "/design/tools/seek.py", "/.assetsignore"]
   const got = Object.fromEntries(await Promise.all(paths.map(async (p) => { const r = await fetch(`http://127.0.0.1:${port}${p}`); await r.arrayBuffer(); return [p, r.status] })))
