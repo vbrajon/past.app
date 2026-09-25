@@ -297,7 +297,17 @@ class ExplorerActivity : Activity() {
         web.settings.displayZoomControls = false
         web.settings.userAgentString += " DriveShell"
         web.addJavascriptInterface(bridge, "DriveShell")
-        web.webViewClient = WebViewClient()
+        // The bridge (photos, files, fetch) is for the drive's pages only: a main-frame navigation to any other host,
+        // Stripe's billing portal or a link in a note, opens in the browser instead, as iOS does with WKAppBoundDomains.
+        val home = android.net.Uri.parse(base).host
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
+                val host = request.url.host ?: return false
+                if (!request.isForMainFrame || host == home || host == "past.app" || host.endsWith(".past.app")) return false
+                startActivity(Intent(Intent.ACTION_VIEW, request.url))
+                return true
+            }
+        }
         // DevTools would read the master key out of the page's memory: never outside debug.
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true)
         // targetSdk 35: edge-to-edge is mandatory — otherwise the page goes UNDER the status bar.
