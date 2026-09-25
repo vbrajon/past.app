@@ -191,7 +191,8 @@ test("revertRecords: one rm for the new, a put for the missing or moved, nothing
 test("share: reader follows a prefix share until revoke", async () => {
   const ROOT = import.meta.dir
   const root = mkdtempSync(join(tmpdir(), "drive-share-"))
-  const port = 20200 + Math.floor(Math.random() * 400)
+  const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() }), port = probe.port // the OS picks: no range to collide with another file's
+  probe.stop(true)
   const origin = `http://127.0.0.1:${port}`
   const mk = crypto.getRandomValues(new Uint8Array(32))
   const code = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("")
