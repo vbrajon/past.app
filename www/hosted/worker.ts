@@ -127,7 +127,7 @@ export default {
       // Another product (the Clipboard, Pages project `pastx`): this worker owns the hostname's DNS
       // as a custom domain and hands the request over; its own API routes on copy.* are more specific and win.
       if (sub === "copy") return fetch(new Request(`https://pastx.pages.dev${url.pathname}${url.search}`, req))
-      // A re-placed account: this isolate forgets its plane, the others refresh on the first cap that fails the new key.
+      // A re-placed or re-keyed account: this isolate forgets its plane, the others refresh on the first cap that fails the new secret.
       if (sub === "fleet") return fleet(req, env, url, (handle) => planes.delete(handle))
       // drive.<apex>/ and photos.<apex>/ are this device's drive and gallery when the cookie names one,
       // else the public demo's; every other path is an alias of the apex.

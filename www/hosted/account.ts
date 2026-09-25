@@ -3,7 +3,7 @@
 // the API only; the worker is the data plane (`route`) and serves every page. The worker
 // strips `/<handle>` and passes it as `x-handle`. `place` is the one operator mechanism.
 import { DurableObject } from "cloudflare:workers"
-import { timingSafeEqual } from "node:crypto"
+import { randomBytes, timingSafeEqual } from "node:crypto"
 import { capKeyOf, capSecretOf, createAuthz, type Authz as Core, type AuthzKv } from "../server/authz"
 import { webdavStore } from "../server/webdav"
 
@@ -136,9 +136,11 @@ export class Authz extends DurableObject<Env> {
     return core.fetch(req)
   }
   // Put the account on a sub-account. With `claim`, a fresh account: its first passkey needs the link.
+  // A new cap secret every time: caps and sessions minted for the old placement die, so a worker isolate
+  // still holding the old password fails the MAC and resolves again. A re-key keeps the URL; nothing else would tell it.
   async place(p: Placement, opts: { handle: string; claim?: string }): Promise<void> {
     await this.remember(opts.handle)
-    await this.ctx.storage.put({ placement: p, ...(opts.claim ? { claim: { token: opts.claim, at: Date.now() } satisfies Claim } : {}) })
+    await this.ctx.storage.put({ placement: p, capSecret: randomBytes(32), ...(opts.claim ? { claim: { token: opts.claim, at: Date.now() } satisfies Claim } : {}) })
     this.impl = null
   }
   // Unclaimed still? `at` of the pending claim, else null: the first passkey landed (or none was ever needed).

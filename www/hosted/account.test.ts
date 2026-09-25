@@ -88,6 +88,39 @@ test("worker pumps /o/ from the account's placement; a cap minted after a move r
   } finally { Date.now = now }
 })
 
+// A reset keeps the box and changes its password: the label is the same, so only a fresh cap secret makes a cap
+// minted after it fail on the stale plane and the worker resolve the new password. (The in-memory box ignores
+// passwords, so a cap minted before the reset cannot show the box's 401 here.)
+test("a reset on the same box re-keys: a cap minted after it makes a stale plane re-resolve once", async () => {
+  const ctx = fakeCtx()
+  const authz = new Authz(ctx as never, { ASSETS: {} as Fetcher, AUTHZ: {} as never, APEX: "past.app" })
+  const env = { ASSETS: {} as Fetcher, APEX: "past.app", AUTHZ: { idFromName: (n: string) => n, get: () => authz } as never }
+  const P = { url: "https://plane-r", user: "u", pass: "p1" }
+  await memStore(P.url).put(".auth/state.json", bytes(`{"recovery":{"pub":"","envelope":"e","proof":"AAAA","label":"paper","counter":0,"at":0}}`))
+  await memStore(P.url).put("o/1", bytes("same box"))
+  await authz.place(P, { handle: "rita" })
+  const at = (path: string, init?: RequestInit) => worker.fetch(new Request(`https://past.app/rita${path}`, init), env)
+  const sign = async () => {
+    const { token } = await (await at("/recover", { method: "POST", body: JSON.stringify({ proof: "AAAA" }) })).json() as { token: string }
+    return ((await (await at("/sign?method=GET&path=/o/1", { headers: { authorization: `Bearer ${token}` } })).json()) as { url: string }).url
+  }
+  const before = (await authz.route("rita"))!
+  expect((await at(await sign())).status).toBe(200)
+
+  await authz.place({ ...P, pass: "p2" }, { handle: "rita" })
+  const after = (await authz.route("rita"))!
+  expect([after.placement, after.capKey === before.capKey]).toEqual([{ ...P, pass: "p2" }, false])
+  const route = authz.route.bind(authz)
+  let rpcs = 0
+  authz.route = (h) => { rpcs++; return route(h) }
+  const now = Date.now
+  Date.now = () => now() + 11_000
+  try {
+    const r = await at(await sign())
+    expect([r.status, await r.text(), rpcs]).toEqual([200, "same box", 1])
+  } finally { Date.now = now }
+})
+
 test("claim: first-passkey routes need the cookie the claim link sets; a successful register burns it; 7 days unused it expires until reclaimed", async () => {
   const ctx = fakeCtx()
   const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } as unknown as Fetcher, AUTHZ: {} as never, APEX: "past.app" }
