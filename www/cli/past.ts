@@ -93,15 +93,17 @@ async function serve() {
   console.log(`authz listening on :${server.port} (rp=${[...new Set(ORIGINS.map((o) => new URL(o).hostname))].join("|")}, store=${store.kind} ${store.label})`) // PORT may be 0: the OS picks
 }
 
-// The device cache, per drive: the state as last seen and the sealed objects a full read went through. With no
-// authorizer to answer, the master key kept at login (sealed under the code, as the server keeps it) opens it:
-// listings and reads from what is here, writes refused.
+// The device cache, per drive: the state as last seen and the sealed objects a full read went through, every file
+// a DRV1 object under the master key, so the disk holds ciphertext like the page's caches. With no authorizer to
+// answer, the master key kept at login (sealed under the code, as the server keeps it) opens it: listings and reads
+// from what is here, writes refused.
 const CACHE = join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "past")
 let cacheDir = ""
 let offline = false
-function remember(st: State) {
+async function remember(st: State) {
   mkdirSync(cacheDir, { recursive: true })
-  writeFileSync(join(cacheDir, "state.json"), JSON.stringify({ entries: st.entries, tomb: st.tomb, shares: st.shares, trash: st.trash, devices: st.devices, maintAt: st.maintAt, version: st.version }))
+  const plain = JSON.stringify({ entries: st.entries, tomb: st.tomb, shares: st.shares, trash: st.trash, devices: st.devices, maintAt: st.maintAt, version: st.version })
+  writeFileSync(join(cacheDir, "state"), await drive.encrypt(new TextEncoder().encode(plain)), { mode: 0o600 })
 }
 
 async function open(): Promise<State> {
@@ -117,10 +119,10 @@ async function open(): Promise<State> {
     if (!(e instanceof Error && "status" in e && e.status === 503) || !envelope) throw e
     drive.mk = await drive.unwrapMK(envelope, new TextEncoder().encode(drive.normalizeCode(code)))
     cacheDir = join(CACHE, await drive.fingerprint())
-    if (!existsSync(join(cacheDir, "state.json"))) { console.error(`${origin} does not answer, and nothing is cached here yet`); process.exit(1) }
+    if (!existsSync(join(cacheDir, "state"))) { console.error(`${origin} does not answer, and nothing is cached here yet`); process.exit(1) }
     offline = true
     console.error(`${origin} does not answer: what this device has, read-only`)
-    return JSON.parse(readFileSync(join(cacheDir, "state.json"), "utf8"))
+    return JSON.parse(new TextDecoder().decode(await drive.decrypt(new Uint8Array(readFileSync(join(cacheDir, "state"))))))
   }
   cacheDir = join(CACHE, await drive.fingerprint())
   const res = await drive.loadDrive()
@@ -136,7 +138,7 @@ async function open(): Promise<State> {
     await drive.journal(rec)
     drive.apply(res, rec)
   }
-  remember(res)
+  await remember(res)
   return res
 }
 
@@ -667,7 +669,7 @@ async function mount(dir?: string) {
           if (!mine.delete(k)) drive.apply(st, rec, Number(k.split("-")[0]) || 0)
           st.version = k
         }
-        if (delta.length) remember(st)
+        if (delta.length) await remember(st)
       } catch (e) { console.error(`sync: ${e instanceof Error ? e.message : e}`) } finally { at = Date.now(); inflight = null }
     })()
   }

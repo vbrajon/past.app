@@ -132,6 +132,9 @@ test("sync mirrors by object id, renames on mv, removes only its own files; back
   expect((await past("get", "laptop/a.txt", join(work, "a.txt"))).err).toContain("/laptop/a.txt: not on this device")
   expect((await past("put", "hello.txt", "offline.txt")).exit).not.toBe(0)
   expect(existsSync(join(work, "a.txt"))).toBe(false)
+  // Nothing decrypted on this disk: no file under the cache names a path of the drive.
+  const leaking = readdirSync(cache, { recursive: true, withFileTypes: true }).filter((d) => d.isFile()).map((d) => join(d.parentPath, d.name)).filter((f) => readFileSync(f).includes("big.bin"))
+  expect(leaking).toEqual([])
 })
 
 // Takeout: a local zip, files and photos before videos, `--no-videos` leaves them; then the export read in place, as
