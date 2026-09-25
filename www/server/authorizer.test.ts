@@ -319,3 +319,15 @@ test("share scope: GET on listed ids only, Range slices, expiry and revoke close
   expect((await sign("GET", "/o/aaa")).status).toBe(404)
   expect((await fetch(`${base}/share?id=${sid}`, { method: "DELETE", headers: share })).status).toBe(401)
 })
+
+// Every account's objects come from the app's origin: a key named like a page must not become one.
+test("an object named like a page comes back inert: no sniffing, sandboxed, a download", async () => {
+  const port = 21400 + Math.floor(Math.random() * 400)
+  const origin = `http://127.0.0.1:${port}`
+  const token = await spawnLoggedIn(seedDummyAndRecovery(), port)
+  const sign = async (method: string) => ((await (await fetch(`${origin}/sign?method=${method}&path=/page.html`, { headers: { authorization: `Bearer ${token}` } })).json()) as { url: string }).url
+  expect((await fetch(origin + await sign("PUT"), { method: "PUT", body: "<!doctype html><script>1</script>" })).status).toBe(204)
+  const r = await fetch(origin + await sign("GET"))
+  expect({ status: r.status, nosniff: r.headers.get("x-content-type-options"), csp: r.headers.get("content-security-policy"), disposition: r.headers.get("content-disposition") })
+    .toEqual({ status: 200, nosniff: "nosniff", csp: "sandbox; default-src 'none'", disposition: "attachment" })
+})

@@ -65,7 +65,7 @@ test("worker pumps /o/ from the account's placement; a cap minted after a move r
   const cap = await sign()
   expect(cap).toStartWith("/o/o/1?m=GET&e=") // path /o/1 = key o/1
   let r = await at(cap)
-  expect([r.status, r.headers.get("access-control-allow-origin"), await r.text()]).toEqual([200, "*", "on A"])
+  expect([r.status, r.headers.get("access-control-allow-origin"), r.headers.get("x-content-type-options"), r.headers.get("content-security-policy"), r.headers.get("content-disposition"), await r.text()]).toEqual([200, "*", "nosniff", "sandbox; default-src 'none'", "attachment", "on A"])
   expect((await at(cap.replace(/s=.*$/, "s=forged"))).status).toBe(403)
 
   await authz.place(Q, { handle: "wanda" })
