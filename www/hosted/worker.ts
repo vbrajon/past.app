@@ -159,16 +159,16 @@ export default {
     const handle = handleOf(url.pathname)
     if (!handle) return Response.json({ error: "no such drive" }, { status: 404 })
     const rest = url.pathname.slice(handle.length + 1) || "/"
-    if (rest === "/members.js") return new Response(members, { headers: { "content-type": "text/javascript; charset=utf-8" } })
-    if (HOUSEHOLD.test(rest)) return signup(req, env, url, (h) => planes.delete(h), handle, rest)
-    // App files (app.js, drive.js, app.css, apps/*.js, icon.svg, vendor/…) are the same for every account: straight from assets.
-    if (!isPage(rest) && !rest.startsWith("/o/") && /\.\w+$/.test(rest)) return env.ASSETS.fetch(new Request(new URL(rest, url.origin)))
     if (env.DEMO && handle === env.DEMO) {
-      // Public demo: its recovery code rides the page URL, and nothing on it can be written.
+      // Public demo: its recovery code rides the page URL, and nothing on it can be written, household routes included.
       // A deck scene (`?scene=lock` on the marketing page) drives its own unlock state: no code appended.
       if (isPage(rest) && env.DEMO_CODE && !url.searchParams.has("code") && !url.searchParams.has("scene")) return Response.redirect(`https://${env.APEX}/${handle}${rest === "/" ? "" : rest}?code=${env.DEMO_CODE}`, 302)
       if (!(await readOnly(req, rest))) return Response.json({ error: "the demo is read-only" }, { status: 403 })
     }
+    if (rest === "/members.js") return new Response(members, { headers: { "content-type": "text/javascript; charset=utf-8" } })
+    if (HOUSEHOLD.test(rest)) return signup(req, env, url, (h) => planes.delete(h), handle, rest)
+    // App files (app.js, drive.js, app.css, apps/*.js, icon.svg, vendor/…) are the same for every account: straight from assets.
+    if (!isPage(rest) && !rest.startsWith("/o/") && /\.\w+$/.test(rest)) return env.ASSETS.fetch(new Request(new URL(rest, url.origin)))
     const inner = new URL(rest + url.search, url.origin)
     if (rest.startsWith("/o/")) return objectFetch(env, req, handle, inner)
     // Pages never touch the DO, except the claim link, which sets its cookie there.
