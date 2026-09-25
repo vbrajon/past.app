@@ -58,7 +58,7 @@ const dos: Record<string, Fake> = {}
 const at = (h: string): Fake => (dos[h] ??= { placed: false, claim: false, owner: false, plan: null, payer: null, members: [], invites: {}, usage: 0, ended: null })
 const env = {
   ASSETS: { fetch: async () => new Response(`<html><head><base href="/"></head><body><script type="module" src="app.js"></script></body></html>`, { headers: { "content-type": "text/html" } }) } as unknown as Fetcher,
-  APEX: "past.app", HETZNER_TOKEN: "rw", STRIPE_KEY: "sk_test_x", STRIPE_WEBHOOK_SECRET: "whsec_x",
+  APEX: "past.app", DEMO: "demo", HETZNER_TOKEN: "rw", STRIPE_KEY: "sk_test_x", STRIPE_WEBHOOK_SECRET: "whsec_x",
   AUTHZ: { idFromName: (n: string) => n, get: (h: string) => ({
     place: async (_p: unknown, o: { claim?: string }) => { Object.assign(at(h), { placed: true, claim: !!o.claim }) },
     unplace: async () => { dos[h] = { ...at(h), placed: false, claim: false, plan: null, payer: null, members: [], invites: {}, ended: null } },
@@ -144,6 +144,20 @@ test("household: the owner invites, a link makes one member with its own drive a
   for (let i = 0; i < 9; i++) dos.pam!.members.push(`m${i}`)
   expect((await go("/pam/invite", { method: "POST", headers: owner })).status).toBe(409)
   dos.pam!.members = []
+})
+
+// The demo's session is public (its code rides the page URL): the household is read-only there like everything else.
+test("demo: household writes are refused, the household view still answers", async () => {
+  at("demo").owner = true
+  at("demo").placed = true
+  const refused = [
+    await go("/demo/invite", { method: "POST", headers: owner }),
+    await go("/demo/members/kid", { method: "DELETE", headers: owner }),
+    await go("/demo/billing", { method: "POST", headers: owner }),
+  ]
+  expect(await Promise.all(refused.map(async (r) => [r.status, await r.json()]))).toEqual(Array(3).fill([403, { error: "the demo is read-only" }]))
+  expect(Object.keys(dos.demo!.invites)).toEqual([])
+  expect((await go("/demo/members", { headers: owner })).status).toBe(200)
 })
 
 test("the app page carries the members module; the module is served next to app.js", async () => {
