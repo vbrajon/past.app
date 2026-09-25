@@ -392,13 +392,18 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
     creds = await r.json() as Record<string, Cred>
     return creds
   }
-  function withCreds<T>(fn: () => Promise<T>): Promise<T> {
-    const run = credsTail.then(fn, fn)
+  // Credential writes run one at a time on a copy of the state; the copy becomes the state once the store holds it.
+  // A write the store refuses leaves nothing behind: a revocation that did not land is still listed, and a retry works.
+  function withCreds<T>(fn: (all: Record<string, Cred>) => T): Promise<T> {
+    const run = credsTail.then(async () => {
+      const next = structuredClone(await loadCreds())
+      const out = fn(next)
+      await store.put(STATE_PATH, te.encode(JSON.stringify(next)))
+      creds = next
+      return out
+    })
     credsTail = run.then(() => {}, () => {})
     return run
-  }
-  async function saveCreds(): Promise<void> {
-    await store.put(STATE_PATH, te.encode(JSON.stringify(creds)))
   }
 
   // 1h. Devices mint fresh tokens from their biometry-gated device code (POST /recover).
@@ -487,11 +492,9 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
     if (!ad.credId || !ad.pub) throw err(400, "no credential in attestation")
     const id = b64u.enc(ad.credId)
     if (id !== body.credId) throw err(400, "credId mismatch")
-    await withCreds(async () => {
-      const all = await loadCreds()
+    await withCreds((all) => {
       if (challengeType === "create" && Object.keys(all).length) throw err(401, "already set up: enroll instead")
       all[id] = { pub: b64u.enc(ad.pub), envelope: body.envelope, label: body.label ?? "appareil", counter: ad.counter, at: Date.now() }
-      await saveCreds()
     })
     return id
   }
@@ -582,19 +585,20 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
             const ok = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, derToRaw(b64u.dec(body.signature)), concat(authData, cdHash))
             if (!ok) throw err(401, "bad signature")
             if (ad.counter && ad.counter <= cred.counter) throw err(401, "counter replay")
-            await withCreds(async () => {
-              cred.counter = ad.counter
-              await saveCreds()
+            await withCreds((all) => {
+              const c = all[body.credId]
+              if (!c) throw err(401, "revoked")
+              c.counter = ad.counter
             })
             return Response.json({ token: newSession(body.credId, cred.rev ?? 0), envelope: cred.envelope ?? null, store: store.info })
           }
           case "POST /envelope": {
             const s = await session(req)
             const envelope = (await req.json()).envelope
-            await withCreds(async () => {
-              const all = await loadCreds()
-              all[s.cred].envelope = envelope
-              await saveCreds()
+            await withCreds((all) => {
+              const c = all[s.cred]
+              if (!c) throw err(401, "revoked")
+              c.envelope = envelope
             })
             return Response.json({ ok: true })
           }
@@ -609,12 +613,10 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
             const s = await session(req)
             const id = q("id") ?? ""
             if (id === s.cred) throw err(409, "in use: rotate instead")
-            await withCreds(async () => {
-              const all = await loadCreds()
+            await withCreds((all) => {
               if (!all[id]) throw err(404, "unknown credential")
               delete all[id]
               for (const [k, c] of Object.entries(all)) if (c.for === id) delete all[k]
-              await saveCreds()
             })
             return Response.json({ ok: true })
           }
@@ -627,15 +629,13 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
             if (!body.envelope || !body.proof) throw err(400, "envelope required")
             const id = body.label ? `code:${String(body.label).replace(/[^\w-]/g, "")}` : "recovery"
             let rev = 0
-            await withCreds(async () => {
-              const all = await loadCreds()
+            await withCreds((all) => {
               const cur = all[id]
               if (cur && id !== s.cred) throw err(409, "recovery exists: revoke first")
               if (cur && (cur.rev ?? 0) !== s.rev) throw err(409, "rotated: unlock again")
               rev = cur ? (cur.rev ?? 0) + 1 : 0
               const link = body.for && all[body.for]?.pub ? { for: String(body.for) } : {} // a stale passkey id links nothing
               all[id] = { pub: "", envelope: body.envelope, proof: body.proof, label: body.label ?? "recovery", counter: 0, at: Date.now(), rev, ...link }
-              await saveCreds()
             })
             return Response.json({ ok: true, id, ...(id === s.cred ? { token: newSession(id, rev) } : {}) })
           }
