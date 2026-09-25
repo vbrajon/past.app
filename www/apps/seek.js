@@ -632,7 +632,8 @@ async function loadOcrDelta() {
 // queue behind the strictly-serial model chain and stall a keystroke embed.
 // fra+eng on 2x-upscaled 384px thumbs: catches printed text (cards, posters,
 // scans); tiny body text would need originals and stays out of scope.
-const TESS = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js"
+// Exact version, like TF and ORT: this import runs in the page, beside the master key.
+const TESS = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js"
 let tessP = null
 function tess() {
   return (tessP ??= import(TESS).then((m) => (m.createWorker ?? m.default.createWorker)(["fra", "eng"])).catch((e) => { tessP = null; throw e }))
