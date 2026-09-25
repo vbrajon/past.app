@@ -32,7 +32,7 @@ import org.json.JSONObject
 // Emulator only (goldfish/ranchu), like the iOS simulator: `adb reverse tcp:8090 tcp:8090` to `past serve`. A phone, debug or not, opens the real drive.
 val DEFAULT_URL = if (Build.HARDWARE in setOf("goldfish", "ranchu")) "http://localhost:8090" else "https://drive.past.app"
 // First path segments that are not a handle on past.app: RESERVED in server/hosted/account.ts, plus the demo.
-val NOT_A_DRIVE = setOf("marketing", "board", "design", "importer", "vendor", "photos", "files", "drive", "s", "o", "t", "j", "x", "health", "store", "challenge", "register", "enroll", "login", "envelope", "creds", "cred", "recovery", "recover", "sign", "share", "ls", "www", "box", "copy", "img", "variants", "api", "models", "demo")
+val NOT_A_DRIVE = setOf("marketing", "board", "design", "importer", "import", "vendor", "photos", "files", "drive", "s", "o", "t", "j", "x", "health", "store", "challenge", "register", "enroll", "login", "envelope", "creds", "cred", "recovery", "recover", "sign", "share", "ls", "www", "box", "copy", "img", "variants", "api", "models", "welcome", "join", "stripe", "ideas", "demo")
 const val BROWSER = "browser"
 
 /** Shell: the E2EE gallery (served by the authorizer) in a WebView — one UI for every OS.
