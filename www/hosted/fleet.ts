@@ -6,7 +6,7 @@
 import { handleOf, type Env } from "./account"
 import html from "./fleet.html"
 
-type FleetEnv = Env & { HETZNER_TOKEN?: string; ACCESS_AUD?: string }
+type FleetEnv = Env & { HETZNER_TOKEN?: string; ACCESS_TEAM?: string; ACCESS_AUD?: string }
 type StorageBoxJson = {
   id: number; name: string; server: string; status: string
   location: { name: string }
@@ -36,10 +36,10 @@ function accessKey(iss: string, kid: string): Promise<CryptoKey | null> {
   }
   return k
 }
-// The email Access vouches for, or null. Fail closed: no AUD, no JWT, bad signature, wrong audience, expired.
-// `iss` must be a Cloudflare Access team; keys come from that iss, so the team name is never configured here.
+// The email Access vouches for, or null. Fail closed: no team or AUD, no JWT, another team, bad signature, wrong
+// audience, expired. The AUD tag is public (wrangler.jsonc): keys come from the issuer, so the issuer must be ours.
 async function person(req: Request, env: FleetEnv): Promise<string | null> {
-  if (!env.ACCESS_AUD) return null
+  if (!env.ACCESS_TEAM || !env.ACCESS_AUD) return null
   const raw = req.headers.get("cf-access-jwt-assertion") ?? req.headers.get("cookie")?.match(/(?:^|;\s*)CF_Authorization=([^;]+)/)?.[1]
   const jwt = raw ? decodeURIComponent(raw) : ""
   const [h, p, s] = jwt.split(".")
@@ -48,8 +48,8 @@ async function person(req: Request, env: FleetEnv): Promise<string | null> {
     const header = JSON.parse(Buffer.from(h, "base64url").toString()) as { alg?: string; kid?: string }
     const claims = JSON.parse(Buffer.from(p, "base64url").toString()) as { aud?: string | string[]; exp?: number; iss?: string; email?: string }
     if (header.alg !== "RS256" || !header.kid) return null
-    if (!claims.iss || !/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com\/?$/.test(claims.iss)) return null
-    const iss = claims.iss.replace(/\/$/, "")
+    const iss = `https://${env.ACCESS_TEAM}.cloudflareaccess.com`
+    if (claims.iss?.replace(/\/$/, "") !== iss) return null
     const key = await accessKey(iss, header.kid)
     if (!key || !(await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, Buffer.from(s, "base64url"), Buffer.from(`${h}.${p}`)))) return null
     if (![claims.aud].flat().includes(env.ACCESS_AUD)) return null

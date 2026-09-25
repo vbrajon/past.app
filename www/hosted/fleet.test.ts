@@ -24,7 +24,7 @@ const hz: string[] = []
 const realFetch = globalThis.fetch
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const u = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
-  if (u.hostname.endsWith(".cloudflareaccess.com")) return u.hostname === "acme.cloudflareaccess.com" ? Response.json({ keys: [jwk] }) : Response.json({ keys: [] })
+  if (u.hostname.endsWith(".cloudflareaccess.com")) return Response.json({ keys: [jwk] }) // any team publishes its keys: the issuer alone decides nothing
   if (u.hostname !== "api.hetzner.com") return realFetch(input, init)
   const method = init?.method ?? "GET", path = u.pathname.slice(3)
   if (method !== "GET") hz.push(`${method} ${path} ${init?.body ? JSON.stringify(JSON.parse(String(init.body))) : ""}`.trim())
@@ -40,7 +40,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 const usage = { ann: { bytes: 42, files: 3, at: 1000 } }
 const dos: Record<string, string[]> = {}
 const env = {
-  ASSETS: {} as Fetcher, APEX: "past.app", HETZNER_TOKEN: "rw", ACCESS_AUD: "aud-1",
+  ASSETS: {} as Fetcher, APEX: "past.app", HETZNER_TOKEN: "rw", ACCESS_TEAM: "acme", ACCESS_AUD: "aud-1",
   AUTHZ: { idFromName: (n: string) => n, get: (h: string) => ({
     usage: async (fresh: boolean) => (fresh ? { ...usage[h as "ann"], at: 2000 } : usage[h as "ann"]) ?? null,
     place: async (p: { url: string; user: string; pass: string }, o: { claim?: string }) => { (dos[h] ??= []).push(`place ${p.url} ${p.user} ${p.pass.length}${o.claim ? " claim" : ""}`) },
@@ -59,7 +59,7 @@ test("the view needs a JWT Access signed for this audience; no Access configured
   expect((await at("/api/fleet", { headers: { "cf-access-jwt-assertion": await jwt(good) } })).status).toBe(200)
   expect((await at("/api/fleet", { headers: { "cf-access-jwt-assertion": await jwt({ ...good, aud: "other" }) } })).status).toBe(401)
   expect((await at("/api/fleet", { headers: { "cf-access-jwt-assertion": await jwt({ ...good, exp: good.exp - 120 }) } })).status).toBe(401)
-  expect((await at("/api/fleet", { headers: { "cf-access-jwt-assertion": await jwt({ ...good, iss: "https://evil.cloudflareaccess.com" }) } })).status).toBe(401)
+  expect((await at("/api/fleet", { headers: { "cf-access-jwt-assertion": await jwt({ ...good, iss: "https://evil.cloudflareaccess.com" }) } })).status).toBe(401) // another team, a valid signature, our public aud
   expect((await at("/api/fleet", { headers: { "cf-access-jwt-assertion": await jwt(good, "k2") } })).status).toBe(401) // unknown key
   expect((await at("/api/fleet", { headers: { "cf-access-jwt-assertion": (await jwt(good)).slice(0, -4) + "AAAA" } })).status).toBe(401) // bad signature
   expect((await at("/api/fleet", { headers: { "cf-access-jwt-assertion": await jwt(good) } }, { ...env, ACCESS_AUD: "" })).status).toBe(401)
