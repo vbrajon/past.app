@@ -70,11 +70,14 @@ async function serve() {
     json: "application/json",
     webp: "image/webp",
   }
+  // What a browser may fetch from this server: the app, its modules, and the design surfaces. Everything else under
+  // www/ (code, tests, config, anything local and untracked) stays on the disk; the hosted copy has .assetsignore.
+  const PUBLIC = /^(index\.html|icon\.svg|app\.(js|css)|drive\.js|mp4\.js|embed\.js|video\.js|sw\.js|apps\/[\w-]+\.js|design\/(deck|board|marketing)\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*)$/
   async function serveWww(pathname: string) {
     if (isPage(pathname)) pathname = "/"
     if (pathname.endsWith("/")) pathname += "index.html" // /design/deck/, /design/marketing/
     const rel = decodeURIComponent(pathname.slice(1))
-    if (!rel || rel.includes("..") || rel.startsWith("/") || rel.includes("\0")) return null
+    if (!PUBLIC.test(rel)) return null
     const file = Bun.file(`${WWW}${rel}`)
     if (!(await file.exists())) return null
     const ext = rel.split(".").pop() ?? ""
