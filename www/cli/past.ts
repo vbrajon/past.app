@@ -953,7 +953,10 @@ switch (cmd) {
     const state: { origin: string; files: Record<string, string> } = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { origin: drive.origin, files: {} }
     if (state.origin !== drive.origin) { console.error(`${dir} mirrors ${state.origin}, not ${drive.origin}`); process.exit(1) }
     const flush = () => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify(state)) }
-    const want = files(st)
+    // A drive path names a place in the mirror: one that resolves above it (a crafted zip's `..`) is skipped, never written, renamed or removed.
+    const root = resolve(dir)
+    const inside = (path: string) => resolve(root, `.${path}`).startsWith(root + sep)
+    const want = files(st).filter((e) => inside(e.path) || (console.error(`skipped ${e.path}: outside ${dir}`), false))
     const named = new Set(want.map((e) => e.path))
     const stale = new Map<string, string>() // o → a local path the drive no longer names
     for (const [path, o] of Object.entries(state.files)) if (!named.has(path)) { delete state.files[path]; stale.set(o, path) }
@@ -969,7 +972,7 @@ switch (cmd) {
       if ((n + moved) % 100 === 0) flush()
     })
     let gone = 0
-    for (const path of stale.values()) { rmSync(join(dir, path), { force: true }); prune(path); gone++ }
+    for (const path of stale.values()) { if (!inside(path)) continue; rmSync(join(dir, path), { force: true }); prune(path); gone++ }
     flush()
     console.error(`${n ? "\n" : ""}${n} fetched, ${moved} moved, ${gone} removed, ${want.length - n - moved} unchanged: ${dir}`)
     break

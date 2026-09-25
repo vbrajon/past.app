@@ -193,6 +193,12 @@ test("zip64 archive roundtrips", async () => {
   expect([...await drive.get(`/o/${byPath["/gdrive/big.bin"].id}`)]).toEqual([...data])
 })
 
+test("a zip entry that climbs out is left out of the plan", async () => {
+  mockStore()
+  const plan = await planTakeout(drive, [makeZip64("Takeout/../../../../.zshrc", new Uint8Array([1, 2, 3]))])
+  expect(plan.items.map((it) => it.path)).toEqual([])
+})
+
 test("changed file supersedes, old id journaled rm", async () => {
   mockStore()
   const v1 = makeTakeoutZip({ "Takeout/Drive/doc.txt": "v1" })
@@ -295,4 +301,6 @@ test("destPath maps takeout roots", () => {
   expect(destPath("Takeout/Drive/x/data.json")).toBe("/gdrive/x/data.json")
   expect(destPath("Takeout/Mail/inbox.mbox")).toBe("/takeout/Mail/inbox.mbox")
   expect(destPath("Takeout/Drive/dir/")).toBe(null)
+  expect(destPath("Takeout/Drive/a/../../x")).toBe(null)
+  expect(destPath("Takeout/Mail/..\\..\\x")).toBe(null)
 })
