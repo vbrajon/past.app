@@ -150,11 +150,16 @@ export async function listing(store: BlobStore, prefix: string, after: string | 
 }
 // A followed link is read from another drive's origin: CORS opens only what the
 // link already opens — its share scope and the capability URLs under /o/.
+// Objects come from the app's own origin and a key may be named `x.html`: whatever type the store
+// guesses, the browser gets bytes it will not sniff, render or run. The app only fetch()es them.
 export function cors(res: Response): Response {
   const out = new Response(res.body, res)
   out.headers.set("access-control-allow-origin", "*")
   out.headers.set("access-control-allow-headers", "authorization, content-type, range")
   out.headers.set("access-control-expose-headers", "content-range")
+  out.headers.set("x-content-type-options", "nosniff")
+  out.headers.set("content-security-policy", "sandbox; default-src 'none'")
+  out.headers.set("content-disposition", "attachment")
   return out
 }
 
