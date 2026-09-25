@@ -175,7 +175,8 @@ export default {
     if ((isPage(rest) && !url.searchParams.has("claim")) || SHARE_PAGE.test(rest)) {
       if (!(await plane(env, handle))) return Response.json({ error: "no such drive" }, { status: 404 })
       const out = await page(env, url.origin, handle)
-      if (handle !== env.DEMO) out.headers.append("set-cookie", `handle=${handle}; Domain=${env.APEX}; Path=/; Max-Age=31536000; Secure; SameSite=Lax`) // the demo never becomes a device's drive
+      // The demo never becomes a device's drive, and a share opened from another drive must not replace it.
+      if (handle !== env.DEMO && !SHARE_PAGE.test(rest)) out.headers.append("set-cookie", `handle=${handle}; Domain=${env.APEX}; Path=/; Max-Age=31536000; Secure; SameSite=Lax`)
       return out
     }
     const fwd = new Request(inner, req)
