@@ -56,3 +56,30 @@ test("a small real object is served as is", async () => {
   const head = await objects.fetch(new Request(get, { headers: { range: "bytes=0-3" } }), new URL(get))
   expect({ status: head.status, len: (await head.arrayBuffer()).byteLength }).toEqual({ status: 206, len: 4 })
 })
+
+test("a whole object is one store read and keeps its length; a parted one is its manifest, then its parts", async () => {
+  const store = memoryStore()
+  const objects = createObjects(store, new Uint8Array(32))
+  const reads: string[] = []
+  const get = store.get
+  store.get = (key, range) => { reads.push(range ? `${key} ${range.start}-${range.end}` : key); return get(key, range) }
+  const put = async (key: string, body: Uint8Array, q = "") => { const u = `http://x${objects.mint("PUT", key)}${q}`; await objects.fetch(new Request(u, { method: "PUT", body }), new URL(u)) }
+  const read = async (key: string) => {
+    const u = `http://x${objects.mint("GET", key)}`
+    const r = await objects.fetch(new Request(u), new URL(u))
+    return { status: r.status, length: r.headers.get("content-length"), bytes: new Uint8Array(await r.arrayBuffer()), reads: reads.splice(0) }
+  }
+
+  const thumb = crypto.getRandomValues(new Uint8Array(500))
+  await put("t/x", thumb)
+  const empty = new Uint8Array(80).fill(0x44) // an empty sealed file: under MANIFEST_MAX, not a manifest
+  await put("o/e", empty)
+  const parted = crypto.getRandomValues(new Uint8Array(250))
+  for (let n = 1; n <= 3; n++) await put("o/big", parted.subarray((n - 1) * 100, n * 100), `&part=${n}&of=3&size=250&psize=100`)
+  reads.length = 0
+
+  expect(await read("t/x")).toEqual({ status: 200, length: "500", bytes: thumb, reads: ["t/x"] })
+  expect(await read("o/e")).toEqual({ status: 200, length: "80", bytes: empty, reads: ["o/e"] })
+  expect(await read("o/big")).toEqual({ status: 200, length: "250", bytes: parted, reads: ["o/big", "o/.p/big/1 0-99", "o/.p/big/2 0-99", "o/.p/big/3 0-49"] })
+  expect((await read("o/none")).status).toBe(404)
+})

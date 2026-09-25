@@ -324,6 +324,21 @@ export function createObjects(store: BlobStore, capKey: Uint8Array): Objects {
         if (method === "GET") {
           const range = req.headers.get("range")?.match(/^bytes=(\d+)-(\d+)$/)
           const span = range ? { start: Number(range[1]), end: Number(range[2]) } : undefined
+          // A whole object whose store names its length: one read. Longer than a manifest can be, it is the object
+          // and the store's own answer goes out, length and all (a re-wrapped stream would lose it). Short, it is
+          // read here and told apart: a manifest, or small sealed bytes. No length named (a local file): the probe.
+          if (!span) {
+            const whole = await store.get(key)
+            const len = whole.headers.get("content-length")
+            if (!whole.ok || (len !== null && Number(len) > MANIFEST_MAX)) return whole
+            if (len !== null) {
+              const bytes = new Uint8Array(await whole.arrayBuffer())
+              const at = await peek(new Response(bytes))
+              if (at && "manifest" in at) return new Response(assemble(store, key, at.manifest, 0, at.manifest.size - 1), { headers: { "content-length": String(at.manifest.size) } })
+              return new Response(bytes, whole)
+            }
+            await whole.body?.cancel()
+          }
           const probe = await store.get(key, { start: 0, end: MANIFEST_MAX - 1 })
           const at = await peek(probe)
           if (!at) return probe
