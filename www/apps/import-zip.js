@@ -73,6 +73,8 @@ const MEDIA = /\.(jpe?g|png|gif|webp|heic|heif|tiff?|bmp|dng|cr2|nef|mov|mp4|m4v
 export function destPath(name) {
   if (name.endsWith("/")) return null
   const p = name.replace(/^Takeout\//, "")
+  // A name is a place inside the drive: empty, `.` and `..` segments (and Windows separators) would climb out of it.
+  if (/[\\\0]/.test(p) || p.split("/").some((s) => s === "" || s === "." || s === "..")) return null
   if (p.startsWith("Google Photos/")) return null // planned by importTakeout
   if (p.startsWith("Drive/")) return `/gdrive/${p.slice(6)}`
   return `/takeout/${p}`
@@ -140,7 +142,7 @@ export async function planTakeout(drv, blobs) {
     for (const e of listed) {
       if (e.name.endsWith("/")) continue
       const p = e.name.replace(/^Takeout\//, "")
-      if (!p.startsWith("Google Photos/")) { plan.push({ blob, e, path: destPath(e.name) }); continue }
+      if (!p.startsWith("Google Photos/")) { const path = destPath(e.name); if (path) plan.push({ blob, e, path }); continue }
       const dir = p.slice(0, p.lastIndexOf("/") + 1), name = p.slice(dir.length)
       if (/\.json$/i.test(name)) {
         jsons.push(e)

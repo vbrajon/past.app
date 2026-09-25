@@ -202,3 +202,15 @@ test("import takeout: local zip photos first, then the export read by range, new
     expect(lines[1]).toMatch(new RegExp(`^missing 2 of 3 files \\(2.0 KB\\), 1 album links, the sidecar bundle +${p2}$`))
   } finally { server.kill(); rmSync(dir, { recursive: true, force: true }) }
 })
+
+test("sync never writes outside its folder, whatever a drive path says", async () => {
+  const server = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), "serve"], { cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
+  while (true) { try { if ((await fetch(`${origin}/health`)).ok) break } catch {} }
+  try {
+    writeFileSync(join(work, "climb.txt"), "up")
+    expect((await past("put", "climb.txt", "a/../../escape.txt")).exit).toBe(0)
+    const mirror = join(work, "contained")
+    const run = await past("sync", mirror)
+    expect({ exit: run.exit, escaped: existsSync(join(work, "escape.txt")), said: run.err.includes("/a/../../escape.txt") }).toEqual({ exit: 0, escaped: false, said: true })
+  } finally { server.kill() }
+})
