@@ -6,7 +6,7 @@
 import { handleOf, type Env } from "./account"
 import html from "./fleet.html"
 
-type FleetEnv = Env & { HETZNER_TOKEN?: string; ACCESS_TEAM?: string; ACCESS_AUD?: string }
+type FleetEnv = Env & { HETZNER_TOKEN?: string; ACCESS_AUD?: string }
 type StorageBoxJson = {
   id: number; name: string; server: string; status: string
   location: { name: string }
@@ -37,7 +37,7 @@ function accessKey(iss: string, kid: string): Promise<CryptoKey | null> {
   return k
 }
 // The email Access vouches for, or null. Fail closed: no AUD, no JWT, bad signature, wrong audience, expired.
-// `iss` must be a Cloudflare Access team; keys come from that iss so a rename of ACCESS_TEAM is not a lockout.
+// `iss` must be a Cloudflare Access team; keys come from that iss, so the team name is never configured here.
 async function person(req: Request, env: FleetEnv): Promise<string | null> {
   if (!env.ACCESS_AUD) return null
   const raw = req.headers.get("cf-access-jwt-assertion") ?? req.headers.get("cookie")?.match(/(?:^|;\s*)CF_Authorization=([^;]+)/)?.[1]
