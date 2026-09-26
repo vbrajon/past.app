@@ -748,7 +748,8 @@ async function importTakeout(zips: { name: string; size: number; slice: (a?: num
   // The bundles run beside the media and take minutes on a 14 000-sidecar part: their count moves with every read on
   // the same live line as the phase, not once per finished bundle — eight bundles would be eight signs of life, which
   // is none. Their end is said once; the media's line then stands alone.
-  if (plan.bundles.length) say(`→ sidecars · ${plan.bundles.length} bundles, beside the media · everything Google said about the export, so the zips are never needed again`)
+  const allSidecars = plan.bundles.reduce((s: number, b: { jsons: unknown[] }) => s + b.jsons.length, 0)
+  if (plan.bundles.length) say(`→ sidecars · ${allSidecars.toLocaleString()} in ${plan.bundles.length} bundles, beside the media · everything Google said about the export, so the zips are never needed again`)
   let bundle = "", progress = ""
   const paint = () => {
     const line = [progress, bundle].filter(Boolean).join(" · ")
@@ -756,8 +757,11 @@ async function importTakeout(zips: { name: string; size: number; slice: (a?: num
     else if (Date.now() - said > 60_000) { said = Date.now(); say(line) }
   }
   const r = await importTakeout(drive, plan, { items, parallel: 16, thumb: mintThumb, onBundle: ({ done, total, read, sidecars, written }: { done: number; total: number; read: number; sidecars: number; written?: boolean }) => {
-    bundle = `bundle ${Math.min(done + 1, total)}/${total} · ${read}/${sidecars} sidecars`
-    if (written && done === total) { bundle = ""; say(`${live ? "\n" : ""}✓ sidecars done · ${total} bundles in ${clock((Date.now() - t0) / 1000)}`); return }
+    // Sidecars read so far over every bundle, against the rate since the start: what is left, and when.
+    const sofar = plan.bundles.slice(0, done).reduce((s: number, b: { jsons: unknown[] }) => s + b.jsons.length, 0) + (written ? 0 : read)
+    const rate = sofar / Math.max((Date.now() - t0) / 1000, 1)
+    bundle = `bundle ${Math.min(done + 1, total)}/${total} · ${read}/${sidecars} sidecars · ${Math.round(rate)}/s · ${rate > 0 ? clock((allSidecars - sofar) / rate) : "…"} left`
+    if (written && done === total) { bundle = ""; say(`${live ? "\n" : ""}✓ sidecars done · ${allSidecars.toLocaleString()} in ${total} bundles in ${clock((Date.now() - t0) / 1000)}`); return }
     paint()
   }, onProgress: ({ done, total, bytes, name }: { done: number; total: number; bytes: number; name: string }) => {
     const p = phaseOf(name)
