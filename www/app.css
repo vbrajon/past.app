@@ -125,7 +125,7 @@ img { -webkit-user-drag: none; }
 .pv-glyph svg { width: 44px; height: 44px; opacity: .5; }
 .pv-text { align-self: stretch; width: 100%; height: 100%; margin: 0; padding: 16px 20px calc(24px + env(safe-area-inset-bottom, 0px)); overflow: auto; overscroll-behavior: none; font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
 .pv-frame { width: 100%; height: 100%; border: 0; background: #fff; } /* a page or a pdf paints on white whatever the scheme: its own colours, not ours */
-/* The player sits in a box of its own: the box is what goes fullscreen (app.js bindFullscreen), and a clip the
+/* The player sits in a box of its own: the box is what goes fullscreen (media.js bindFullscreen), and a clip the
    MediaSource will not turn is turned inside it, as in the viewer below — a quarter turn swaps the box it fits. */
 .pv-video { position: relative; width: 100%; height: 100%; overflow: hidden; background: #000; container-type: size; }
 video.pv-player { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }

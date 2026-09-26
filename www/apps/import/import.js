@@ -1,6 +1,6 @@
-// Import: Google Takeout zips, read locally, sealed, uploaded (import-zip.js does the reading and planning).
-import { drive } from "../drive.js"
-import { VIDEO, attended, dispatch, esc, failed, mediaBusy, owned, painted, pretty, refreshDrive, register, render, state } from "../app.js"
+// Import: Google Takeout zips, read locally, sealed, uploaded (zip.js does the reading and planning).
+import { drive } from "../../drive.js"
+import { VIDEO, attended, dispatch, esc, failed, mediaBusy, owned, painted, pretty, refreshDrive, register, render, state } from "../../app.js"
 
 // Pick or drop zips → plan from the central directories (no bytes read) → a sheet lists
 // Photos/<year>, Drive and the rest with counts and bytes; ticked groups import in that
@@ -35,7 +35,7 @@ async function pickNative() {
 async function startNative(plan, items) {
   dispatch({ type: "busy", text: "Keeping sidecars…" })
   try {
-    const { nativePlan, putBundles } = await import("./import-zip.js")
+    const { nativePlan, putBundles } = await import("./zip.js")
     await putBundles(drive, plan) // before the shell may delete the zip
     dispatch({ type: "busy", text: "Starting import…" })
     const { uploads, links } = await nativePlan(drive, plan, items)
@@ -54,7 +54,7 @@ async function importTick() {
   if (st?.finished) await refreshDrive() // the last records landed after this tick's refresh
   const pending = JSON.parse(localStorage.driveImportLinks || "null")
   if (pending) {
-    const { resolveLinks } = await import("./import-zip.js")
+    const { resolveLinks } = await import("./zip.js")
     const { found, left } = resolveLinks(owned, pending)
     for (const { src, path } of found) await drive.journal(drive.linkRec(src, path))
     if (left.length && st && !st.finished) localStorage.driveImportLinks = JSON.stringify(left)
@@ -99,7 +99,7 @@ async function previewTakeout(files) {
   if (mediaBusy) return
   dispatch({ type: "busy", text: "Reading zips…" })
   try {
-    const { planTakeout } = await import("./import-zip.js")
+    const { planTakeout } = await import("./zip.js")
     const plan = await planTakeout(drive, files)
     const by = new Map()
     for (const it of plan.items) {
@@ -113,7 +113,7 @@ async function previewTakeout(files) {
     // Photos newest year first, then Albums (links to them), Drive, the rest: the import runs in this order.
     const groups = [...by.values()].sort((a, b) => groupRank(a.key) - groupRank(b.key) || b.key.localeCompare(a.key))
     takeout = { plan, zips: files.length, groups }
-    if (state.app !== "settings" || state.path !== "/takeout") dispatch({ type: "go", app: "settings", path: "/takeout" })
+    if (state.app !== "settings" || state.path !== "/") dispatch({ type: "go", app: "settings", path: "/" })
     dispatch({ type: "sheet", sheet: { kind: "import" } })
   } catch (e) { alert(e.message) }
   finally { dispatch({ type: "busy", text: "" }) }
@@ -127,13 +127,10 @@ document.addEventListener("change", (e) => {
 
 // What the search says about a running shell import.
 const importLine = (st) => `${st.done}/${st.total} files${st.failed ? ` · ${st.failed} failed` : ""}`
-// Takeout is a page behind Settings: one row, the zip; a running import shows its progress there and in the search.
+// Takeout is a row of Settings › Advanced: the zip, and a running import's progress there and in the search.
 const takeoutMeta = () => (importState ? `Importing · ${importLine(importState)}` : "Google Photos zips · drop one anywhere")
-const takeoutHTML = () => `<div class="section"><h2>Google Takeout</h2>
-    <div class="row"><div class="body"><div class="name">Import a Takeout</div><div class="meta">${takeoutMeta()}</div></div><button class="alt" data-act="takeout-pick">Upload a zip</button></div>
-  </div>`
 const app = {
-  pages: () => (drive.link ? {} : { takeout: { title: "Takeout", meta: takeoutMeta, html: takeoutHTML } }),
+  settings: () => (drive.link ? [] : { title: "Advanced", rows: [{ name: "Takeout", meta: takeoutMeta(), act: "takeout-pick", label: "Import zip" }] }),
   commands: () => (importState ? [{ name: `Importing · ${importLine(importState)}`, act: "import-takeout" }] : []), // the search only says how far a running import is
   tick: importTick,
   sheet(s) {
@@ -151,7 +148,7 @@ const app = {
       <div class="row"><button class="go" data-act="import-go"${n ? "" : " disabled"}>Import ${n} files · ${pretty(bytes)}</button><button class="alt" data-act="import-cancel">Cancel</button></div>`
   },
   act(act) {
-    if (act === "import-takeout") { dispatch({ type: "go", app: "settings", path: "/takeout" }); importTick(); return true }
+    if (act === "import-takeout") { dispatch({ type: "go", app: "settings", path: "/" }); importTick(); return true }
     if (act === "takeout-pick") { if (drive.hasFiles()) pickNative(); else pickZip.click(); return true }
     if (act === "import-cancel") {
       takeout = null
@@ -167,7 +164,7 @@ const app = {
     if (drive.hasFiles()) { startNative(plan, items); return true }
     attended(async (progress) => {
       progress("Importing…")
-      const { importTakeout } = await import("./import-zip.js")
+      const { importTakeout } = await import("./zip.js")
       const r = await importTakeout(drive, plan, { items, onProgress: ({ done, total, bytes }) => progress(`Importing ${done}/${total} · ${pretty(bytes)}`) })
       await refreshDrive()
       return `Imported ${r.imported} files · ${pretty(r.bytes)} in ${Math.round(r.seconds)} s.${r.restored ? `\n${r.restored} restored from Trash.` : ""}${r.same ? `\n${r.same} already on the drive under another name, same bytes.` : ""}${r.linked ? `\n${r.linked} album links.` : ""}${r.bundled ? `\n${r.bundled} sidecar bundle${r.bundled === 1 ? "" : "s"} under /takeout/sidecars.` : ""}${failed(r.errors)}`

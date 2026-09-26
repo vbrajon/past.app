@@ -6,7 +6,7 @@ import Security
 import Vision
 import os.log
 
-/// Background photo indexing: the seek index (www/apps/seek.js) built natively by the shell. A WKWebView cannot hold
+/// Background photo indexing: the seek index (www/apps/photos/seek.js) built natively by the shell. A WKWebView cannot hold
 /// the vision tower plus the thumb decode loop, so the shell does it as a BGProcessingTask (on power, at iOS's
 /// discretion — typically overnight) or on demand (`Index.kick`, the palette's "Index photos now"). Same bytes as the page would write: per photo five
 /// SigLIP2 views (full + quadrants, SeekVision.mlpackage, tools/seek-vision-coreml.py) quantized to per-row int8

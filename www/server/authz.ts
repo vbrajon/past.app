@@ -4,8 +4,11 @@
 import { timingSafeEqual, createHmac, randomBytes } from "node:crypto"
 import type { BlobStore, Method } from "./store"
 
-// The page's own URLs: an app, and the path it is on (/photos/Photos-Pro, /settings/takeout). Everything else is an asset or the API.
-export const isPage = (pathname: string) => pathname === "/" || /^\/(drive|files|photos|settings)(\/|$)/.test(pathname)
+// The page's own URLs: the root, and an app with the path it is on (/photos/Photos-Pro, /settings). Which apps exist is
+// index.html's business, never this file's: a first segment that is not one of the API's and carries no extension is
+// a page (the page answers a dead one with Files). The API's names: the routes below, the objects, the share pages, .well-known.
+const API = /^\/(health|store|challenge|register|enroll|login|envelope|creds|cred|recovery|recover|sign|share|ls|o|s|\.well-known|apple-app-site-association)(\/|$)/
+export const isPage = (pathname: string) => pathname === "/" || (!API.test(pathname) && !/\.\w+$/.test(pathname))
 
 export type AuthzKv = {
   get<T>(key: string): Promise<T | undefined>

@@ -3,7 +3,7 @@
 // MediaSource. First seconds play while the rest is still coming; a seek reads
 // where it lands. A codec MSE refuses (AVI, some ProRes/HEVC) falls back to the
 // whole object — the only honest option when the browser cannot fragment it.
-import { drive } from "./drive.js"
+import { drive } from "../../drive.js"
 import { concat, extractMoov, initSegment, mediaSegment, movie, sampleAt } from "./mp4.js"
 
 const HEAD = 2 << 20 // moov almost always sits in the first or last 2 MB of a phone recording

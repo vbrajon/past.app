@@ -5,7 +5,7 @@ import UserNotifications
 import BackgroundTasks
 import UIKit
 
-/// Takeout import, the shell's half. The page planned (www/apps/import-zip.js, `nativePlan`) and handed flat
+/// Takeout import, the shell's half. The page planned (www/apps/import/zip.js, `nativePlan`) and handed flat
 /// items — zip, entry offsets, destination, sidecar, twin hashes, the entry a new version supersedes. This
 /// inflates, seals, PUTs and journals each one like Backup: in the foreground right away (`kick`), then as a
 /// BGProcessingTask whenever the system lets the app run, a local
@@ -298,7 +298,7 @@ enum Import {
         try filter?.finalize()
     }
 
-    /// What www/apps/import-zip.js `sidecarMeta` reads: taken time `t` (ms) and place `ll`, 5 decimals.
+    /// What www/apps/import/zip.js `sidecarMeta` reads: taken time `t` (ms) and place `ll`, 5 decimals.
     private static func sidecarMeta(_ s: [String: Any]) -> [String: Any] {
         var data = Data()
         guard (try? extract(s) { data.append($0) }) != nil,

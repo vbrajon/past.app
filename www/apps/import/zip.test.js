@@ -2,8 +2,8 @@ import { afterAll, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { drive } from "../drive.js"
-import { destPath, importTakeout, nativePlan, planTakeout, resolveLinks, sidecarOf, zipList } from "./import-zip.js"
+import { drive } from "../../drive.js"
+import { destPath, importTakeout, nativePlan, planTakeout, resolveLinks, sidecarOf, zipList } from "./zip.js"
 
 // In-memory store behind drive.xfer/ls/url: engine + DRV1 + journal run for real. `url` is the delta's presign
 // batch (journalSince): unstubbed it reaches for /sign, backs off, and the next put queues "offline".

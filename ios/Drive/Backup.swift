@@ -3,7 +3,7 @@ import Foundation
 import Photos
 import Security
 
-/// Background photo backup: a BGProcessingTask mirrors doBackup (app.js) natively —
+/// Background photo backup: a BGProcessingTask mirrors doBackup (www/apps/backup.js) natively —
 /// diff the library against the published session entries, seal, PUT o/, journal.
 /// iOS runs it at its own discretion (typically overnight, on power); the foreground
 /// JS pipeline stays primary. A race with it is harmless: path replay is last-put-wins.
@@ -50,7 +50,7 @@ enum Backup {
             guard let res = PHAssetResource.assetResources(for: asset).first(where: { $0.type == .photo || $0.type == .video }) ?? PHAssetResource.assetResources(for: asset).first else { return }
             let when = asset.creationDate ?? Date()
             let mtime = Int(when.timeIntervalSince1970 * 1000)
-            // Same shape as photoPath (app.js): /photos/<local year>/<original name>.
+            // Same shape as photoPath (www/apps/backup.js): /photos/<local year>/<original name>.
             let path = "/photos/\(Calendar.current.component(.year, from: when))/\(res.originalFilename)"
             guard !have.contains(path) else { return }
             if let t = (tomb[path] as? NSNumber)?.doubleValue, t > Double(mtime) { return } // deleted on the drive: stay deleted

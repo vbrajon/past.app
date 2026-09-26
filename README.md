@@ -6,7 +6,7 @@ Pitch: Your files, safe, synced on every device. Camera roll uploads, folder bac
 
 Features: Storage, Encryption, Sync, Mount, Apps
 
-Pieces: authorizer (`www/server/`, run by `past serve`), hosting layer (`www/hosted/`), CLI (`www/cli/`), client (`www/drive.js`), appstore (`www/app.js`), design (`www/design/`: deck, boards, marketing, tools), iOS/Android shells.
+Pieces: authorizer (`www/server/`, run by `past serve`), hosting layer (`www/hosted/`), CLI (`www/cli/`), client (`www/drive.js`), file explorer + app registry (`www/app.js`), apps (`www/apps/`: media, photos, backup, folders, history, import, transfer, settings — each deletable; an app with libraries of its own is a folder), design (`www/design/`: deck, boards, marketing, tools), iOS/Android shells.
 
 Products: Past Drive, Past Photos, Past Copy / Past Voice, Past Launcher
 
@@ -19,7 +19,7 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - [x] **DATA-02** - Storage fs, WebDAV, S3
 - [x] **DATA-03** - File encryption
 - [x] **DATA-04** - Native mobile file picker
-- [ ] **DATA-05** - Desktop mount, CLI; `npm publish pastapp` pending
+- [x] **DATA-05** - Desktop mount, CLI
 - [x] **DATA-06** - Trash, history 30 days
 - --- SYNC ---
 - [x] **SYNC-01** - Phone backup, free space
@@ -27,7 +27,7 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - [x] **SYNC-03** - Takeout ZIP resumable
 - [x] **SYNC-04** - Offline: queued writes on web and iOS; desktop `past sync` mirror, `past backup` folder, cached read-only mount
 - [x] **SYNC-05** - Sharing links, passwords, device limits
-- [ ] **SYNC-06** - Collaboration
+- [ ] **SYNC-06** - Edition, Collaboration
 - --- APPS ---
 - [x] **APPS-01** - File explorer
 - [x] **APPS-02** - Photo gallery
@@ -40,10 +40,12 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - [x] **HOST-02** - Accounts, handles, claim links
 - [x] **HOST-03** - Signup, billing, household invites
 - [ ] **HOST-04** - Automatic storage growth
+- [ ] **HOST-05** - App Store, Play Store, CLI, Version Updater
 - --- SITE ---
 - [x] **SITE-01** - Landing page, pricing, demo
-- [x] **SITE-02** - Ideas, votes
+- [x] **SITE-02** - Ideas, Bugs, Votes
 - [ ] **SITE-03** - Company, Legal, Terms; licence AGPL-3.0
+- [ ] **SITE-04** - Marketing
 
 ## Decisions
 

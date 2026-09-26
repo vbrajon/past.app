@@ -1,10 +1,27 @@
 // Photos: gallery, rail, virtual grid, photo search (meta + seek). An app of the page: registers into app.js's
-// registry, takes core's state and services from its exports. Delete this file's <script> in index.html and the
-// page boots without a Photos app.
-import { drive } from "../drive.js"
-import { CHIP, IMAGE, MONTHS, MONTHS_SHORT, VIDEO, catchup, deviceName, dispatch, esc, flushMeta, framed, genThumb, genVideoThumb, listThumbs, loadThumb, painted, photosFolder, phUrl, picked, pretty, register, render, searchBar, state, thumbCache, thumbKnown, thumbOnlyBytes, thumbsFetching, thumbsWarm, tint, videoCells, warmThumbs, wide } from "../app.js"
-import { section } from "./settings.js"
+// registry, takes core's state and services from its exports and its thumbs from media.js (needed: the gallery is
+// thumbs). Delete this file's <script> in index.html and the page boots without a Photos app.
+import { drive } from "../../drive.js"
+import { IMAGE, VIDEO, catchup, deviceName, dispatch, esc, framed, painted, picked, pretty, register, render, searchBar, state, tint, wide } from "../../app.js"
+import { flushMeta, genThumb, genVideoThumb, listThumbs, loadThumb, phUrl, thumbCache, thumbKnown, thumbOnlyBytes, thumbsFetching, thumbsWarm, videoCells, warmThumbs } from "../media/media.js"
 
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+const CHIP = 26
+const ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.2" y="3.2" width="7.8" height="7.8" rx="1.6"/><rect x="13" y="3.2" width="7.8" height="7.8" rx="1.6"/><rect x="3.2" y="13" width="7.8" height="7.8" rx="1.6"/><circle cx="16.9" cy="16.9" r="3.9"/></svg>`
+// A root folder named Photos — or Photos-Pro, Photos 2019 — is a gallery: a row of Files opens it here, and its glyph says so.
+const GALLERY = /^\/photos\b[^/]*$/i
+// The drive's own photos folder, in its casing (/photos written here, /Photos imported): the default gallery.
+function photosFolder() {
+  const p = Object.values(state.entries).find((e) => /^\/photos\//i.test(e.path || ""))?.path
+  return p ? p.slice(0, p.indexOf("/", 1)) : "/photos"
+}
+// Where a picture lands: the gallery open, the gallery folder Files is in, else the drive's own — by year under it.
+function galleryAt() {
+  if (state.app === "photos" && state.path !== "/") return state.path
+  const root = "/" + (state.path.split("/")[1] || "")
+  return state.app === "files" && GALLERY.test(root) ? root : photosFolder()
+}
 
 // A Live Photo lands as two files: the still and, beside it, a clip of the same name — the still's
 // motion, not a second photo. The clip folds into its still: one tile, no play badge. Same folder
@@ -486,9 +503,9 @@ let pqTimer = null
 let seek = null // the seek layer below, once loaded; everything guards with seek?. — declared here: register() paints before that block runs
 let installedNow = () => {} // Settings › Search model: set once seek is in
 let cached = null // Settings › Photos: { here, store, bytes, toMake, makeBytes, failed } as of the last count; null asks for one
-// The Photos section of Settings, redrawn in place when it is on screen: a count landed, a pass ended — and every 2 s
-// while thumbs are fetched or made, so the rows count along without a rebuild per file.
-const repaintSettings = () => { const sec = document.querySelector(".settings .section[data-app=photos]"); if (sec) sec.outerHTML = section(app.settings()) }
+// The Photos section of Settings follows the work while it is on screen: a count landed, a pass ended — and every 2 s
+// while thumbs are fetched or made. The screen repaints whole (settings.js keeps its scroll).
+const repaintSettings = () => { if (state.app === "settings" && state.path === "/") { painted.app = ""; render() } }
 setInterval(() => { if (backfillBusy || thumbsFetching()) repaintSettings() }, 2000)
 let counting = false
 // Metadata predicates: "2013", "june 2013", "2013-06", "redmi", "video", "italy", "monterosso al mare", "IMG_2193" —
@@ -685,10 +702,13 @@ function bindLook(overlay) {
 
 const app = {
   title: "Photos",
-  mint: backfillThumbs, // core runs it once the warm pass is through (app.js)
+  mint: backfillThumbs, // media.js runs it once the warm pass is through
   paint: paintPhotos,
-  extra: paintSeekPane,
+  extra() { if (state.app !== "photos") document.querySelector(".root")?.classList.remove("away"); paintSeekPane() }, // the header this app hid comes back with any other screen
   find: findPhoto,
+  glyph: (r) => (GALLERY.test(r.path) ? ICON : ""),
+  claims: (path) => GALLERY.test(path),
+  landing: (name, when) => (IMAGE.test(name) ? `${galleryAt()}/${new Date(when).getFullYear()}/${name}` : ""),
   pickAll: () => (state.pq != null && photoSeek.q ? photoSeek.ids.map(findPhoto).filter(Boolean).map(keyOf) : gallery().keys), // All: a search's hits while one is open, else the gallery
   place() { // the count — and, on a gallery other than the drive's own, the folder it is: "Photos-Pro · 1,240 photos"
     const n = gallery().total, at = folder()
@@ -813,11 +833,12 @@ const seekReady = import("./seek.js").then((m) => {
     const busy = /downloading|compiling|warming/.test(seek.state)
     if (fetching && !busy) installedNow(null)
     fetching = busy
-    if (state.app === "settings") { if (document.querySelector(".settings .section[data-app=photos]")) repaintSettings(); else { painted.app = ""; render() } } // the Photos rows follow the index and the download, in place
+    if (state.app === "settings") { painted.app = ""; render() } // the Photos rows follow the index and the download
     if (!state.palette && state.pq != null) paintSeekPane()
     paintWorkBadge()
   }
   app.kick = kickSeek
+  app.landed = (rec) => { if (rec.tk) kickSeek() } // a thumb just went up with its original: the index may take it
   app.warm = () => { if (seek.enabled() && !seek.lean()) seek.warmText?.() } // the text tower; a lean device (phone, shell) keeps its RAM until the search bar opens
   // Settings › Photos: the library in numbers, one per row. The store's thumbs from the Set the grid already keeps
   // (listThumbs, fed by every mint and fetch here) — never a fresh listing of t/ for a row: 18k lines, 1.5 MB, on the
@@ -885,15 +906,18 @@ const seekReady = import("./seek.js").then((m) => {
       : { name: "Model", meta: `Cold · ${parts}`, act: "seek-warm", label: "Warm up" }
     if (seek.enabled() && !installed) seek.installed().then(installedNow)
     if (!cached) countCached()
-    return { title: "Photos", app: "photos", rows: [library, blurs, thumbs, indexes, model].filter(Boolean) }
+    return { title: "Photos", rows: [library, blurs, thumbs, indexes, model].filter(Boolean) }
   }
   app.flags = () => ({ seek: seek.enabled() }) // publishDisk: the shells' background tasks honour the opt-in
-  if (state.pq) seekOn() // a ?q= scene painted before this module loaded
+  if (state.pq) seekOn() // a ?q= scene (below): the search runs once seek is in
   setInterval(kickSeek, 300_000) // pick up freshly minted thumbs; no-op while busy or hidden
   return seek
 }).catch(() => null)
 app.pending = () => thumbActive > 0 || thumbQ.length > 0 // tiles the grid is reading: the warm pass and the index wait
 setInterval(() => { if (state.app === "settings" && cached && (backfillBusy || cached.here < cached.store)) repaintSettings() }, 10_000) // the row follows the work
+// A deck scene of this app (?code=…&scene=photos&q=…, app.js paintScene): the search opens on the query with the drive.
+const scene = new URLSearchParams(location.search)
+if (scene.has("code") && scene.get("scene") === "photos" && scene.has("q")) state.pq = scene.get("q")
 register("photos", app)
 // The iOS shell indexes natively (ios/Drive/Index.swift): the iPhone on the charger; the palette can start it now.
 // Progress is polled from the shell; the chunks it writes fold in through the usual sync kicks.
