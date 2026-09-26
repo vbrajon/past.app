@@ -334,10 +334,13 @@ test("an object named like a page comes back inert: no sniffing, sandboxed, a do
     .toEqual({ status: 200, nosniff: "nosniff", csp: "sandbox; default-src 'none'", disposition: "attachment" })
 })
 
-test("past serve hands out the app, never its source, config or tests", async () => {
+test("past serve hands out the app, never its source, config or tests; a design page is its own, not the app's", async () => {
   const port = freePort()
   await waitHealth(port, spawnServer({ port, driveRoot: mkdtempSync(join(tmpdir(), "drive-authz-www-")) }))
   const paths = ["/", "/files", "/app.js", "/apps/photos/photos.js", "/sw.js", "/design/deck/", "/design/marketing/site.css", "/server/authz.ts", "/cli/past.ts", "/package.json", "/hosted/wrangler.jsonc", "/apps/photos/seek.test.js", "/design/tools/seek.py", "/.assetsignore"]
   const got = Object.fromEntries(await Promise.all(paths.map(async (p) => { const r = await fetch(`http://127.0.0.1:${port}${p}`); await r.arrayBuffer(); return [p, r.status] })))
   expect(got).toEqual({ "/": 200, "/files": 200, "/app.js": 200, "/apps/photos/photos.js": 200, "/sw.js": 200, "/design/deck/": 200, "/design/marketing/site.css": 200, "/server/authz.ts": 404, "/cli/past.ts": 404, "/package.json": 404, "/hosted/wrangler.jsonc": 404, "/apps/photos/seek.test.js": 404, "/design/tools/seek.py": 404, "/.assetsignore": 404 })
+  // Any app URL is the app's page; a design page under its own folder is that folder's index, never the app's.
+  const script = async (p: string) => (await (await fetch(`http://127.0.0.1:${port}${p}`)).text()).match(/<script[^>]*src="([^"]+)"/)?.[1]
+  expect([await script("/photos/2025"), await script("/design/deck/")]).toEqual(["app.js", "../board/board.js"])
 })
