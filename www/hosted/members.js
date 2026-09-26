@@ -2,7 +2,7 @@
 // the household — who is on the plan, which invitation links are out — invites, removes,
 // opens Stripe's billing portal. A member sees who pays. A page behind Settings; served from
 // the worker bundle, and the routes it calls (`members`, `invite`, `billing`) are the worker's too, never the core's.
-import { backup, dispatch, esc, painted, register, render, state } from "./app.js"
+import { contributions, dispatch, esc, painted, register, render, state } from "./app.js"
 import { BASE, drive } from "./drive.js"
 
 const DAY = 86400e3
@@ -27,7 +27,7 @@ function load(fresh = false) {
 const TB = 2 ** 40
 const INCLUDED = TB
 // The gauge: the household's bytes against what is included, one segment per drive, this one bright. A member sees
-// their own drive alone (the worker tells them nothing else). Under it, the backup as the last pass left it.
+// their own drive alone (the worker tells them nothing else). Under it, what the apps report (the backup's last pass).
 function gauge() {
   if (!household?.data) { if (!household) load(); return "" }
   const d = household.data
@@ -37,7 +37,7 @@ function gauge() {
   // This drive first, so the bar starts bright; the others follow at a lower opacity, 2 px apart.
   const segs = drives.filter((m) => m.usage?.bytes).sort((a, b) => (b.handle === me) - (a.handle === me)).map((m) => `<i style="width:${(100 * m.usage.bytes / Math.max(total, INCLUDED)).toFixed(2)}%" class="${m.handle === me ? "me" : ""}" title="${esc(m.handle)} · ${size(m.usage.bytes)}"></i>`).join("")
   const line = `${size(total)} of ${size(INCLUDED)}${drives.length > 1 ? ` · ${drives.length} drives` : ""}${total > INCLUDED ? ` · ${size(total - INCLUDED)} over, $4 a month per TB` : ""}`
-  const bk = backup.at ? (backup.left ? `${backup.left} of ${backup.total} photos to back up` : `${backup.total} photos backed up`) : ""
+  const bk = contributions("status").join(" · ")
   return `<div class="gauge"><div class="track">${segs}</div><div class="meta">${line}${bk ? ` · ${bk}` : ""}</div></div>`
 }
 

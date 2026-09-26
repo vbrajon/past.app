@@ -1,20 +1,14 @@
 import { BASE, drive, gunzip, gzip } from "./drive.js"
-import { concat, movie, pickThumbs, videoTrack } from "./mp4.js"
-import { exifThumb, heifThumb } from "./embed.js"
-import { playBlob, playStream, videoType } from "./video.js"
 
 export const IMAGE = /\.(jpe?g|png|gif|webp|heic|heif|tiff?|bmp)$/i
 export const VIDEO = /\.(mov|mp4|m4v|avi)$/i
 const AUDIO = /\.(mp3|m4a|aac|wav|flac|ogg|opus)$/i
 const PDF = /\.pdf$/i
 const TEXT = /\.(txt|md|markdown|json|jsonc|js|mjs|ts|tsx|jsx|css|html|xml|svg|ya?ml|toml|ini|csv|tsv|log|sh|py|rb|go|rs|swift|kt|java|c|h|cc|cpp|hpp)$/i
-export const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
-export const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-export const CHIP = 26
 const bootCode = new URLSearchParams(location.search).get("code")
 // A ?code= link opens the public demo or a deck scene, never this device's drive: the phone's media stays out of it — the
 // worker refuses its writes, and free-up must never trust its entries against the camera roll.
-const showcase = !!bootCode
+export const showcase = !!bootCode
 // Lazy: only the lock/unlock flow needs creds/recovery — never block first paint on it.
 const HEALTH = { creds: 0, recovery: false }
 const healthReady = fetch(`${BASE}/health`).then((r) => r.json()).then((h) => {
@@ -24,15 +18,20 @@ const healthReady = fetch(`${BASE}/health`).then((r) => r.json()).then((h) => {
 }).catch(() => {})
 
 // --- § glue: state, dispatch, render, app registry ---
-// Core owns state + chrome and only ITERATES `apps`; it never names an optional
-// section. An app registration may provide: title, paint(main), place() → header
-// text/html, chrome(hdr) → bool (took the header over), act(act, el) →
-// bool (consumed), input(e), escape(), extra() → after every shell paint,
+// Core owns the drive, the file explorer, state + chrome, and only ITERATES `apps`; it never names an optional module.
+// An app registration may provide: title, paint(main), place() → header text/html, chrome(hdr) → bool (took the
+// header over), act(act, el) → bool (consumed), input(e), escape() → Esc in the app, dismiss() → bool (closed what it
+// had over the page: a viewer; Esc first, and the lock), extra() → after every shell paint,
 // commands() → search chips (acts of the moment), actions() → every row of Settings and its pages as { name, meta, act, label }: the search finds them under a query,
-// settings() → { title, rows } for the Settings screen, pages() → { id: { title, meta(), html(), fill(main), open(), acts } } behind it,
-// footer() → html under the Files root (the drive's gauge), warm() → the search is about to open,
-// sheet(s) → html for its own sheet kinds, find(id) → photo record, tick() → after each sync tick,
-// flags() → page-side state the shells honour (publishDisk, with the journal version the File Provider pulls from), lightbox(overlay, id, video, signal) → adds to the viewer; `signal` aborts when it closes.
+// settings() → { title, rows } or an array of them for the Settings screen (a title Settings has merges into it), pages() → { id: { title, meta(), html(), fill(main), open(), acts } } behind it,
+// footer() → html under the Files root (the drive's gauge), status() → a line of what it is up to (the gauge's), warm() → the search is about to open,
+// sheet(s) → html for its own sheet kinds, find(id) → its record for an entry, tick(force) → after each sync tick,
+// flags() → page-side state the shells honour (publishDisk, with the journal version the File Provider pulls from),
+// opening() → the drive is unlocked and its index on the way, opened() → painted and in sync, every path into a drive ends there,
+// sidecar(id, bytes, path) → fields to journal beside a put (a thumb's), landed(rec) → a record of this device's just went in,
+// preview(root, id, kind) → bool (filled the preview pane of Files for that kind), glyph(row) → svg for a row of Files,
+// claims(path) → bool (a folder of Files opens in this app), landing(name, when) → where an upload lands, else Files' own folder,
+// lightbox(overlay, id, video, signal) → adds to the viewer; `signal` aborts when it closes.
 const apps = {}
 // A module the page loads after this one (a hosting layer's, never named here) registers the same way.
 // The URL names the open app and its path: /photos, /photos/Photos-Pro, /settings/takeout. A refresh of /photos
@@ -57,7 +56,7 @@ export function register(name, app) {
   if (state.app === name) painted.app = ""
   render()
 }
-export const contributions = (hook) => Object.values(apps).map((a) => a[hook]?.() ?? "").filter(Boolean) // what every app answers to one hook
+export const contributions = (hook, ...args) => Object.values(apps).map((a) => a[hook]?.(...args) ?? "").filter(Boolean) // what every app answers to one hook
 // Every module script has run: a URL naming no app is a dead address, and Files answers it.
 function settleApps() {
   if (state.app === "files" || apps[state.app]) { render(); return }
@@ -83,8 +82,8 @@ export const state = {
   query: "",
   busy: "",
   entries: {},
-  sheet: null, // dialogs: { kind: "share", src, rec? } | { kind: "revert", at, entries }; the rest are pages (Settings)
-  past: null, // time travel: { at, entries, view } — painted read-only instead of now
+  sheet: null, // dialogs: { kind: "share", src, rec? } | { kind: "move" }; an app's own kinds (sheet hook); the rest are pages (Settings)
+  past: null, // a read-only view of the drive instead of now: { label, view, commands, acts(id) } — an app sets it (history), the explorer paints it
 }
 
 let pending = null
@@ -92,7 +91,7 @@ let unlocking = false
 let nativeMiss = false
 const $app = document.getElementById("app")
 export const painted = { shell: "", app: "", path: "", sel: "", pal: null, query: "", entries: null }
-window.addEventListener("drive-lock", () => { closePhoto(); dispatch({ type: "session", session: "locked" }) }) // an open video keeps reading otherwise
+window.addEventListener("drive-lock", () => { contributions("dismiss"); dispatch({ type: "session", session: "locked" }) }) // an open video keeps reading otherwise
 matchMedia("(min-width: 768px)").addEventListener("change", () => { painted.app = ""; render() }) // phone ↔ wide: columns appear or fold
 // What went wrong on this page, kept across reloads and logouts: the last DIAG_MAX errors and boots, with the drive
 // they happened on. A shell writes the same lines into its own log (Diag.swift), beside its scene changes and the
@@ -124,7 +123,7 @@ export function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]))
 }
 
-function cancelled(e) {
+export function cancelled(e) {
   const n = e?.name || ""
   const m = String(e?.message || "")
   return n === "NotAllowedError" || n === "AbortError" || /not allowed|abort|cancel|denied/i.test(m)
@@ -231,7 +230,6 @@ export function slot(n = 56) {
 }
 
 const ICONS = {
-  photos: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.2" y="3.2" width="7.8" height="7.8" rx="1.6"/><rect x="13" y="3.2" width="7.8" height="7.8" rx="1.6"/><rect x="3.2" y="13" width="7.8" height="7.8" rx="1.6"/><circle cx="16.9" cy="16.9" r="3.9"/></svg>`,
   notes: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="5.5" y="3" width="13" height="18" rx="2"/><path d="M8.5 8.5h7M8.5 12h7M8.5 15.5h4.5"/></svg>`,
   music: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M6 16V9M10 16V5.5M14 16V8M18 16V6.5"/></svg>`,
   videos: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="5.5" width="17" height="13" rx="2.2"/><path d="M10 9.2v5.6l5-2.8z" fill="currentColor" stroke="none"/></svg>`,
@@ -275,10 +273,7 @@ function paletteHits(query, entries) {
   ].filter(byName)
   // A Settings row as a chip: its name when the button only opens it, else name · button ("Trash · Empty trash").
   const rows = q ? Object.values(apps).flatMap((a) => a.actions?.() ?? []) : []
-  const cmds = drive.link ? [] : state.past ? [
-    { name: "Back to now", act: "back-now" },
-    { name: `Revert everything to ${pastLabel(state.past.at)}`, act: "revert" },
-  ].filter(byName) : [
+  const cmds = drive.link ? [] : state.past ? state.past.commands.filter(byName) : [
     ...[{ name: "Upload", act: "upload" }, ...Object.values(apps).flatMap((a) => a.commands?.() ?? [])].filter(byName),
     ...rows.filter((x) => `${x.name} ${x.label} ${x.meta}`.toLowerCase().includes(q)).map((x) => ({ name: x.label === "Open" ? x.name : `${x.name} · ${x.label}`, act: x.act })),
   ]
@@ -332,7 +327,6 @@ function paintShell() {
       <div id="overlay"></div>
       <div id="sheet"></div>`
   }
-  if (state.app !== "photos") $app.classList.remove("away")
   $app.classList.toggle("picking", !!state.pick)
   const busy = $app.querySelector(".busy")
   if (state.busy) { busy.hidden = false; busy.textContent = state.busy }
@@ -397,7 +391,7 @@ function paintPicks() {
   for (const el of $app.querySelectorAll("[data-key]")) el.classList.toggle("picked", picked(el.dataset.key))
 }
 
-// The search pane: the same surface as the photo search (photos.js) — the field in the header, what it finds under it.
+// The search pane: the field in the header, what it finds under it (an app's own search wears the same surface).
 // Chips for the screens and the acts, rows for the files a query names.
 function paintPalette(overlay) {
   if (!state.palette) {
@@ -551,11 +545,11 @@ async function finishUnlock() {
   if (catchup.paintAt) diag.note(openedText())
   setTimeout(() => syncTick(), 1000) // first sync + unattended backup right after the first paint, not at the first 15 s tick
   // Not unlocked via Face ID: rotate this device's quick-unlock code (keychain), then republish with it.
-  drive.nativeProvision().then(() => drive.publishDisk?.(owned, tombstones, flags())).catch(() => {})
-  if (drive.hasFiles()) drive.nativeCall("backgroundGet").then((r) => { bgOn = !!r.on }, () => {})
+  drive.nativeProvision().then(publish).catch(() => {})
   if (offerEnroll) { offerEnroll = false; void offerPasskey() }
 }
-export let bgOn = true // shells: unattended backup/index/replica allowed (the key in the enclave keychain)
+// The shells' replica of the drive (the File Provider, the Files extension): what is painted, what is gone, and the page-side flags.
+export const publish = () => drive.publishDisk?.(owned, tombstones, flags())?.catch(() => {})
 
 // The boot index is one more sealed store (drive.sealed, OPFS): a file per account, no Cache API before the paint —
 // WebKit opens that by loading the record index of every store in the origin, 10 s on an iPhone when 14k thumbs lived there.
@@ -568,7 +562,7 @@ async function boot() {
   try { if (sealedIndex) cached = JSON.parse(new TextDecoder().decode(await gunzip(sealedIndex))) } catch {} // gzipped like .index: a 30k-entry index is 5 MB, not 20
   catchup.cacheAt = performance.now()
   catchup.cached = !!cached?.entries
-  listThumbs().catch(() => {}) // one /ls of t/ gates every thumb read: asked now, beside the index, not after the first tile
+  contributions("opening")
   // The device cache paints at once and the busy pill goes; the store's newest records repaint it before any
   // index download; without a cache, the index once it is in. Its own map: the replay mutates the store's, and
   // photos() caches by identity. The store's own replay follows and repaints only when it says otherwise.
@@ -590,7 +584,7 @@ async function boot() {
   // Same (non-empty) version as painted: keep object identity (thumb blob URLs live on).
   adopt(painted && painted === res.version ? owned : res.entries)
   void saveIndex(owned, res.version)
-  drive.publishDisk?.(owned, tombstones, flags())?.catch(() => {})
+  publish()
   // Compact when the delta grew, and at least once a day: that run snapshots and retires. From the store's own replay,
   // never from the cache: a young cache paints and runs the session (loadDrive), but what rewrites .index rereads it.
   if (!res.hadIndex || res.delta >= 50 || maintAt !== new Date().toISOString().slice(0, 10)) {
@@ -600,7 +594,7 @@ async function boot() {
   }
   ensureDevice().catch(() => {}) // offline: the record waits in the queue like any write
   if (Object.values(shares).some((s) => s.op === "follow")) await mountFollows()
-  warmAtRest() // every path into a drive ends here: a restored session warms like a fresh unlock
+  contributions("opened") // every path into a drive ends here: a restored session warms like a fresh unlock
   // Other accounts' stores go, the pre-sealed ones once, and every Cache API store that is not this account's originals
   // or write queue — thumbs and the seek index moved to OPFS (drive.sealed), and a store of 14k stale records would keep
   // the Cache API slow to open. Last and unawaited: opening it is the slow part on a phone, and nothing here waits on it.
@@ -623,7 +617,7 @@ async function bootLink(sid, password = "") {
 
 // --- § sharing UI: one sheet to create a link (expiry, password), one to list links + follow ---
 
-function shareName(s) {
+export function shareName(s) {
   if (s.op === "follow") return s.name
   if (s.src.prefix) return s.src.prefix.split("/").pop()
   const one = s.src.ids.length === 1 && owned[s.src.ids[0]]
@@ -667,14 +661,6 @@ function sheetHTML(s) {
       ${rows.map((p) => `<button class="row" data-act="move-to" data-path="${esc(p)}">${icon("folder")}<div class="body"><div class="name">${esc(p === "/" ? crumbs("/")[0].name : p.split("/").pop())}</div>${p === "/" ? "" : `<div class="meta">${esc(p)}</div>`}</div></button>`).join("")}
       <div class="row"><button class="alt" data-act="sheet-off">Cancel</button></div>`
   }
-  if (s.kind === "revert") {
-    const recs = drive.revertRecords(owned, s.entries)
-    const puts = recs.filter((r) => r.op === "put").length
-    const rms = recs[0]?.op === "rm" ? recs[0].ids.length : 0
-    return `<h2>Revert to ${esc(pastLabel(s.at))}</h2>
-      <div class="meta">${puts} file${puts === 1 ? "" : "s"} restored or moved back, ${rms} moved to Trash. Everything stays in Activity; nothing is destroyed.</div>
-      <div class="row"><button class="go" data-act="revert-go">Revert</button><button class="alt" data-act="sheet-off">Cancel</button></div>`
-  }
   return ""
 }
 
@@ -685,21 +671,8 @@ function paintSheet(root) {
   root.innerHTML = `<div class="scrim" data-act="sheet-off"></div><div class="sheet">${sheetHTML(state.sheet)}</div>`
 }
 
-// Settings pages the core owns: the drive's own log and its links. Each is a section id → { title, html(), fill(main) }.
-let activity = null // the last ACTIVITY_DAYS' events, read on entry to the page
-export const pages = {
-  activity: {
-    title: "Activity",
-    meta: () => `Last ${ACTIVITY_DAYS} days · the drive at any moment`,
-    open() { fillActivity() }, // the log as of now; what is in hand paints first
-    html() {
-      const rows = (activity ?? []).map((e) => `<div class="row"><div class="body"><div class="name">${esc(e.text)}</div><div class="meta">${esc(e.when)}</div></div>
-        <button class="alt" data-act="view-at" data-at="${e.at - 1}">Before</button></div>`)
-      return `<div class="section"><h2>Last ${ACTIVITY_DAYS} days${activity?.length >= ACTIVITY_MAX ? " · the newest" : ""}</h2>${activity ? rows.join("") || `<div class="row"><div class="meta">Nothing yet.</div></div>` : `<div class="row"><div class="meta">Loading…</div></div>`}</div>
-        <div class="section"><h2>As it was</h2><div class="row"><input id="ac-at" type="datetime-local" /><button class="alt" data-act="view-at-input">View at</button></div></div>`
-    },
-    fill() { if (!activity) fillActivity() }, // a direct landing (reload): nothing in hand yet
-  },
+// Settings pages the core owns: the drive's links and its devices. Each is a section id → { title, html(), fill(main) }.
+const pages = {
   shares: {
     title: "Shares",
     meta: () => { const n = Object.keys(shares).length; return n ? `${n} link${n === 1 ? "" : "s"}` : "Links you made or follow" },
@@ -771,98 +744,8 @@ async function doRevokeCred(id) {
   painted.app = ""; render()
 }
 
-// --- § history: the journal is the log; a snapshot + the journal is any past state ---
-
-const ACTIVITY_DAYS = 7
-const ACTIVITY_MAX = 200 // the newest records of the window: an import is thousands, a page is a screen or two
-
-function pastLabel(at) {
+export function pastLabel(at) {
   return new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
-}
-
-// One line per record. rm names come from the trash (still there within retention).
-function describe(rec) {
-  const name = (p) => (p || "").split("/").pop()
-  if (rec.op === "put") return `Added ${name(rec.path)}`
-  if (rec.op === "rm") {
-    const ids = rec.ids || [rec.id]
-    const first = name(trash[ids[0]]?.path ?? owned[ids[0]]?.path) || "a file"
-    return ids.length === 1 ? `Deleted ${first}` : `Deleted ${first} and ${ids.length - 1} more`
-  }
-  if (rec.op === "mv") return `Moved ${name(rec.from)} → ${rec.to}`
-  if (rec.op === "share") return `Shared ${shareName(rec)}`
-  if (rec.op === "unshare") return "Deleted a link"
-  if (rec.op === "follow") return `Followed ${rec.name}`
-  if (rec.op === "unfollow") return "Unfollowed a link"
-  const named = rec.op === "meta" && Object.values(rec.d || {}).find((r) => r.name)
-  if (named) return `Named a device ${named.name}`
-  return ""
-}
-
-let activityBusy = false
-async function fillActivity() {
-  if (activityBusy) return
-  activityBusy = true
-  try {
-    const recs = await drive.journalSince(String(Date.now() - ACTIVITY_DAYS * 864e5), ACTIVITY_MAX)
-    activity = []
-    for (const [k, rec] of recs.reverse()) {
-      const text = describe(rec)
-      if (!text) continue // meta patches (placeholders, keys) are plumbing, not events
-      const at = Number(k.split("-")[0])
-      activity.push({ at, text, when: pastLabel(at) })
-    }
-  } catch (e) { activity = [{ at: 0, text: e.message, when: "" }] }
-  finally { activityBusy = false }
-  if (state.path === "/activity") { painted.app = ""; render() } // the page, if it is up
-}
-
-// Time travel: paint the drive as it was at `at`, read-only, with per-file Restore and a
-// whole-drive Revert. Owned state keeps syncing underneath; leaving repaints now.
-async function viewAt(at) {
-  dispatch({ type: "busy", text: "Reading history…" })
-  try {
-    const st = await drive.stateAt(at)
-    state.past = { at, entries: st.entries, view: Object.fromEntries(Object.entries(st.entries).map(([id, e]) => [id, { ...e, past: true }])) }
-    adopt(owned)
-    dispatch({ type: "go", app: "files", path: "/" })
-  } catch (e) { alert(e.message) }
-  finally { dispatch({ type: "busy", text: "" }) }
-}
-
-function leavePast() {
-  state.past = null
-  adopt(owned)
-  dispatch({ type: "go", app: "files", path: "/" })
-}
-
-// A past file comes back as a put with its old fields — the object is still there within retention.
-async function doRestorePast(id) {
-  const e = state.past.entries[id]
-  const rec = { op: "put", id, ...e }
-  await drive.journal(rec)
-  const entries = { ...owned }
-  applyRec(entries, rec)
-  state.past = null
-  adopt(entries)
-  dispatch({ type: "go", app: "files", path: e.path.slice(0, e.path.lastIndexOf("/")) || "/" })
-  dispatch({ type: "sel", id })
-}
-
-async function doRevert(past) {
-  dispatch({ type: "sheet", sheet: null })
-  dispatch({ type: "busy", text: "Reverting…" })
-  try {
-    const entries = { ...owned }
-    for (const rec of drive.revertRecords(owned, past.entries)) {
-      await drive.journal(rec)
-      applyRec(entries, rec)
-    }
-    state.past = null
-    adopt(entries)
-    dispatch({ type: "go", app: "files", path: "/" })
-  } catch (e) { alert(e.message) }
-  finally { dispatch({ type: "busy", text: "" }) }
 }
 
 // Access trace per link, from the authorizer: visits (opens), devices, last seen.
@@ -923,9 +806,8 @@ async function upload(event) {
       const bytes = new Uint8Array(await f.arrayBuffer())
       const h = drive.hash(bytes)
       const when = f.lastModified || Date.now()
-      const path = IMAGE.test(f.name)
-        ? `${galleryAt()}/${new Date(when).getFullYear()}/${f.name}`
-        : `${state.path === "/" ? "" : state.path.replace(/\/$/, "")}/${f.name}`
+      // Where it lands: an app's own rule (the gallery for a picture), else the folder in view.
+      const path = contributions("landing", f.name, when)[0] || `${state.path === "/" ? "" : state.path.replace(/\/$/, "")}/${f.name}`
       const twin = Object.values(owned).find((e) => e.size === bytes.length && e.h === h)
       if (twin?.path === path) continue
       let rec
@@ -939,181 +821,9 @@ async function upload(event) {
   dispatch({ type: "busy", text: "" })
   if (linked.length) alert(`Same bytes already on the drive, linked without upload:\n${linked.join("\n")}`)
 }
-// The drive's own photos folder, in its casing (/photos written here, /Photos imported): the default gallery.
-export function photosFolder() {
-  const p = Object.values(state.entries).find((e) => /^\/photos\//i.test(e.path || ""))?.path
-  return p ? p.slice(0, p.indexOf("/", 1)) : "/photos"
-}
-// Where a picture lands: the gallery open, the gallery folder Files is in, else the drive's own — by year under it.
-function galleryAt() {
-  if (state.app === "photos" && state.path !== "/") return state.path
-  const root = "/" + (state.path.split("/")[1] || "")
-  return state.app === "files" && GALLERY.test(root) ? root : photosFolder()
-}
-
-// Thumb cache: sealed under the MK like the index, disposable, wiped with the account. The first open is timed:
-// the store is the suspect when a grid stays blurred (the Cache API paid 10 s here over 14k thumbs).
-let storeOpenMs = -1
-export async function thumbCache() {
-  const t = performance.now()
-  const c = await drive.sealed("drv-thumbs")
-  if (storeOpenMs < 0) storeOpenMs = performance.now() - t
-  return c
-}
-// Placeholder: ≤8px RGB packed [w, h, rgb…] → b64, ~70 chars carried by the journal
-// entry (op meta) — the whole library's blurry grid ships inside .index, zero requests.
-export function phOf(bmp) {
-  const s = 8 / Math.max(bmp.width, bmp.height)
-  const w = Math.max(1, Math.round(bmp.width * s))
-  const h = Math.max(1, Math.round(bmp.height * s))
-  const c = new OffscreenCanvas(w, h)
-  const ctx = c.getContext("2d")
-  ctx.drawImage(bmp, 0, 0, w, h)
-  const d = ctx.getImageData(0, 0, w, h).data
-  const out = new Uint8Array(2 + w * h * 3)
-  out[0] = w
-  out[1] = h
-  for (let i = 0, o = 2; i < d.length; i += 4) { out[o++] = d[i]; out[o++] = d[i + 1]; out[o++] = d[i + 2] }
-  return drive.b64enc(out)
-}
-export function phUrl(p) {
-  if (p.phU !== undefined) return p.phU
-  try {
-    const b = drive.b64dec(p.ph)
-    const w = b[0], h = b[1]
-    const c = document.createElement("canvas")
-    c.width = w
-    c.height = h
-    const img = new ImageData(w, h)
-    for (let i = 2, o = 0; o < img.data.length; i += 3) { img.data[o++] = b[i]; img.data[o++] = b[i + 1]; img.data[o++] = b[i + 2]; img.data[o++] = 255 }
-    c.getContext("2d").putImageData(img, 0, 0)
-    p.phU = c.toDataURL("image/png")
-  } catch { p.phU = "" }
-  return p.phU
-}
-// Stage meta patches locally (ph placeholders, tk thumb keys), journal them in one batched
-// { op: "meta", m } record — thousands of backfills cost a handful of journal files, not one each.
-let metaPatch = {}
-let metaTimer = null
-export function stageMeta(id, patch) {
-  const e = state.entries[id]
-  if (e) for (const [k, v] of Object.entries(patch)) e[k] ??= v
-  const p = apps.photos?.find?.(id)
-  if (p && patch.ph && !p.ph) p.ph = patch.ph
-  Object.assign(metaPatch[id] ??= {}, patch)
-  clearTimeout(metaTimer)
-  metaTimer = setTimeout(flushMeta, 4000)
-  if (Object.keys(metaPatch).length >= 64) flushMeta()
-}
-export async function flushMeta() {
-  clearTimeout(metaTimer)
-  const m = metaPatch
-  metaPatch = {}
-  if (!Object.keys(m).length || !drive.mk) return
-  try { await drive.journal({ op: "meta", m }) } catch { Object.assign(metaPatch, m) }
-}
-// The thumbnail the camera already wrote, when the file carries one big enough to stand in for a
-// 384 px tile: a Range GET of the head (plus the item's extent for HEIC) instead of the whole
-// original — 16 KB against 4 MB on a phone photo. Below 256 px it would show, so we pay the
-// original instead. HEIC also comes through here because no browser but Safari decodes one.
-// The file key rides the entry until compaction moves it to /.keys; without it plainRange reads
-// the 64-byte head once more — still small reads, never the original.
-const EMBED_MIN = 256
-async function embedded(p, name) {
-  const jpeg = /\.jpe?g$/i.test(name)
-  const heic = /\.hei[cf]$/i.test(name)
-  if ((!jpeg && !heic) || p.size == null) return null
-  const path = `/o/${p.o}`
-  const head = await drive.plainRange(path, 0, Math.min(p.size, 64 << 10), { size: p.size, k: p.k }) // meta/EXIF live at the front
-  if (jpeg) {
-    const t = exifThumb(head)
-    if (!t) return null
-    const bmp = await createImageBitmap(new Blob([t.bytes], { type: "image/jpeg" }))
-    if (Math.max(bmp.width, bmp.height) < EMBED_MIN) { bmp.close(); return null }
-    return oriented(bmp, t.orientation)
-  }
-  const t = heifThumb(head)
-  if (!t || Math.max(t.width, t.height) < EMBED_MIN) return null
-  const parts = []
-  for (const [off, len] of t.ranges) {
-    parts.push(off + len <= head.length ? head.subarray(off, off + len) : await drive.plainRange(path, off, off + len, { size: p.size, k: p.k }))
-  }
-  const frame = await decodeSample({ codec: t.codec, description: t.description }, concat(parts))
-  return frame && oriented(frame)
-}
-// A VideoFrame is not drawable by phOf, and EXIF orientation is a promise the pixels do not keep:
-// one draw settles both — the caller always gets a canvas it can measure and scale.
-function oriented(src, orientation = 1) {
-  const w = src.displayWidth ?? src.width, h = src.displayHeight ?? src.height
-  const swap = orientation >= 5
-  const c = new OffscreenCanvas(swap ? h : w, swap ? w : h)
-  const ctx = c.getContext("2d")
-  const turn = { 2: [-1, 1, 0], 3: [1, 1, 180], 4: [1, -1, 0], 5: [-1, 1, 90], 6: [1, 1, 90], 7: [-1, 1, 270], 8: [1, 1, 270] }[orientation] ?? [1, 1, 0]
-  ctx.translate(c.width / 2, c.height / 2)
-  ctx.rotate((turn[2] * Math.PI) / 180)
-  ctx.scale(turn[0], turn[1])
-  ctx.drawImage(src, -w / 2, -h / 2, w, h)
-  src.close?.()
-  return c
-}
-export async function genThumb(p) {
-  const { id, o } = p
-  const name = (p.path || p.name || state.entries[id]?.path || "").split("/").pop() || ""
-  const bmp = await embedded(p, name).catch(() => null) || await createImageBitmap(new Blob([await drive.get(`/o/${o}`)]))
-  stageMeta(id, { ph: phOf(bmp) })
-  const t = await scaleBlob(bmp, 384, 0.7)
-  bmp.close?.()
-  const bytes = new Uint8Array(await t.arrayBuffer())
-  if (drive.mk) {
-    const tk = await drive.put(`/t/${o}`, bytes)
-    rememberThumb(o)
-    stageMeta(id, { tk })
-  }
-  return bytes
-}
-let firstThumbAt = false
-let thumbHave = null
-let thumbHaveP = null
-const thumbMinted = new Set()
-function rememberThumb(o) {
-  thumbMinted.add(o)
-  thumbHave?.add(o)
-}
-export const thumbKnown = (o) => thumbHave?.has(o) ?? true // sync, for the grid's pacing: unknown until the first /ls answers — then treated as held
-export async function listThumbs(fresh = false) {
-  if (thumbHave && !fresh) return thumbHave
-  if (fresh) thumbHaveP = null
-  thumbHaveP ||= drive.ls("/t").then((rows) => {
-    thumbHave = new Set(rows.map((o) => o.path.slice(3)))
-    for (const o of thumbMinted) thumbHave.add(o)
-    return thumbHave
-  }).catch((err) => { thumbHaveP = null; throw err })
-  return thumbHaveP
-}
-// Cache/store thumb, or null when not minted yet — never falls back to the original.
-// One /ls of t/ names the missing; a GET 404 per photo is the storm that listing avoids.
-export async function thumbOnlyBytes(p) {
-  if (!p?.o) return null
-  const cache = await thumbCache()
-  const key = `/t/${p.o}`
-  const hit = cache && await cache.match(key)
-  if (hit) return hit
-  try { if (!(await listThumbs()).has(p.o)) return null } catch {}
-  let bytes
-  try { bytes = await drive.get(key) }
-  catch (e) {
-    if (e.status === 404 || /DRV1/.test(e.message || "")) { thumbHave?.delete(p.o); return null }
-    throw e
-  }
-  rememberThumb(p.o)
-  catchup.fetch.n++
-  catchup.fetch.bytes += bytes.length
-  cache?.put(key, bytes).catch(() => {})
-  return bytes
-}
 // This device's catch-up since the drive opened, for Settings › Debug › Timings: the open in phases (unlock → session →
 // cache decrypt → parse → paint → journal), the thumbs fetched (counted where they land), the originals read (wire
-// bytes, from resource timing: the same origin tells transferSize), and what the mint made of them (photos.js). RAM only.
+// bytes, from resource timing: the same origin tells transferSize), and what the mint made of them (media.js). RAM only.
 export const catchup = { unlockAt: 0, sessionAt: 0, decryptAt: 0, cacheAt: 0, cached: false, saved: "", paintAt: 0, fetch: { at: 0, end: 0, n: 0, bytes: 0 }, originals: { n: 0, bytes: 0 }, make: { at: 0, end: 0, made: 0, failed: 0 } }
 export const clock = (ms) => ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)}`
 // "Opened in 5.1 s: unlock 0.3 s · decrypt 4.0 s · parse 0.2 s · paint 0.1 s · journal 3.9 s" — the row and the log.
@@ -1126,483 +836,11 @@ export function openedText() {
 new PerformanceObserver((l) => {
   for (const e of l.getEntries()) if (e.name.includes(`${BASE}/o/o/`)) { catchup.originals.n++; catchup.originals.bytes += e.transferSize }
 }).observe({ type: "resource" })
-// Every thumb of the drive into the device cache at unlock — Files, Photos or nothing on screen.
-// One /ls, signatures minted a slice at a time (one POST /sign per slice, not one per thumb),
-// four GETs in flight, and the 8 px blur staged for every photo or video still missing one.
-// A busy authorizer (429/503) stops the pass where it is; the next call resumes it.
-// Then, and only then, the search tower: the model download never races the grid for bandwidth.
-function warmAtRest() {
-  // Best-effort persistence: without it a browser evicts this origin's caches under pressure
-  // (WebKit after a week unused), and the whole library is downloaded again for nothing.
-  navigator.storage?.persist?.().catch(() => {})
-  // Newest first: the gallery opens on the latest months, and those tiles are the ones to have before the rest.
-  const media = []
-  for (const [id, e] of Object.entries(state.entries)) {
-    const name = (e.path || "").split("/").pop() || ""
-    if (!e.trash && (IMAGE.test(name) || VIDEO.test(name))) media.push({ id, o: e.o, ph: e.ph, t: e.t || e.mtime || 0 })
-  }
-  media.sort((a, b) => b.t - a.t)
-  // A busy store (429/503) leaves the pass unfinished: come back for the rest rather than
-  // waiting for the next unlock. The search tower starts only once nothing is left to warm.
-  thumbsAllHere = false
-  catchup.fetch.at ||= performance.now()
-  const pass = () => warmThumbs(media).then((left) => {
-    if (left) { setTimeout(pass, 60_000); return }
-    catchup.fetch.end = performance.now()
-    thumbsAllHere = true // every stored thumb is on the device: the index may read them now
-    apps.photos?.mint?.() // the backlog of thumbs that do not exist yet, gallery open or not
-    apps.photos?.kick?.()
-    apps.photos?.warm?.()
-  })
-  pass()
-}
-let warming = null
-let thumbsAllHere = false // the warm pass ran to its end since the last unlock or sync of new entries
-export function warmThumbs(list) {
-  warming ??= warmAll(list).catch(() => 0).finally(() => { warming = null })
-  return warming
-}
-const warmed = new Set()
-const SLICE = 512 // POST /sign takes 1..512 items (authz.ts): a 500-photo drive signs in one round trip
-async function warmAll(list) {
-  const have = await listThumbs()
-  const cache = await thumbCache()
-  const held = new Set(cache ? await cache.keys().catch(() => []) : []) // one call, not a read and a decrypt per thumb the device already holds
-  const cold = []
-  for (const p of list) {
-    if (!have.has(p.o) || warmed.has(p.o)) continue
-    if (!held.has(`/t/${p.o}`)) { cold.push(p); continue }
-    warmed.add(p.o)
-    if (!p.ph) await stagePh(p, await cache.match(`/t/${p.o}`))
-  }
-  // The grid's own reads come first: while tiles wait (apps.photos.pending), the pass holds its slot.
-  const idle = async () => { while (apps.photos?.pending?.()) await new Promise((r) => setTimeout(r, 200)) }
-  for (let at = 0; at < cold.length && !drive.paused(); at += SLICE) {
-    const slice = cold.slice(at, at + SLICE)
-    await Promise.all(slice.map((p) => drive.url("GET", `/t/${p.o}`).catch(() => {}))) // fills the cap cache in one go
-    let i = 0
-    await Promise.all(Array.from({ length: Math.min(4, slice.length) }, async () => {
-      while (i < slice.length && !drive.paused()) {
-        await idle()
-        const p = slice[i++]
-        try {
-          const bytes = await thumbOnlyBytes(p)
-          if (bytes) await stagePh(p, bytes)
-          warmed.add(p.o)
-        } catch (e) {
-          // Bytes that will not decode are done with: leaving them cold downloads them again
-          // every minute, for ever, on every open device. A busy store is the one reason to return.
-          if (e?.status !== 429 && e?.status !== 503) warmed.add(p.o)
-        }
-      }
-    }))
-  }
-  return cold.filter((p) => !warmed.has(p.o)).length
-}
-export const thumbsWarm = () => thumbsAllHere // every stored thumb is on this device — never true between two tries of the pass
-export const thumbsFetching = () => !!warming // a pass is on the line now: Settings shows it instead of offering one
-// The blur placeholder from thumb bytes already in hand: one 8 px decode, journalled in batch.
-async function stagePh(p, bytes) {
-  if (!p?.id || p.ph) return
-  try {
-    const bmp = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }))
-    stageMeta(p.id, { ph: phOf(bmp) })
-    bmp.close()
-  } catch {}
-}
-export async function thumbBytes(p) {
-  const got = await thumbOnlyBytes(p)
-  if (got) return got
-  const bytes = await genThumb(p)
-  rememberThumb(p.o)
-  const cache = await thumbCache()
-  cache?.put(`/t/${p.o}`, bytes).catch(() => {})
-  return bytes
-}
-export async function loadThumb(el, p) {
-  const video = p.video || VIDEO.test(p.name || p.path || "")
-  const bytes = video ? (await thumbOnlyBytes(p) || await genVideoThumb(p)) : await thumbBytes(p)
-  if (!bytes) return
-  p.url = p.url || URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
-  if (el.isConnected) {
-    el.onload = () => el.classList.add("on")
-    el.src = p.url
-  }
-  stagePh(p, bytes) // an entry imported without one (Takeout, an older mint) gets its blur here
-  if (!firstThumbAt) { // one line per session: where the wait before the first sharp tile went
-    firstThumbAt = true
-    performance.mark("photos:first-thumb")
-    const grid = performance.getEntriesByName("photos:grid").at(-1)?.startTime
-    diag.note(`first thumb ${grid ? clock(performance.now() - grid) : "?"} after the grid: store open ${clock(storeOpenMs)}${catchup.fetch.n ? ` · fetched ${catchup.fetch.n}` : " · held"}`)
-  }
-}
-async function scaleBlob(bmp, max, quality) {
-  const s = Math.min(1, max / Math.max(bmp.width, bmp.height))
-  const canvas = new OffscreenCanvas(Math.round(bmp.width * s), Math.round(bmp.height * s))
-  canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height)
-  return canvas.convertToBlob({ type: "image/jpeg", quality })
-}
-const videoIdx = new Map()
-async function videoIndex(p, signal) {
-  if (videoIdx.has(p.o)) return videoIdx.get(p.o)
-  if (p.size == null) return null
-  const path = `/o/${p.o}`
-  const headN = Math.min(p.size, 512 << 10)
-  let buf = await drive.plainRange(path, 0, headN, { size: p.size, k: p.k, signal })
-  let track = videoTrack(buf)
-  if (!track && p.size > headN) {
-    buf = await drive.plainRange(path, Math.max(0, p.size - (2 << 20)), p.size, { size: p.size, k: p.k, signal })
-    track = videoTrack(buf)
-  }
-  // The same moov answers how long the film runs, and that is how many frames its strip holds.
-  const idx = track ? { track, path, seconds: movie(buf)?.duration || 0 } : null
-  videoIdx.set(p.o, idx)
-  if (videoIdx.size > 16) videoIdx.delete(videoIdx.keys().next().value)
-  return idx
-}
-// One decoder for a batch of keyframes: configuring and closing a hardware decoder per frame is
-// what a renderer runs out of first (the player then finds none left for the picture it plays).
-// Keyframes decode independently, so the frames come back in the order they went in.
-async function decodeSamples(codec, datas) {
-  if (typeof VideoDecoder === "undefined" || !codec?.codec || !datas.length) return []
-  const configs = codec.description
-    ? [{ codec: codec.codec, description: codec.description }, { codec: codec.codec.replace("hvc1", "hev1"), description: codec.description }]
-    : [{ codec: codec.codec }]
-  for (const config of configs) {
-    try {
-      if (!(await VideoDecoder.isConfigSupported(config)).supported) continue
-      const out = []
-      const dec = new VideoDecoder({ output: (f) => out.push(f), error: () => {} })
-      dec.configure(config)
-      datas.forEach((data, i) => dec.decode(new EncodedVideoChunk({ type: "key", timestamp: i * 1e6, data })))
-      try { await dec.flush() } catch {}
-      dec.close()
-      if (out.length) return out
-    } catch {}
-  }
-  return []
-}
-const decodeSample = async (codec, data) => (data?.length ? (await decodeSamples(codec, [data]))[0] ?? null : null)
-// A decoded frame as the film shows it: WebCodecs hands over the sensor's picture, the track says how far it turns.
-function picture(frame, rotation) {
-  const w = frame.displayWidth ?? frame.width, h = frame.displayHeight ?? frame.height
-  if (!rotation) return { src: frame, w, h }
-  const quarter = rotation % 180 !== 0
-  const c = new OffscreenCanvas(quarter ? h : w, quarter ? w : h)
-  const ctx = c.getContext("2d")
-  ctx.translate(c.width / 2, c.height / 2)
-  ctx.rotate((rotation * Math.PI) / 180)
-  ctx.drawImage(frame, -w / 2, -h / 2)
-  return { src: c, w: c.width, h: c.height }
-}
-async function frameToJpeg(frame, max, rotation) {
-  const { src, w, h } = picture(frame, rotation)
-  const s = Math.min(1, max / Math.max(w, h))
-  const canvas = new OffscreenCanvas(Math.round(w * s) || 1, Math.round(h * s) || 1)
-  canvas.getContext("2d").drawImage(src, 0, 0, canvas.width, canvas.height)
-  frame.close()
-  return new Uint8Array(await (await canvas.convertToBlob({ type: "image/jpeg", quality: 0.7 })).arrayBuffer())
-}
-async function storeThumb(p, bytes) {
-  rememberThumb(p.o)
-  const cache = await thumbCache()
-  cache?.put(`/t/${p.o}`, bytes).catch(() => {})
-  if (drive.mk) drive.put(`/t/${p.o}`, bytes).then((tk) => stageMeta(p.id, { tk }), () => {})
-  await stagePh(p, bytes)
-  p.url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
-  const rec = apps.photos?.find?.(p.id)
-  if (rec) rec.url = p.url
-}
-let videoThumbLock = Promise.resolve()
-export async function genVideoThumb(p) {
-  const run = videoThumbLock.then(() => genVideoThumbNow(p), () => genVideoThumbNow(p))
-  videoThumbLock = run.catch(() => {})
-  return run
-}
-async function genVideoThumbNow(p) {
-  if (!p?.o || p.size == null || document.hidden) return null
-  try {
-    const idx = await videoIndex(p)
-    const s = idx && pickThumbs(idx.track, 1)[0]
-    if (!s) return null
-    const data = await drive.plainRange(idx.path, s.off, s.off + s.size, { size: p.size, k: p.k })
-    const frame = await decodeSample(idx.track.codec, data)
-    if (!frame) return null
-    const bytes = await frameToJpeg(frame, 384, idx.track.rotation)
-    await storeThumb(p, bytes)
-    return bytes
-  } catch { return null }
-}
-// The filmstrip is minted once and kept: a frame every 2 seconds, 16 at most, each a 384²
-// cell of one JPEG under t/<o>f. One object, one read — the strip a phone opens is the one a
-// laptop decoded, and its cells are the pictures photo search ranks a section on.
-const CELL = 384
-const stripCount = (seconds) => Math.min(16, Math.max(2, Math.ceil((seconds || 0) / 2)))
-const cellCanvas = new OffscreenCanvas(CELL, CELL)
-async function squareJpeg(src, w, h) { // centre crop at the vision tower's own input size
-  const side = Math.min(w, h)
-  cellCanvas.getContext("2d").drawImage(src, (w - side) / 2, (h - side) / 2, side, side, 0, 0, CELL, CELL)
-  return new Uint8Array(await (await cellCanvas.convertToBlob({ type: "image/jpeg", quality: 0.7 })).arrayBuffer())
-}
-async function cutStrip(bytes) { // a stored sheet back into its cells: cells are square, so height/width counts them
-  const bmp = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }))
-  const n = Math.max(1, Math.round(bmp.height / bmp.width))
-  const ctx = cellCanvas.getContext("2d")
-  const cells = []
-  for (let i = 0; i < n; i++) {
-    ctx.drawImage(bmp, 0, (i * bmp.height) / n, bmp.width, bmp.height / n, 0, 0, CELL, CELL)
-    cells.push(new Uint8Array(await (await cellCanvas.convertToBlob({ type: "image/jpeg", quality: 0.7 })).arrayBuffer()))
-  }
-  bmp.close()
-  return cells
-}
-async function stripStored(p) {
-  if (!p?.o) return null
-  const key = `/t/${p.o}f`
-  const cache = await thumbCache()
-  const hit = cache && await cache.match(key)
-  if (hit) return hit
-  try { if (!(await listThumbs()).has(`${p.o}f`)) return null } catch {}
-  try {
-    const bytes = await drive.get(key)
-    cache?.put(key, bytes).catch(() => {})
-    return bytes
-  } catch (e) {
-    if (e.status === 404 || /DRV1/.test(e.message || "")) { thumbHave?.delete(`${p.o}f`); return null }
-    throw e
-  }
-}
-// Decode the keyframes once, hand each cell over as it lands, keep the sheet for every device.
-// A cell that will not decode ends the mint: a hole would shift every later frame off its moment.
-async function mintStrip(p, signal, onCell) {
-  const idx = await videoIndex(p, signal)
-  if (!idx) return null
-  const picks = pickThumbs(idx.track, stripCount(idx.seconds))
-  const datas = []
-  for (const s of picks) {
-    if (signal?.aborted) return null
-    datas.push(await drive.plainRange(idx.path, s.off, s.off + s.size, { size: p.size, k: p.k, signal }))
-  }
-  const frames = await decodeSamples(idx.track.codec, datas)
-  if (frames.length !== picks.length) { frames.forEach((f) => f.close()); return null }
-  const sheet = new OffscreenCanvas(CELL, CELL * frames.length)
-  const ctx = sheet.getContext("2d")
-  const cells = []
-  for (let i = 0; i < frames.length; i++) {
-    const { src, w, h } = picture(frames[i], idx.track.rotation)
-    const side = Math.min(w, h)
-    ctx.drawImage(src, (w - side) / 2, (h - side) / 2, side, side, 0, i * CELL, CELL, CELL)
-    const cell = await squareJpeg(src, w, h)
-    frames[i].close()
-    cells.push(cell)
-    onCell?.(i, cell)
-  }
-  const bytes = new Uint8Array(await (await sheet.convertToBlob({ type: "image/jpeg", quality: 0.7 })).arrayBuffer())
-  rememberThumb(`${p.o}f`)
-  ;(await thumbCache())?.put(`/t/${p.o}f`, bytes).catch(() => {})
-  if (drive.mk) drive.put(`/t/${p.o}f`, bytes).catch(() => {})
-  return cells
-}
-// The moments of a video as pictures: what photo search embeds, and what the strip shows.
-export async function videoCells(p, signal) {
-  const stored = await stripStored(p)
-  return stored ? cutStrip(stored) : mintStrip(p, signal)
-}
-// The viewer's strip: the stored sheet lays every cell down at once, otherwise the keyframes
-// are decoded here — once, and kept for every device that opens this film next.
-async function fillStrip(p, bar, signal, live) {
-  try {
-    const stored = await stripStored(p)
-    if (!live() || !bar) return
-    const show = (fill) => (i, cell) => { if (live()) fill(i, URL.createObjectURL(new Blob([cell], { type: "image/jpeg" }))) }
-    if (stored) {
-      const cells = await cutStrip(stored)
-      const fill = paintScrub(bar, cells.length)
-      if (fill) cells.forEach((cell, i) => show(fill)(i, cell))
-      return
-    }
-    const idx = await videoIndex(p, signal)
-    if (!idx || !live()) return
-    const fill = paintScrub(bar, stripCount(idx.seconds))
-    if (fill) await mintStrip(p, signal, show(fill))
-  } catch {}
-}
-// One JPEG from a frame the player already decoded — fallback when WebCodecs cannot.
-async function capturePoster(el, p) {
-  if (!el.videoWidth || p.url) return
-  try {
-    if (await thumbOnlyBytes(p)) return
-    const bmp = await createImageBitmap(el)
-    const t = await scaleBlob(picture(bmp, Number(el.dataset.rotate) || 0).src, 384, 0.7) // the element turns; its frames do not
-    bmp.close()
-    const bytes = new Uint8Array(await t.arrayBuffer())
-    await storeThumb(p, bytes)
-  } catch {}
-}
-function why(e) {
-  if ((e?.status === 503 && drive.paused()) || e?.name === "TypeError") return "Not on this device" // api() says 503 offline; a presigned fetch dies raw
-  if (e?.status === 503 || e?.status === 429) return "Storage busy, try again"
-  if (e?.name === "OperationError" || e?.code === 3 || e?.code === 4) return "Couldn't open this video"
-  const s = (e?.message || e?.name || (typeof e === "string" ? e : "")).trim()
-  if (/DRV1/.test(s)) return "Couldn't open this video"
-  return s || "Couldn't open"
-}
-// What the viewer could not show, said in its frame: a picture missing offline is not a dialog to dismiss.
-function note(overlay, e) {
-  const box = overlay.querySelector(".media")
-  if (!box || box.querySelector(".note")) return
-  box.insertAdjacentHTML("beforeend", `<div class="note">${esc(why(e))}</div>`)
-}
-const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`
-// The strip is laid out empty at once; each cell drops into its slot as it arrives. A phone
-// shows every other moment: sixteen tap targets across a narrow screen are none.
-function paintScrub(bar, n) {
-  const scrub = bar?.querySelector(".scrub")
-  if (!scrub) return null
-  const step = wide() || n <= 8 ? 1 : 2
-  scrub.dataset.n = n
-  scrub.innerHTML = Array.from({ length: Math.ceil(n / step) }, (_, s) => `<button type="button" class="slot" data-i="${s * step}"></button>`).join("")
-  return (i, url) => {
-    const slot = scrub.querySelector(`.slot[data-i="${i}"]`)
-    if (!slot || slot.dataset.on) return
-    const img = document.createElement("img")
-    img.src = url
-    img.alt = ""
-    slot.append(img)
-    slot.dataset.on = "1"
-  }
-}
-function bindScrubVideo(overlay, v) {
-  const bar = overlay.querySelector(".playbar")
-  const scrub = bar?.querySelector(".scrub")
-  if (!scrub) return
-  const clock = bar.querySelector(".t")
-  let said = -1 // the moment already announced: one "frame" per moment entered, tap or playback
-  let ticked = 0 // last offer of the picture on screen, for films whose moments are minutes apart
-  const ahead = () => { // seconds of picture past the playhead
-    for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= v.currentTime && v.buffered.end(i) > v.currentTime) return v.buffered.end(i) - v.currentTime
-    return 0
-  }
-  // The picture on screen, centre-cropped at the tower's input size: no read, no decode, the
-  // frame is already there. Handed to whoever ranks, who decides whether it is worth a forward pass.
-  const grab = async () => {
-    if (!v.videoWidth) return null
-    try {
-      const bmp = await createImageBitmap(v)
-      const bytes = await squareJpeg(bmp, bmp.width, bmp.height)
-      bmp.close()
-      return bytes
-    } catch { return null }
-  }
-  const tick = () => {
-    const n = Number(scrub.dataset.n) || 0
-    if (!n) return
-    const i = Math.min(n - 1, Math.floor((v.currentTime / (v.duration || 1)) * n))
-    for (const s of scrub.children) s.classList.toggle("on", Number(s.dataset.i) <= i && Number(s.dataset.i) + (n / scrub.children.length) > i)
-    if (clock) clock.textContent = `${fmtTime(v.currentTime)} / ${fmtTime(v.duration || 0)}`
-    // A moment entered is a subject entered: whoever paints look-alikes ranks on it. Naming the
-    // moment is free (its vector is stored), so it waits only on the picture not starving.
-    const a = ahead()
-    if (a <= 1) return
-    if (i !== said) {
-      said = i
-      overlay.dispatchEvent(new CustomEvent("frame", { detail: { at: i, grab } }))
-      ticked = Date.now()
-      return
-    }
-    // Minutes between two indexed moments (a long film): offer the picture on screen every 5 s.
-    // That one costs a forward pass, so it also waits for a player with seconds to spare.
-    if (a > 3 && (v.duration || 0) / n > 5 && Date.now() - ticked > 5000) {
-      ticked = Date.now()
-      overlay.dispatchEvent(new CustomEvent("frame", { detail: { at: i, grab, tick: true } }))
-    }
-  }
-  v.addEventListener("timeupdate", tick)
-  v.addEventListener("loadedmetadata", tick)
-  v.addEventListener("seeked", tick)
-  scrub.addEventListener("click", (e) => {
-    const slot = e.target.closest(".slot")
-    if (!slot || !v.duration) return
-    e.stopPropagation()
-    v.currentTime = ((Number(slot.dataset.i) + 0.5) / (Number(scrub.dataset.n) || 1)) * v.duration
-    if (v.paused) v.play().catch(() => {}) // a picked frame is a picked moment: the film runs from there, even after it ended
-  })
-}
-// Playback starts on the first fragments and keeps reading behind the picture; a seek reads
-// where it lands. Only a codec MSE refuses falls back to the whole object (playStream says so).
-async function playVideo(overlay, id, e, name, warm, signal) {
-  const p = { id, o: e.o, size: e.size, k: e.k, name }
-  const live = () => overlay.isConnected && overlay.dataset.id === id && !signal?.aborted
-  const bar = overlay.querySelector(".playbar")
-  const load = overlay.querySelector(".playbar .load")
 
-  const v = document.createElement("video")
-  v.playsInline = true
-  v.setAttribute("playsinline", "")
-  if (warm?.url) v.poster = warm.url
-  v.onerror = () => { if (live()) note(overlay, v.error) }
-  v.onloadeddata = () => {
-    if (!live()) return
-    v.classList.add("on")
-    v.play().catch(() => {})
-    bindScrubVideo(overlay, v)
-    if (!warm?.url && !p.url) capturePoster(v, p)
-  }
-  v.addEventListener("click", (ev) => {
-    ev.stopPropagation()
-    if (v.paused) v.play().catch(() => {}); else v.pause()
-  })
-  overlay.querySelector(".media")?.append(v)
-  const progress = (got, n) => { if (load && n) load.style.width = `${Math.min(100, (got / n) * 100)}%` }
-  const opts = { path: `/o/${e.o}`, size: e.size, k: e.k, signal, onProgress: progress }
-  try {
-    try {
-      const stream = playStream(v, opts) // the MediaSource src is attached synchronously, so the tap that opened the viewer is still live here
-      if (v.src) v.play().catch(() => {}) // WebKit grants playback to a gesture, never to the loadeddata that lands seconds later
-      await stream
-    } catch (err) {
-      if (!err?.fallback) throw err
-      if (!live()) return
-      // Not an MSE codec: the whole object, with the poster and the progress bar standing in.
-      console.error(`video ${name}: whole file (${err.message})`) // console.error: the iOS shell forwards it to its log
-      await playBlob(v, { ...opts, type: videoType(name) })
-    }
-    if (!live()) return
-    if (load) load.style.width = "0"
-    // The strip only once the picture is up: playback reads first. Stored sheet if the drive
-    // has one (one read, every cell at once), else decode the keyframes now and keep them.
-    void fillStrip(p, bar, signal, live)
-  } catch (err) {
-    if (err?.name === "AbortError" || !live()) return
-    note(overlay, err)
-  }
-}
-
-// A Live Photo's motion: the clip plays once over its still, silent, and hands the picture back
-// when it ends. No playbar, no storyboard — three seconds are not a film.
-async function playLive(overlay, id, clip, signal) {
-  const live = () => overlay.isConnected && overlay.dataset.id === id && !signal?.aborted
-  const v = document.createElement("video")
-  v.className = "live" // its own layer: opaque from the start (no frames yet, nothing to hide) and deaf to taps
-  v.playsInline = true
-  v.setAttribute("playsinline", "")
-  v.muted = true
-  v.onended = () => v.remove()
-  overlay.querySelector(".media")?.append(v)
-  try {
-    const stream = playStream(v, { path: `/o/${clip.o}`, size: clip.size, k: clip.k, signal })
-    if (v.src) v.play().catch(() => {})
-    await stream
-    if (!live()) v.remove()
-  } catch {
-    v.remove() // no motion this browser can fragment: the still is the photo
-  }
-}
-
-// --- sync: poll the journal so every device converges; the app backs up photos and synced folders ---
+// --- sync: poll the journal so every device converges; the apps back up the camera roll and synced folders ---
 
 let driveVersion = null // journal keys sort by time; set by boot()
-let tombstones = {} // path → deleted-at ms, replayed from the journal; mirrors skip resurrecting these
+export let tombstones = {} // path → deleted-at ms, replayed from the journal; mirrors skip resurrecting these
 let shares = {} // sid → share | follow record, replayed from the journal
 export let devices = {} // device id → { model, cred?, name?, seen }, replayed from the journal; `by` on entries points here
 export let trash = {} // id → deleted entry + at, replayed from the journal; painted under /Trash
@@ -1610,13 +848,9 @@ let maintAt = "" // day of the last snapshot + retention pass (in .index)
 export let owned = {} // my journal's entries; state.entries = owned + mounted + trash view
 export let mounted = {} // sid → { id → entry } of each followed share, mounted under /Shared/<name>
 let syncBusy = false
-let folderSyncAt = 0
+let followedAt = 0
 
-function photoPath(a) {
-  return `/photos/${new Date(a.mtime || Date.now()).getFullYear()}/${a.name}`
-}
-
-function byPath(entries) {
+export function byPath(entries) {
   const m = new Map()
   for (const [id, e] of Object.entries(entries)) m.set(e.path, { id, ...e })
   return m
@@ -1648,7 +882,7 @@ async function ensureDevice() {
   applyRec(owned, rec)
 }
 // The object behind a painted or owned entry (live, trash, past, mount all carry o).
-const objOf = (id) => (state.entries[id] ?? owned[id] ?? trash[id]).o
+export const objOf = (id) => (state.entries[id] ?? owned[id] ?? trash[id]).o
 
 // `entries` = my journal (owned). The painted map adds followed shares mounted under
 // /Shared/<name> and trashed entries under /Trash/<path>; only owned entries reach the
@@ -1737,7 +971,7 @@ async function doRestore(id) {
 
 const inTrash = () => state.app === "files" && (state.path === "/Trash" || state.path.startsWith("/Trash/"))
 // Where a pick may start: my own live files and folders, the Trash — never a mount, a link, the past.
-const pickable = () => state.session === "unlocked" && !drive.link && !state.past && (state.app === "photos" || (state.app === "files" && (inTrash() || !readOnlyAt(state.path))))
+const pickable = () => state.session === "unlocked" && !drive.link && !state.past && (state.app === "files" ? inTrash() || !readOnlyAt(state.path) : !!apps[state.app]?.pickAll)
 // The painted paths the pick names: a folder key is its path, a file key its entries' paths (a Live Photo is two).
 function pickPaths() {
   const out = []
@@ -1834,70 +1068,31 @@ function land(rec) {
   const entries = { ...owned }
   applyRec(entries, rec)
   adopt(entries)
+  contributions("landed", rec)
 }
-async function localThumb(bytes, path) {
-  let bmp
-  if (IMAGE.test(path)) bmp = await createImageBitmap(new Blob([bytes]))
-  else if (VIDEO.test(path)) {
-    const track = videoTrack(bytes)
-    const s = track && pickThumbs(track, 1)[0]
-    if (s && s.off + s.size <= bytes.length) {
-      const frame = await decodeSample(track.codec, bytes.subarray(s.off, s.off + s.size))
-      if (frame) {
-        const jpeg = await frameToJpeg(frame, 384, track.rotation)
-        bmp = await createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }))
-        const ph = phOf(bmp)
-        bmp.close()
-        return { ph, bytes: jpeg }
-      }
-    }
-    bmp = await videoBitmap(bytes)
-  } else return
-  const ph = phOf(bmp)
-  const t = await scaleBlob(bmp, 384, 0.7)
-  bmp.close()
-  return { ph, bytes: new Uint8Array(await t.arrayBuffer()) }
+// What rides beside the bytes (an app's: the thumb's key and blur): every app answers, the fields merge. `read()`
+// hands over the head of the file only when asked — a large file that no app looks at costs no read.
+async function sidecar(id, path, read) {
+  const out = {}
+  for (const a of Object.values(apps)) Object.assign(out, await a.sidecar?.(id, path, read))
+  return out
 }
-function videoBitmap(bytes) {
-  const v = document.createElement("video")
-  v.muted = true
-  v.playsInline = true
-  const url = URL.createObjectURL(new Blob([bytes]))
-  v.src = url
-  return new Promise((res, rej) => {
-    const done = (err, bmp) => { URL.revokeObjectURL(url); err ? rej(err) : res(bmp) }
-    const t = setTimeout(() => done(new Error("video")), 4000)
-    v.onloadeddata = () => createImageBitmap(v).then((bmp) => { clearTimeout(t); done(null, bmp) }, (e) => { clearTimeout(t); done(e) })
-    v.onerror = () => { clearTimeout(t); done(v.error || new Error("video")) }
-  })
-}
-async function saveObject(bytes, path, mtime, h = drive.hash(bytes)) {
+export async function saveObject(bytes, path, mtime, h = drive.hash(bytes)) {
   const id = drive.randId()
-  let ph, tk
-  if (IMAGE.test(path) || VIDEO.test(path)) {
-    try {
-      const got = await localThumb(bytes, path)
-      if (got) {
-        ph = got.ph
-        tk = await drive.put(`/t/${id}`, got.bytes)
-        rememberThumb(id)
-      }
-    } catch {} // undecodable here (HEIC…): thumb stays lazy
-  }
+  const extra = await sidecar(id, path, async () => bytes)
   // The bytes first, the record second — one record, complete, and never an entry naming an object
   // that does not exist. An upload cut short leaves sealed bytes nobody names, which maintenance
   // reaps; the reverse left a grey tile in the gallery forever. Same order as the iOS shell.
   const k = await drive.put(`/o/${id}`, bytes)
-  const rec = { op: "put", id, o: id, path, size: bytes.length, h, mtime, k, by: drive.deviceId(), ...(ph ? { ph, tk } : {}) }
+  const rec = { op: "put", id, o: id, path, size: bytes.length, h, mtime, k, by: drive.deviceId(), ...extra }
   await drive.journal(rec)
   land(rec)
-  if (tk) apps.photos?.kick?.()
   return rec
 }
 
 // Large media: seal straight from a native file in 64 KiB chunks; only ~4 MiB
 // buffers cross the bridge, so the WebView process never holds a whole video.
-const STREAM_MIN = 8 << 20
+export const STREAM_MIN = 8 << 20
 function nativeReader(fileId) {
   let buf = null, base = 0
   return async (o, want) => {
@@ -1910,26 +1105,14 @@ function nativeReader(fileId) {
   }
 }
 
-async function saveStream(fileId, size, path, mtime) {
+export async function saveStream(fileId, size, path, mtime) {
   const id = drive.randId()
   const read = nativeReader(fileId)
-  let ph, tk
-  if (IMAGE.test(path) || VIDEO.test(path)) {
-    try {
-      const head = await read(0, Math.min(size, 2 << 20))
-      const got = await localThumb(head, path)
-      if (got) {
-        ph = got.ph
-        tk = await drive.put(`/t/${id}`, got.bytes)
-        rememberThumb(id)
-      }
-    } catch {}
-  }
+  const extra = await sidecar(id, path, () => read(0, Math.min(size, 2 << 20)))
   const sealed = await drive.putReader(`/o/${id}`, size, nativeReader(fileId))
-  const rec = { op: "put", id, o: id, path, size, mtime, k: sealed.k, h: sealed.h, by: drive.deviceId(), ...(ph ? { ph, tk } : {}) }
+  const rec = { op: "put", id, o: id, path, size, mtime, k: sealed.k, h: sealed.h, by: drive.deviceId(), ...extra }
   await drive.journal(rec)
   land(rec)
-  if (tk) apps.photos?.kick?.()
   return rec
 }
 
@@ -1941,53 +1124,21 @@ export async function refreshDrive() {
   for (const [k, rec] of delta) { applyRec(entries, rec, Number(k.split("-")[0]) || 0); driveVersion = k }
   adopt(entries)
   void saveIndex(entries, driveVersion)
-  drive.publishDisk?.(entries, tombstones, flags())?.catch(() => {})
+  publish()
 }
 
-// Up-sync every picked folder: new or newer local files become drive objects at /<folder>/<relpath>.
-export let trees = [] // the shell's picked folders as of the last pass: what Settings › Sync folders lists
-async function syncFolders() {
-  if (!drive.hasFiles()) return
-  trees = (await drive.nativeCall("filesTrees").catch(() => null)) || []
-  for (const t of trees) {
-    const files = (await drive.nativeCall("filesList", { treeId: t.treeId }).catch(() => null)) || []
-    const have = byPath(owned)
-    for (const f of files) {
-      if (f.dir) continue
-      const path = `/${t.name}/${f.relpath}`
-      const cur = have.get(path)
-      if (!cur && tombstones[path] > f.mtime) continue // deleted on the drive after this local version: stay deleted
-      if (cur && (cur.size === f.size || cur.mtime >= f.mtime)) continue
-      const mtime = f.mtime || Date.now()
-      let rec
-      if (f.size > STREAM_MIN) {
-        rec = await saveStream(f.id, f.size, path, mtime)
-      } else {
-        const r = await drive.nativeCall("filesRead", { id: f.id })
-        rec = await saveObject(drive.b64dec(typeof r === "string" ? r : r.body), path, mtime)
-      }
-      if (cur) await drive.journal({ op: "rm", id: cur.id })
-      const entries = { ...owned }
-      applyRec(entries, rec) // a put over cur's path supersedes cur
-      adopt(entries)
-    }
-  }
-}
-
-async function syncTick(force = false) {
+export async function syncTick(force = false) {
   if (driveVersion == null || state.session !== "unlocked" || document.hidden || syncBusy || !drive.mk || drive.paused()) return
   syncBusy = true
   try {
     if (await drive.queue.size()) { await drive.queue.flush(); await queued() } // what was written offline goes up first, then its records come back with everyone else's
     await refreshDrive()
-    for (const a of Object.values(apps)) await a.tick?.() // a layer's own per-tick work (import progress, pending links)
-    if (force || Date.now() - folderSyncAt > 60_000) {
-      folderSyncAt = Date.now()
-      await syncFolders()
+    for (const a of Object.values(apps)) await a.tick?.(force) // a layer's own per-tick work (import progress, pending links, synced folders)
+    if (force || Date.now() - followedAt > 60_000) {
+      followedAt = Date.now()
       await mountFollows()
     }
   } catch {} finally { syncBusy = false }
-  autoMedia().catch(() => {})
   pinTick().catch(() => {})
 }
 // Writes waiting for the network, shown in the pill while nothing else is: the user knows the drive holds them.
@@ -2027,148 +1178,32 @@ async function wake() {
   syncTick()
 }
 
-// A long run the user must sit through (import, copy): one at a time, the tab warns before
-// closing, the screen stays awake, the busy pill carries progress and the alert the outcome.
-export async function attended(run) {
+// One long run of the media pipeline at a time (import, copy, backup, free-up): `run` gets the slot, or nothing happens.
+export let mediaBusy = false
+export async function exclusive(run) {
   if (mediaBusy) return
   mediaBusy = true
+  try { return await run() } finally { mediaBusy = false }
+}
+// A long run the user must sit through (import, copy): one at a time, the tab warns before
+// closing, the screen stays awake, the busy pill carries progress and the alert the outcome.
+export const attended = (run) => exclusive(async () => {
   const guard = (e) => { e.preventDefault(); e.returnValue = "" }
   let wake = null
-  const hold = async () => { if (!document.hidden) try { wake = await navigator.wakeLock?.request("screen") } catch {} }
+  const keep = async () => { if (!document.hidden) try { wake = await navigator.wakeLock?.request("screen") } catch {} }
   addEventListener("beforeunload", guard)
-  document.addEventListener("visibilitychange", hold)
-  hold()
+  document.addEventListener("visibilitychange", keep)
+  keep()
   try { alert(await run((text) => dispatch({ type: "busy", text }))) }
   catch (e) { alert(e.message) }
   finally {
     dispatch({ type: "busy", text: "" })
     removeEventListener("beforeunload", guard)
-    document.removeEventListener("visibilitychange", hold)
+    document.removeEventListener("visibilitychange", keep)
     wake?.release().catch(() => {})
-    mediaBusy = false
   }
-}
+})
 export const failed = (errors) => (errors.length ? `\nFailed:\n${errors.slice(0, 5).join("\n")}${errors.length > 5 ? `\n…and ${errors.length - 5} more` : ""}` : "")
-
-export let mediaBusy = false // one photo pipeline at a time: a second tap must not stack a run
-export const backup = { total: 0, left: 0, at: 0 } // the camera roll against the drive, as of the last pass: what the footer says
-// `auto` (unattended, see autoMedia): no dialogs — the busy pill is the only trace.
-async function doBackup(auto = false) {
-  if (mediaBusy) return
-  mediaBusy = true
-  await drive.nativeCall("bgStart", { title: "Backup in progress" }).catch(() => {})
-  try {
-    const list = (await drive.photosCall("photosList")) || []
-    const have = new Set(Object.values(state.entries).map((e) => e.path))
-    const todo = list.filter((a) => { const p = photoPath(a); return !have.has(p) && !(tombstones[p] > (a.mtime || 0)) })
-    Object.assign(backup, { total: list.length, left: todo.length, at: Date.now() })
-    // Weak-RTT networks: latency dominates, so keep 4 items in flight (journal
-    // writers never collide by design) and repaint in batches, not per photo.
-    const CONC = 4
-    let started = 0, done = 0
-    const failed = []
-    const batch = {}
-    const backupOne = async (a) => {
-      const mtime = a.mtime || Date.now()
-      const path = photoPath(a)
-      let rec
-      const exp = drive.hasFiles() && (await drive.photosCall("photosExport", { id: a.id }).catch(() => null))
-      if (exp) {
-        try {
-          if (exp.size > STREAM_MIN) {
-            rec = await saveStream(exp.path, exp.size, path, mtime)
-          } else {
-            const r = await drive.nativeCall("filesRead", { id: exp.path })
-            rec = await saveObject(drive.b64dec(typeof r === "string" ? r : r.body), path, mtime)
-          }
-        } finally { await drive.nativeCall("tempRm", { id: exp.id }).catch(() => {}) }
-      } else {
-        const r = await drive.photosCall("photosRead", { id: a.id })
-        rec = await saveObject(drive.b64dec(typeof r === "string" ? r : r.body), path, mtime)
-      }
-      drive.apply({ entries: batch }, rec)
-    }
-    await Promise.all(Array.from({ length: Math.min(CONC, todo.length) }, async () => {
-      while (started < todo.length) {
-        const a = todo[started++]
-        try { await backupOne(a) } catch (e) {
-          if (cancelled(e)) throw e
-          failed.push(`${a.name}: ${e.message}`) // flaky network: keep going, report at the end
-        }
-        backup.left = todo.length - ++done
-        dispatch({ type: "busy", text: `Backing up ${done}/${todo.length}` })
-        if (done % 8 === 0) adopt({ ...owned, ...batch })
-      }
-    }))
-    adopt({ ...owned, ...batch })
-    dispatch({ type: "busy", text: "" })
-    if (auto) return
-    if (failed.length) alert(`Backed up ${todo.length - failed.length}/${todo.length}.\nFailed:\n${failed.slice(0, 5).join("\n")}${failed.length > 5 ? `\n…and ${failed.length - 5} more` : ""}`)
-    else alert(todo.length ? `Backed up ${todo.length} items.` : "Everything is backed up.")
-  } catch (e) {
-    dispatch({ type: "busy", text: "" })
-    if (!auto && !cancelled(e)) alert(e.message)
-  } finally {
-    mediaBusy = false
-    await drive.nativeCall("bgEnd").catch(() => {})
-  }
-}
-
-// Delete local media ONLY after the drive object is re-checked present (GET).
-// `auto` keeps the last LOCAL_RETENTION days on the phone and stays silent.
-async function doFreeup(auto = false) {
-  if (mediaBusy) return
-  mediaBusy = true
-  try {
-    const list = (await drive.photosCall("photosList")) || []
-    const have = byPath(owned)
-    const safe = []
-    let n = 0
-    const keepAfter = Date.now() - LOCAL_RETENTION
-    for (const a of list) {
-      const cur = have.get(photoPath(a))
-      if (!cur || (auto && (a.mtime || 0) > keepAfter)) continue
-      dispatch({ type: "busy", text: `Verifying ${++n}/${list.length}` })
-      if (await drive.exists(`/o/${cur.o}`).catch(() => false)) safe.push(a.id)
-    }
-    dispatch({ type: "busy", text: "" })
-    if (!safe.length) { if (!auto) alert("Nothing to free: no local item is verified on the drive."); return }
-    const r = await drive.photosCall("photosDelete", { ids: safe })
-    if (!auto) alert(`Freed ${r?.deleted ?? safe.length} items.`)
-  } catch (e) {
-    dispatch({ type: "busy", text: "" })
-    if (!auto && !cancelled(e)) alert(e.message)
-  } finally { mediaBusy = false }
-}
-
-// Phones, unattended while the app is open and visible: back up new media every AUTO_MS
-// (silent), free media older than LOCAL_RETENTION once a month — iOS and Android confirm
-// every deletion batch with a system dialog, so one batch a month is the cheapest honest
-// cadence. A WebView never runs in the background; the shells' refresh tasks call syncTick.
-const LOCAL_RETENTION = 30 * 864e5
-const AUTO_MS = 6 * 3600e3
-let autoAt = 0
-async function autoMedia() {
-  if (showcase || !drive.hasPhotos() || !drive.mk || mediaBusy || document.hidden || Date.now() - autoAt < AUTO_MS) return
-  autoAt = Date.now()
-  await doBackup(true)
-  const month = new Date().toISOString().slice(0, 7)
-  if (localStorage.driveFreedAt === month) return
-  await doFreeup(true)
-  try { localStorage.driveFreedAt = month } catch {}
-}
-
-async function doAddFolder() {
-  try {
-    const t = await drive.nativeCall("filesPickTree")
-    dispatch({ type: "busy", text: `Syncing ${t.name}…` })
-    await syncTick(true)
-  } catch (e) {
-    if (!cancelled(e) && !/cancelled/i.test(String(e?.message))) alert(e.message)
-  } finally {
-    dispatch({ type: "busy", text: "" })
-  }
-}
 
 function stripCodeParam() {
   const u = new URL(location.href)
@@ -2231,7 +1266,7 @@ function cols(path, entries, isWide) {
 
 function crumbs(path) {
   const segs = path.split("/").filter(Boolean)
-  const parts = [{ name: drive.link?.name ?? (state.past ? pastLabel(state.past.at) : BASE ? `Past / ${BASE.slice(1)}` : "Past"), path: "/" }]
+  const parts = [{ name: drive.link?.name ?? state.past?.label ?? (BASE ? `Past / ${BASE.slice(1)}` : "Past"), path: "/" }]
   let acc = ""
   for (const s of segs) {
     acc += "/" + s
@@ -2245,13 +1280,13 @@ function isOnPath(path, cwd) {
   return cwd === path || cwd.startsWith(path + "/")
 }
 
-// A root folder named Photos — or Photos-Pro, Photos 2019 — is a gallery: the Photos app opens on it, and its glyph says so.
-const GALLERY = /^\/photos\b[^/]*$/i
+// A folder's glyph: an app's own for the folders it claims (a gallery), else by name.
 function glyph(r) {
   if (!r.dir) return icon("file")
   if (r.path === "/Trash") return icon("trash")
   if (r.mount) return icon("shared")
-  if (GALLERY.test(r.path) && apps.photos) return icon("photos")
+  const own = contributions("glyph", r)[0]
+  if (own) return own
   const n = r.name.toLowerCase()
   if (n === "notes") return icon("notes")
   if (n === "music") return icon("music")
@@ -2296,14 +1331,15 @@ function previewHTML(id, closable = false) {
   const name = (e.path || "").split("/").pop() || ""
   const kind = kindOf(name)
   const when = e.mtime ? new Date(e.mtime).toLocaleDateString() : ""
-  // A picture starts as its blur, a video as its thumb (fillPreview), the rest on the bare background: a tinted card
-  // with a glyph that a text replaces a moment later would only blink. A file nothing here can show keeps the glyph.
+  // A picture starts on its tinted card (an app lays its blur and thumb over it — else the original lands there), a
+  // video as its thumb (fillPreview), the rest on the bare background: a tinted card with a glyph that a text replaces
+  // a moment later would only blink. A file nothing here can show keeps the glyph. `photo` opens a viewer app, if any.
   const media = kind === "image"
-    ? `<div class="th t${tint(id)}" data-act="photo" data-id="${esc(id)}">${e.ph ? `<img class="blur" src="${phUrl(e)}" alt="">` : ""}<img data-fid="${esc(id)}" decoding="async" alt=""></div>`
+    ? `<div class="th t${tint(id)}" data-act="photo" data-id="${esc(id)}"><img data-fid="${esc(id)}" decoding="async" alt=""></div>`
     : kind === "file" ? `<div class="th t${tint(id)}"><div class="pv-glyph">${glyph({ dir: false, name })}</div></div>`
     : ""
   const acts = e.trash ? `<button class="alt" data-act="restore" data-id="${esc(id)}">Restore</button><button class="alt" data-act="purge" data-id="${esc(id)}">Delete</button>`
-    : e.past ? `<button class="alt" data-act="restore-past" data-id="${esc(id)}">Restore</button>`
+    : e.past ? state.past.acts(id)
     : drive.mk && !e.mount ? `<button class="ghost" data-act="share-file" data-id="${esc(id)}" aria-label="Share">${icon("share")}</button><button class="ghost" data-act="rm" data-id="${esc(id)}" aria-label="Delete">${icon("trash")}</button>` : ""
   return `<div class="pv" data-id="${esc(id)}">
     <div class="hdr">
@@ -2315,9 +1351,9 @@ function previewHTML(id, closable = false) {
   </div>`
 }
 
-// Fill the async part of a painted preview: thumb for images (cache-first, backfills t/<id> via genThumb); the
-// player for a video (the same streaming path as the viewer) or a sound; the original for text, html and pdf —
-// only on explicit selection. A read that fails says so in the body: a card that stays blank tells nothing.
+// Fill the async part of a painted preview: an app's own way for the kinds it knows (a thumb for a picture, a
+// streaming player for a film), else the original — shown as it is for a picture, a film or a sound; the text, html
+// and pdf — only on explicit selection. A read that fails says so in the body: a card that stays blank tells nothing.
 async function fillPreview(root, id) {
   const e = state.entries[id]
   if (!root || !e) return
@@ -2325,33 +1361,25 @@ async function fillPreview(root, id) {
   const kind = kindOf(name)
   const body = () => { const b = root.querySelector(`.pv[data-id="${CSS.escape(id)}"] .pv-body`); return b?.isConnected ? b : null }
   try {
+    if (kind === "file") return
+    for (const a of Object.values(apps)) if (await a.preview?.(root, id, kind)) return
     if (kind === "image") {
-      const bytes = await thumbBytes({ id, o: e.o })
-      if (!bytes) return
+      const bytes = await drive.get(`/o/${e.o}`)
       const img = root.querySelector(`.pv[data-id="${CSS.escape(id)}"] img[data-fid]`)
       if (!img?.isConnected) return
       img.onload = () => img.classList.add("on")
-      img.src = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
+      img.src = URL.createObjectURL(new Blob([bytes]))
       return
     }
-    if (kind === "file") return
     if (kind === "video") {
       const b = body()
       if (!b) return
-      // WebKit paints nothing from a MediaSource until playback is asked for: the stored thumb stands in as the
-      // poster until the first frame (playStream drops it when the clip turns: it would turn with it).
-      b.innerHTML = `<div class="pv-video"><video class="pv-player" controls autoplay playsinline preload="metadata"></video></div>`
-      const box = b.firstElementChild, v = box.firstElementChild
-      const gone = new AbortController()
-      new MutationObserver((_, mo) => { if (!v.isConnected) { mo.disconnect(); gone.abort(); v.pause(); v.removeAttribute("src"); v.load() } }).observe(root, { childList: true, subtree: true })
-      thumbOnlyBytes({ id, o: e.o }).then((t) => { if (t && v.isConnected && !v.dataset.rotate && v.paused) v.poster = URL.createObjectURL(new Blob([t], { type: "image/jpeg" })) }).catch(() => {})
-      bindFullscreen(box, v)
-      const opts = { path: `/o/${e.o}`, size: e.size, k: e.k, type: videoType(name), signal: gone.signal }
-      try {
-        const stream = playStream(v, opts) // the MediaSource src is attached synchronously: the tap that selected the file is still the gesture
-        if (v.src) v.play().catch(() => {})
-        await stream
-      } catch (err) { if (err?.fallback) await playBlob(v, opts); else throw err }
+      // The player is asked to play before its bytes arrive: the tap that selected the file is the gesture playback is granted to.
+      b.innerHTML = `<div class="pv-video"><video class="pv-player" controls autoplay playsinline></video></div>`
+      const v = b.querySelector("video")
+      v.play().catch(() => {})
+      const bytes = await drive.get(`/o/${e.o}`)
+      if (v.isConnected) v.src = URL.createObjectURL(new Blob([bytes], { type: /\.mov$/i.test(name) ? "video/quicktime" : "video/mp4" }))
       return
     }
     if (kind === "audio") {
@@ -2386,19 +1414,6 @@ async function fillPreview(root, id) {
     if (b) b.innerHTML = `<div class="pv-note">Could not open ${esc(name)}<div>${esc(err?.status === 404 ? "Not on the store" : err?.message || "")}</div></div>`
   }
 }
-// The player's own fullscreen button fullscreens the <video>, where the UA sheet undoes the turn a clip needs
-// (video.js data-rotate): the box goes fullscreen instead, the clip turned inside it. A phone follows the picture:
-// a landscape film locks the screen landscape, a portrait one portrait, until fullscreen ends.
-function bindFullscreen(box, v) {
-  box.addEventListener("fullscreenchange", () => {
-    const on = document.fullscreenElement
-    if (on === v && v.dataset.rotate) { document.exitFullscreen().then(() => box.requestFullscreen()).catch(() => {}); return }
-    if (!on) { screen.orientation?.unlock?.(); return }
-    const turned = v.dataset.rotate === "90" || v.dataset.rotate === "270"
-    const landscape = turned ? v.videoHeight > v.videoWidth : v.videoWidth > v.videoHeight
-    screen.orientation?.lock?.(landscape ? "landscape" : "portrait").catch(() => {})
-  })
-}
 
 function paintFiles(main) {
   const isWide = wide()
@@ -2416,90 +1431,6 @@ function paintFiles(main) {
   const el = main.querySelector("#files-split")
   if (prev.length) requestAnimationFrame(() => [...el.querySelectorAll(".pane")].forEach((p, i) => { p.scrollTop = prev[i] || 0 }))
   if (sel) fillPreview(el, sel)
-}
-
-// Lightbox for any image/video entry (kind derived from the path; the photos section only contributes the
-// warm thumb URL when it is present). A header (Back, name, date) and, below, the look-alikes from the seek
-// index in a carousel, four in view — tapping one opens it in place. A video never mounts an empty
-let photoCtl
-// Leaving the viewer: reads, decodes and the player stop here, not when their turn comes.
-function closePhoto() {
-  photoCtl?.abort()
-  photoCtl = null
-  for (const box of document.querySelectorAll(".lightbox.photo")) {
-    box.querySelectorAll("video").forEach((v) => { v.pause(); v.removeAttribute("src"); v.load() })
-    box.remove()
-  }
-}
-async function openPhoto(id, overlay) {
-  const e = state.entries[id]
-  const name = (e?.path || "").split("/").pop() || ""
-  const video = VIDEO.test(name)
-  if (!e || (!IMAGE.test(name) && !video)) return
-  photoCtl?.abort()
-  photoCtl = new AbortController()
-  const { signal } = photoCtl
-  const warm = apps.photos?.find?.(id)
-  const when = warm?.t || e.mtime
-  const poster = warm?.url ? `<img class="warm" src="${warm.url}" alt="">` : ""
-  const playbar = `<div class="playbar"><div class="load"></div><div class="scrub"></div><div class="t"></div></div>`
-  const reuse = overlay?.isConnected
-  if (reuse) {
-    overlay.querySelectorAll("video").forEach((v) => { v.pause(); v.removeAttribute("src"); v.load(); v.remove() })
-    overlay.querySelector(".ttl .app").textContent = name
-    overlay.querySelector(".ttl .place").textContent = when ? new Date(when).toLocaleDateString() : ""
-    overlay.querySelector(".media").innerHTML = video ? poster : `${poster}<img class="full" alt="">`
-    overlay.querySelector(".playbar")?.remove()
-    if (video) overlay.querySelector(".media").insertAdjacentHTML("afterend", playbar)
-  } else {
-    overlay = document.createElement("div")
-    overlay.className = "lightbox photo"
-    overlay.innerHTML = `<div class="hdr">
-        <button class="ghost" data-act="close" aria-label="Back">${icon("back")}</button>
-        <div class="ttl"><span class="app">${esc(name)}</span><span class="place">${when ? esc(new Date(when).toLocaleDateString()) : ""}</span></div>
-        <div class="acts"></div>
-      </div>
-      <div class="media">${video ? poster : `${poster}<img class="full" alt="">`}</div>
-      ${video ? playbar : ""}`
-    overlay.addEventListener("click", (ev) => {
-      const t = ev.target.closest("[data-act]")
-      if (t?.dataset.act === "close" || ev.target.classList.contains("media")) closePhoto()
-      else if (t?.dataset.act === "photo") openPhoto(t.dataset.id, overlay)
-    })
-    document.body.appendChild(overlay)
-  }
-  overlay.dataset.id = id
-  for (const a of Object.values(apps)) a.lightbox?.(overlay, id, video, signal)
-  if (video && !warm?.url) {
-    thumbOnlyBytes({ id, o: e.o }).then((bytes) => {
-      if (!bytes || !overlay.isConnected || overlay.dataset.id !== id || overlay.querySelector("video.on")) return
-      const box = overlay.querySelector(".media")
-      if (!box || box.querySelector(".warm")) return
-      const img = document.createElement("img")
-      img.className = "warm"
-      img.alt = ""
-      img.src = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
-      box.prepend(img)
-    }).catch(() => {})
-  }
-  try {
-    if (video) { await playVideo(overlay, id, e, name, warm, signal); return }
-    const bytes = await drive.get(`/o/${objOf(id)}`)
-    if (!overlay.isConnected || overlay.dataset.id !== id) return
-    const media = overlay.querySelector("img.full")
-    if (!media) return
-    media.onload = () => media.classList.add("on")
-    media.onerror = async () => {
-      media.onerror = null
-      if (warm?.url) { media.remove(); return }
-      try { media.src = URL.createObjectURL(new Blob([await drive.get(`/t/${objOf(id)}`)], { type: "image/jpeg" })) } catch {}
-    }
-    media.src = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
-    if (warm?.live) void playLive(overlay, id, warm.live, signal) // the still is in: its motion can have the bandwidth now
-  } catch (err) {
-    if (err?.name === "AbortError") return
-    note(overlay, err)
-  }
 }
 
 async function openBlob(id, name) {
@@ -2546,6 +1477,7 @@ apps.files = {
     }).join("")
   },
   escape() { if (state.sel) dispatch({ type: "sel", id: "" }) },
+  pages: () => pages, // the drive's own: Shares, Devices
 }
 
 // Apps live in apps/*.js: each imports this module's exports and registers; index.html lists them. Nothing below
@@ -2601,7 +1533,6 @@ $app.addEventListener("pointerup", sweepOff)
 $app.addEventListener("pointercancel", sweepOff)
 $app.addEventListener("touchmove", (e) => { if (sweep && !sweep.from) e.preventDefault() }, { passive: false })
 $app.addEventListener("contextmenu", (e) => { if (e.target.closest("[data-key]") && pickable()) e.preventDefault() })
-
 
 // One action router for the app and the phone preview overlay (which lives outside #app).
 function onAct(t) {
@@ -2659,10 +1590,6 @@ function onAct(t) {
   }
   // Log out: the session, the MK cache, the index caches and the shell's Keychain code go; the passkey stays.
   if (act === "logout") { drive.forget().catch(() => {}).then(() => { drive.lock(); dispatch({ type: "session", session: "locked" }) }); return }
-  // Back up: the camera roll (doBackup), and the synced folders through the tick that mirrors them
-  if (act === "backup") { if (drive.hasPhotos()) doBackup(); syncTick(true); return }
-  if (act === "freeup") { doFreeup(); return }
-  if (act === "sync-folder") { doAddFolder(); return }
   if (act === "pin" || act === "unpin") {
     const at = pins().filter((p) => p !== state.path)
     if (act === "pin") at.push(state.path)
@@ -2673,14 +1600,6 @@ function onAct(t) {
   if (act === "clear-data") {
     try { localStorage.removeItem(PINS) } catch {}
     drive.data.clear().catch(() => {})
-    painted.app = ""; render()
-    return
-  }
-  // Shells: on = the key sits in the enclave keychain for backup, index and the Files replica to run unattended;
-  // off = Face ID is the only way to it, nothing runs without the app open. Republish so the toggle lands now.
-  if (act === "background") {
-    bgOn = !bgOn
-    drive.nativeCall("backgroundSet", { on: bgOn }).then(() => drive.publishDisk?.(owned, tombstones, flags())).catch(() => {})
     painted.app = ""; render()
     return
   }
@@ -2700,12 +1619,6 @@ function onAct(t) {
   if (act === "restore") { doRestore(t.dataset.id).catch((e) => alert(e.message)); return }
   if (act === "purge") { doPurge([t.dataset.id]).catch((e) => alert(e.message)); return }
   if (act === "empty-trash") { doPurge(Object.keys(trash)).catch((e) => alert(e.message)); return }
-  if (act === "view-at") { viewAt(Number(t.dataset.at)); return }
-  if (act === "view-at-input") { const v = document.getElementById("ac-at").value; if (v) viewAt(new Date(v).getTime()); return }
-  if (act === "back-now") { leavePast(); return }
-  if (act === "revert") { dispatch({ type: "sheet", sheet: { kind: "revert", at: state.past.at, entries: state.past.entries } }); return }
-  if (act === "revert-go") { doRevert(state.sheet); return }
-  if (act === "restore-past") { doRestorePast(t.dataset.id).catch((e) => alert(e.message)); return }
   if (act === "sheet-off") { dispatch({ type: "sheet", sheet: null }); return }
   if (act === "share-create") {
     const days = Number(document.getElementById("sh-exp").value)
@@ -2729,12 +1642,12 @@ function onAct(t) {
     bootLink(linkSid, $app.querySelector("input.field").value).catch((e) => { state.lockErr = e.message; render() })
     return
   }
-  if (act === "photo") { openPhoto(t.dataset.id); return }
   if (t.classList.contains("crumb") && t.dataset.path) { dispatch({ type: "go", app: "files", path: t.dataset.path }); return }
   if (t.classList.contains("q-row")) {
     if (t.dataset.dir === "1") {
       const p = t.dataset.path || ""
-      dispatch(GALLERY.test(p) && apps.photos ? { type: "go", app: "photos", path: p } : { type: "go", app: "files", path: p })
+      const app = Object.keys(apps).find((name) => apps[name].claims?.(p)) ?? "files" // a folder an app claims (a gallery) opens there
+      dispatch({ type: "go", app, path: p })
     } else openFile(t.dataset.id)
     return
   }
@@ -2756,8 +1669,8 @@ window.addEventListener("keydown", (e) => {
     if (state.session === "unlocked") { if (!state.palette) for (const a of Object.values(apps)) a.warm?.(); dispatch({ type: "palette", open: !state.palette }) }
   }
   if (e.key !== "Escape") return
-  if (document.querySelector(".lightbox.photo")) closePhoto()
-  else if (state.palette) dispatch({ type: "palette", open: false })
+  if (contributions("dismiss").length) return // a viewer over the page went
+  if (state.palette) dispatch({ type: "palette", open: false })
   else if (state.sheet) dispatch({ type: "sheet", sheet: null })
   else if (state.pick) dispatch({ type: "pick", off: true })
   else apps[state.app]?.escape?.()
@@ -2784,11 +1697,14 @@ if (framed) addEventListener("keydown", (e) => {
   if (e.target.matches("input, textarea") || !/^(Arrow(Left|Right|Up|Down)|[tdTD])$/.test(e.key)) return
   e.preventDefault(); parent.postMessage({ deckKey: e.key }, location.origin)
 })
+// A scene is one of Files' own (a folder, a preview, the search, a share sheet) or the name of an app, which reads the
+// rest of the query itself (?q= for the photo search) once its module registers.
+const FILES_SCENES = new Set(["preview", "search", "share"])
 function paintScene(q) {
   const byPath = (p) => Object.keys(state.entries).find((id) => state.entries[id].path === p) || ""
   const scene = q.get("scene"), path = q.get("path") || "/"
-  if (scene === "photos") { state.app = "photos"; if (q.has("q")) state.pq = q.get("q") } // ?q= opens the photo search on that query (photos.js turns seek on when it registers)
-  else { state.app = "files"; state.path = path }
+  state.app = scene && !FILES_SCENES.has(scene) ? scene : "files"
+  state.path = state.app === "files" ? path : "/"
   if (scene === "preview") state.sel = byPath(q.get("file"))
   if (scene === "search") state.palette = true
   if (scene === "share") state.sheet = { kind: "share", src: { prefix: path } }
@@ -2833,7 +1749,7 @@ void start()
 // one worker per account. The iOS shell lists past.app as app-bound (WKAppBoundDomains), so it has one too.
 if (!framed) navigator.serviceWorker?.register("sw.js").catch(() => {})
 // A module script runs while readyState is already "interactive": a microtask here would settle
-// before apps/photos.js registered, and /photos would fall back to Files. DOMContentLoaded is the
+// before an app's module registered, and its URL would fall back to Files. DOMContentLoaded is the
 // first moment every deferred module has run.
 if (document.readyState === "complete") queueMicrotask(settleApps)
 else addEventListener("DOMContentLoaded", settleApps, { once: true })

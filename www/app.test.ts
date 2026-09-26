@@ -1,8 +1,10 @@
-// The whole first journey, in a real browser against `past serve`: the lock screen, the first passkey (a CDP virtual
-// authenticator with PRF), the paper code, an upload, a reload that opens on the passkey alone, then a second device
-// that has no passkey — the code opens it, the drive offers a passkey, and the file reads back there. What `/welcome`
-// adds on past.app (Stripe, the handle, the claim link) is signup.test.ts; from the claim on, hosted and self-host
-// share this path. Needs a Chromium in /Applications (or CHROME=<binary>); skipped otherwise.
+// The app in a real browser against `past serve`. First the whole first journey: the lock screen, the first passkey
+// (a CDP virtual authenticator with PRF), the paper code, an upload, a reload that opens on the passkey alone, then a
+// second device that has no passkey — the code opens it, the drive offers a passkey, and the file reads back there.
+// Then the explorer's contract with the apps: what an upload and a preview are with every app in, and with none
+// (a device whose apps/ never load: the core alone). What `/welcome` adds on past.app (Stripe, the handle, the claim
+// link) is signup.test.ts; from the claim on, hosted and self-host share this path. Needs a Chromium in /Applications
+// (or CHROME=<binary>); skipped otherwise.
 import { afterAll, expect, test } from "bun:test"
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -15,10 +17,15 @@ const dir = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); tmp.push(
 const procs: { kill(): void }[] = []
 afterAll(() => { for (const p of procs) try { p.kill() } catch {} for (const d of tmp) rmSync(d, { recursive: true, force: true }) })
 
-// Ports the OS hands out, not guesses in a range: the authorizer suite runs beside this one.
+// Ports the OS hands out, not guesses in a range: the authorizer suite runs beside this one. One server, one drive per test.
 const freePort = () => { const p = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() }); const port = p.port; p.stop(true); return port }
-const port = freePort()
-const health = () => fetch(`http://127.0.0.1:${port}/health`).then((r) => r.json())
+const health = (port: number) => fetch(`http://127.0.0.1:${port}/health`).then((r) => r.json())
+async function serve() {
+  const port = freePort()
+  procs.push(Bun.spawn([process.execPath, join(import.meta.dir, "cli/past.ts"), "serve"], { cwd: import.meta.dir, env: { ...process.env, STORE: "fs", DRIVE_ROOT: dir("past-app-drive-"), PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" }))
+  expect(await ready(`http://127.0.0.1:${port}/health`)).toEqual({ ok: true, creds: 0, recovery: false, store: "fs" })
+  return port
+}
 // Two processes come up on their own clock: the poll names what it waits for, and a miss says which.
 async function ready<T>(url: string): Promise<T> {
   for (let i = 0; i < 200; i++) { try { const r = await fetch(url); if (r.ok) return r.json() as Promise<T> } catch {} await Bun.sleep(100) }
@@ -27,10 +34,10 @@ async function ready<T>(url: string): Promise<T> {
 
 // CDP over Bun's WebSocket: one connection, flat sessions. Dialogs are accepted as they open and handed to whoever waits.
 type Dialog = { type: string; message: string }
-type Msg = { id?: number; method?: string; params?: Dialog; sessionId?: string; result?: unknown; error?: unknown }
+type Msg = { id?: number; method?: string; params?: Dialog & { requestId?: string }; sessionId?: string; result?: unknown; error?: unknown }
 async function browser() {
   const dbg = freePort()
-  procs.push(Bun.spawn([CHROME!, "--headless=new", `--remote-debugging-port=${dbg}`, `--user-data-dir=${dir("past-onboarding-browser-")}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "about:blank"], { stdout: "ignore", stderr: "ignore" }))
+  procs.push(Bun.spawn([CHROME!, "--headless=new", `--remote-debugging-port=${dbg}`, `--user-data-dir=${dir("past-app-browser-")}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--window-size=1200,800", "about:blank"], { stdout: "ignore", stderr: "ignore" })) // wide: columns and the preview pane, not the phone overlay
   const ws = new WebSocket((await ready<{ webSocketDebuggerUrl: string }>(`http://127.0.0.1:${dbg}/json/version`)).webSocketDebuggerUrl)
   const opened = Promise.withResolvers<void>()
   ws.onopen = () => opened.resolve()
@@ -51,21 +58,24 @@ async function browser() {
       dialogs.get(d.sessionId!)?.shift()?.resolve({ type: d.params!.type, message: d.params!.message })
       void send("Page.handleJavaScriptDialog", { accept: true }, d.sessionId)
     }
+    if (d.method === "Fetch.requestPaused") void send("Fetch.failRequest", { requestId: d.params!.requestId, errorReason: "BlockedByClient" }, d.sessionId) // a device without apps: apps/ never loads
   }
-  // A tab in its own profile with its own (empty) authenticator: a device.
-  async function device() {
+  // A tab in its own profile with its own (empty) authenticator: a device. Without `apps`, nothing under apps/ loads
+  // and the service worker is bypassed (it would serve the last load's modules): the core alone, as if the folder were gone.
+  async function device(port: number, apps = true) {
     const { browserContextId } = await send<{ browserContextId: string }>("Target.createBrowserContext")
     const { targetId } = await send<{ targetId: string }>("Target.createTarget", { url: "about:blank", browserContextId })
     const { sessionId } = await send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true })
-    for (const m of ["Page.enable", "Runtime.enable", "WebAuthn.enable"]) await send(m, {}, sessionId)
+    for (const m of ["Page.enable", "Runtime.enable", "WebAuthn.enable", "Network.enable"]) await send(m, {}, sessionId)
     await send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true } }, sessionId)
+    if (!apps) { await send("Network.setBypassServiceWorker", { bypass: true }, sessionId); await send("Fetch.enable", { patterns: [{ urlPattern: "*/apps/*" }] }, sessionId) }
     const ev = async <T>(expression: string): Promise<T> => (await send<{ result: { value: T } }>("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId)).result.value
     // The page repaints on its own events; the expression names the state waited for, the timeout names the miss.
     const until = async (expression: string) => { for (const t0 = Date.now(); Date.now() - t0 < 15_000;) { if (await ev<boolean>(expression)) return true; await Bun.sleep(100) } return false }
     return {
       ev, until,
       dialog: () => { const w = Promise.withResolvers<Dialog>(); dialogs.set(sessionId, [...(dialogs.get(sessionId) ?? []), w]); return w.promise },
-      open: () => send("Page.navigate", { url: `http://localhost:${port}/` }, sessionId).then(() => until("!!document.querySelector('.lock, .q-row')")),
+      open: (path = "/") => send("Page.navigate", { url: `http://localhost:${port}${path}` }, sessionId).then(() => until("!!document.querySelector('.lock, .q-row')")),
       reload: () => send("Page.reload", {}, sessionId),
       click: (act: string) => ev(`document.querySelector('[data-act=${act}]').click(); 1`),
       lock: () => ev<string | null>("document.querySelector('.lock')?.innerText ?? null"),
@@ -88,20 +98,41 @@ async function browser() {
   return { device }
 }
 
+// One Chromium for the file, up beside the first server: every test opens its own devices (contexts) in it.
+const chromium = CHROME ? browser() : null
+const devices = () => chromium!
+// A fresh drive's first device: Unlock creates the passkey, the paper code shows once, the drive is open.
+async function firstDevice(port: number, apps = true) {
+  const d = await (await devices()).device(port, apps)
+  await d.open()
+  const paper = d.dialog()
+  await d.click("unlock")
+  await paper
+  await d.until("!document.querySelector('.lock')")
+  return d
+}
+// A JPEG the page draws itself: a real picture for createImageBitmap, no fixture on disk.
+async function picture(d: { ev: <T>(e: string) => Promise<T> }, name: string) {
+  const b64 = await d.ev<string>("(() => { const c = document.createElement('canvas'); c.width = 640; c.height = 480; const x = c.getContext('2d'); x.fillStyle = '#4285f4'; x.fillRect(0, 0, 640, 480); return c.toDataURL('image/jpeg').split(',')[1] })()")
+  const file = join(dir("past-app-file-"), name)
+  writeFileSync(file, Buffer.from(b64, "base64"))
+  return file
+}
+const record = (name: string) => `import("/app.js").then((m) => { const e = Object.values(m.owned).find((e) => e.path.endsWith(${JSON.stringify("/" + name)})); return e && { path: e.path, ph: !!e.ph, tk: !!e.tk } })`
+
 test.skipIf(!CHROME)("first device: passkey, paper code, upload, reload; second device: code, passkey offered, file readable", async () => {
-  procs.push(Bun.spawn([process.execPath, join(import.meta.dir, "cli/past.ts"), "serve"], { cwd: import.meta.dir, env: { ...process.env, STORE: "fs", DRIVE_ROOT: dir("past-onboarding-drive-"), PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" }))
-  expect(await ready(`http://127.0.0.1:${port}/health`)).toEqual({ ok: true, creds: 0, recovery: false, store: "fs" })
-  const { device } = await browser()
+  const port = await serve()
+  const { device } = await devices()
 
   // A fresh drive: the lock screen, Unlock creates the passkey, the paper code is shown once.
-  const a = await device()
+  const a = await device(port)
   await a.open()
   expect(await a.lock()).toBe(`Past\nlocalhost:${port}\nUnlock\nRecovery code`)
   const paper = a.dialog()
   await a.click("unlock")
   const code = (await paper).message.match(/[0-9a-f]{4}(?:-[0-9a-f]{4}){7}/)?.[0]
   expect(await paper).toEqual({ type: "alert", message: expect.stringContaining(`Keep it somewhere safe:\n\n${code}`) })
-  expect([await a.lock(), await health()]).toEqual([null, { ok: true, creds: 1, recovery: true, store: "fs" }])
+  expect([await a.lock(), await health(port)]).toEqual([null, { ok: true, creds: 1, recovery: true, store: "fs" }])
 
   // An upload lands as a row; a reload opens on the passkey alone, no button.
   const file = join(dir("past-onboarding-file-"), "hello.txt")
@@ -113,7 +144,7 @@ test.skipIf(!CHROME)("first device: passkey, paper code, upload, reload; second 
 
   // A second device holds no passkey: Unlock fails in the authenticator and the lock screen stays as it was; the code
   // opens the drive, the drive offers a passkey, and the bytes read back here.
-  const b = await device()
+  const b = await device(port)
   await b.open()
   await b.assertion()
   await b.click("unlock")
@@ -126,7 +157,7 @@ test.skipIf(!CHROME)("first device: passkey, paper code, upload, reload; second 
   expect([await b.lists("hello.txt"), await offer]).toEqual([true, { type: "confirm", message: "Add a passkey on this device?" }])
   expect(await b.read("hello.txt")).toBe("hello from device A")
   await b.until("import('/app.js').then((m) => m.state.creds === 2)")
-  expect(await health()).toEqual({ ok: true, creds: 2, recovery: true, store: "fs" })
+  expect(await health(port)).toEqual({ ok: true, creds: 2, recovery: true, store: "fs" })
 
   // Two devices of one model (both this Chromium: "MacIntel") tell apart without agreeing on anything: each row is
   // keyed by its own id, the shown name takes the id's head only when another row reads the same. The upload names
@@ -147,3 +178,34 @@ test.skipIf(!CHROME)("first device: passkey, paper code, upload, reload; second 
   expect(rows).toEqual([reg.names, ["Add this device", "Add a computer", "Recovery code"], ["MacIntel", "MacIntel"], ["paper"]])
   expect(await b.ev<string[]>("[...document.querySelectorAll('.settings .section')[0].querySelectorAll('.row .meta')].map((n) => n.textContent)")).toEqual([expect.stringMatching(/^1 files · \d/), "this device · 0 files · passkey MacIntel"])
 }, 90_000)
+
+// With every app in: a picture uploaded from Files lands in the gallery by year, its blur and thumb journaled beside
+// it (photos' `landing`, media's `sidecar`); the gallery folder opens Photos (`claims`); Files previews it from the
+// thumb over its blur (`preview`).
+test.skipIf(!CHROME)("apps: a picture lands in the gallery with its thumb, the gallery opens Photos, Files previews the thumb", async () => {
+  const a = await firstDevice(await serve())
+  await a.pick(await picture(a, "smoke.jpg"))
+  expect(await a.until(`${record("smoke.jpg")}.then((e) => !!e?.tk)`)).toBe(true)
+  expect(await a.ev(record("smoke.jpg"))).toEqual({ path: expect.stringMatching(/^\/photos\/\d{4}\/smoke\.jpg$/), ph: true, tk: true })
+  await a.ev("document.querySelector('.q-row[data-path=\"/photos\"]').click(); 1")
+  expect(await a.until("import('/app.js').then((m) => m.state.app === 'photos' && !!document.querySelector('.th[data-act=photo]'))")).toBe(true)
+  await a.ev(`import('/app.js').then((m) => m.dispatch({ type: 'go', app: 'files', path: '/photos/${new Date().getFullYear()}' }))`)
+  await a.ev("document.querySelector('.q-row[data-name=\"smoke.jpg\"]').click(); 1")
+  expect(await a.until("!!document.querySelector('.pv-pane img[data-fid].on')")).toBe(true)
+  expect(await a.ev("[!!document.querySelector('.pv-pane img.blur'), document.querySelector('.pv-pane img[data-fid]').naturalWidth]")).toEqual([true, 384])
+}, 60_000)
+
+// The core alone (no apps/ loads): a picture lands in the folder in view, nothing rides its record; Files previews it
+// from the original; a URL naming an app nobody registered is a dead address, and Files answers it.
+test.skipIf(!CHROME)("core alone: a picture lands where Files is, previews from the original; /photos falls back to Files", async () => {
+  const port = await serve()
+  const a = await firstDevice(port, false)
+  await a.pick(await picture(a, "plain.jpg"))
+  expect(await a.until(`${record("plain.jpg")}.then((e) => !!e)`)).toBe(true)
+  expect(await a.ev(record("plain.jpg"))).toEqual({ path: "/plain.jpg", ph: false, tk: false })
+  await a.ev("document.querySelector('.q-row[data-name=\"plain.jpg\"]').click(); 1")
+  expect(await a.until("!!document.querySelector('.pv-pane img[data-fid].on')")).toBe(true)
+  expect(await a.ev("[!!document.querySelector('.pv-pane img.blur'), document.querySelector('.pv-pane img[data-fid]').naturalWidth]")).toEqual([false, 640])
+  await a.open("/photos")
+  expect(await a.until("import('/app.js').then((m) => m.state.session === 'unlocked' && m.state.app === 'files' && location.pathname === '/')")).toBe(true)
+}, 60_000)

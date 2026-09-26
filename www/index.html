@@ -10,17 +10,19 @@
     <link rel="icon" href="icon.svg" type="image/svg+xml" />
     <link rel="modulepreload" href="app.js" />
     <link rel="modulepreload" href="drive.js" />
-    <link rel="modulepreload" href="mp4.js" />
-    <link rel="modulepreload" href="embed.js" />
-    <link rel="modulepreload" href="video.js" />
     <link rel="stylesheet" href="app.css" />
   </head>
   <body>
     <div id="app"></div>
     <input id="pick" type="file" multiple hidden />
     <script type="module" src="app.js"></script>
-    <script type="module" src="apps/photos.js"></script>
-    <script type="module" src="apps/import.js"></script>
+    <!-- Apps: each registers into app.js; drop a line (and its folder) and the page boots without it. photos needs media. -->
+    <script type="module" src="apps/media/media.js"></script>
+    <script type="module" src="apps/photos/photos.js"></script>
+    <script type="module" src="apps/backup.js"></script>
+    <script type="module" src="apps/folders.js"></script>
+    <script type="module" src="apps/history.js"></script>
+    <script type="module" src="apps/import/import.js"></script>
     <script type="module" src="apps/transfer.js"></script>
     <script type="module" src="apps/settings.js"></script>
   </body>

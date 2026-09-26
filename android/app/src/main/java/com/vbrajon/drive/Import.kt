@@ -24,7 +24,7 @@ import java.util.concurrent.locks.ReentrantLock
 import java.util.zip.ZipFile
 import kotlin.concurrent.withLock
 
-/** Takeout import, the shell's half. The page planned (www/apps/import-zip.js, `nativePlan`) and handed flat
+/** Takeout import, the shell's half. The page planned (www/apps/import/zip.js, `nativePlan`) and handed flat
  *  items — zip, entry name, destination, sidecar, twin hashes, the entry a new version supersedes. This inflates,
  *  seals, PUTs and journals each one like BackupJob: in a foreground service right away (`kick`), then as a
  *  JobScheduler job whenever the process was gone, a notification at the end. plan.json is the checkpoint —
@@ -179,7 +179,7 @@ object Import {
         }
     }
 
-    /** What www/apps/import-zip.js `sidecarMeta` reads: taken time `t` (ms) and place `ll`, 5 decimals. */
+    /** What www/apps/import/zip.js `sidecarMeta` reads: taken time `t` (ms) and place `ll`, 5 decimals. */
     private fun sidecarMeta(ctx: Context, s: JSONObject): JSONObject {
         val out = JSONObject()
         val j = try { JSONObject(entry(ctx, s).use { it.readBytes().toString(Charsets.UTF_8) }) } catch (_: Exception) { return out }

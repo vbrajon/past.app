@@ -72,7 +72,7 @@ async function serve() {
   }
   // What a browser may fetch from this server: the app, its modules, and the design surfaces. Everything else under
   // www/ (code, tests, config, anything local and untracked) stays on the disk; the hosted copy has .assetsignore.
-  const PUBLIC = /^(index\.html|icon\.svg|app\.(js|css)|drive\.js|mp4\.js|embed\.js|video\.js|sw\.js|apps\/[\w-]+\.js|design\/(deck|board|marketing)\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*)$/
+  const PUBLIC = /^(index\.html|icon\.svg|app\.(js|css)|drive\.js|sw\.js|apps\/(?:[\w-]+\/)?[\w-]+\.js|design\/(deck|board|marketing)\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*)$/
   async function serveWww(pathname: string) {
     if (isPage(pathname)) pathname = "/"
     if (pathname.endsWith("/")) pathname += "index.html" // /design/deck/, /design/marketing/
@@ -250,7 +250,7 @@ async function putStream(path: string, body: ReadableStream<Uint8Array>) {
     return { size, k: key, h }
   } finally { unlinkSync(tmp) }
 }
-drive.putStream = putStream // the Takeout engine (apps/import-zip.js) seals through here: a video never sits in RAM
+drive.putStream = putStream // the Takeout engine (apps/import/zip.js) seals through here: a video never sits in RAM
 async function upload(body: ReadableStream<Uint8Array>, path: string, mtime: number) {
   const id = drive.randId()
   let src = body, th: Promise<Thumb> = Promise.resolve(null)
@@ -329,7 +329,8 @@ async function mintLacking(lacking: (Entry & { id: string })[]) {
   const flush = async () => { const m = meta; meta = {}; if (Object.keys(m).length) await drive.journal({ op: "meta", m }) }
   await parallel(lacking, 4, async (e) => {
     const r = await fetch(await drive.url("GET", `/o/${e.o}`))
-    if (!r.ok || !r.body) throw Object.assign(new Error(`GET o/${e.o}: ${r.status}`), { status: 502 })
+    if (r.status === 404 || !r.body) { done++; return } // a ghost: no bytes, no tile, the next one still runs
+    if (!r.ok) throw Object.assign(new Error(`GET o/${e.o}: ${r.status}`), { status: 502 })
     const t = await mintThumb(e.o, e.path, await decryptStream(r.body, await rawKey(e), e.size))
     if (t) { meta[e.id] = t; made++ }
     done++; read += e.size
@@ -562,7 +563,7 @@ const first = (it: Item) => (it.link ? 3 : VIDEO.test(it.path) ? 2 : YEAR.test(i
 // Takeout zips into the drive: local files, or an export read in place (`--takeout`). Files, then the newest photos,
 // then videos (`--no-videos` leaves them for another run); what the drive has is skipped, so a killed run resumes.
 async function importTakeout(zips: { name: string; size: number; slice: (a?: number, b?: number) => unknown }[], { videos, plan: dry }: { videos: boolean; plan: boolean }) {
-  const { planTakeout, importTakeout, zipList } = await import("../apps/import-zip.js")
+  const { planTakeout, importTakeout, zipList } = await import("../apps/import/zip.js")
   say(`reading the drive and comparing it with the export… (a minute on a large one)`)
   const plan = await planTakeout(drive, zips)
   const items: Item[] = plan.items

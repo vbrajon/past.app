@@ -162,11 +162,11 @@ export default {
     if (env.DEMO && handle === env.DEMO) {
       // Public demo: its recovery code rides the page URL, and nothing on it can be written, household routes included.
       // A deck scene (`?scene=lock` on the marketing page) drives its own unlock state: no code appended.
-      if (isPage(rest) && env.DEMO_CODE && !url.searchParams.has("code") && !url.searchParams.has("scene")) return Response.redirect(`https://${env.APEX}/${handle}${rest === "/" ? "" : rest}?code=${env.DEMO_CODE}`, 302)
+      if (isPage(rest) && !HOUSEHOLD.test(rest) && env.DEMO_CODE && !url.searchParams.has("code") && !url.searchParams.has("scene")) return Response.redirect(`https://${env.APEX}/${handle}${rest === "/" ? "" : rest}?code=${env.DEMO_CODE}`, 302)
       if (!(await readOnly(req, rest))) return Response.json({ error: "the demo is read-only" }, { status: 403 })
     }
     if (rest === "/members.js") return new Response(members, { headers: { "content-type": "text/javascript; charset=utf-8" } })
-    if (HOUSEHOLD.test(rest)) return signup(req, env, url, (h) => planes.delete(h), handle, rest)
+    if (HOUSEHOLD.test(rest)) return signup(req, env, url, (h) => planes.delete(h), handle, rest) // the worker's own names, before a page's
     // App files (app.js, drive.js, app.css, apps/*.js, icon.svg, vendor/…) are the same for every account: straight from assets.
     if (!isPage(rest) && !rest.startsWith("/o/") && /\.\w+$/.test(rest)) return env.ASSETS.fetch(new Request(new URL(rest, url.origin)))
     const inner = new URL(rest + url.search, url.origin)

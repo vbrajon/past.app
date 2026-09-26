@@ -1,16 +1,16 @@
-// Settings: what is set once and read rarely — the drive, its pages (Members, Devices, Shares, Activity: one screen
-// each, Back returns here), the shell's background work, the device's caches, the photo pipeline, and what this
-// device says about itself. Rows of name + meta + one act, in sections; an app adds its own section with
-// `settings()` (Photos) and its own pages with `pages` (members.js, import.js). Every row with an act is also a hit
-// of the search (`actions`). The acts are the core's (app.js onAct): this screen only lays them out.
+// Settings: what is set once and read rarely — the drive, its pages (Devices, Shares, and every app's: one screen
+// each, Back returns here), the device's caches, and what this device says about itself. Rows of name + meta + one
+// act, in sections; an app adds rows with `settings()` — a section of its own (Photos), or one of these by title
+// (Drive, Advanced) — and pages with `pages()`. Every row with an act is also a hit of the search (`actions`). The
+// acts are the core's or the apps' (onAct): this screen only lays them out.
 import { BASE, drive } from "../drive.js"
-import { backup, bgOn, catchup, clock, contributions, diag, dispatch, esc, openedText, owned, pages, pins, pretty, register, state, trash, trees } from "../app.js"
+import { catchup, clock, contributions, diag, dispatch, esc, openedText, owned, pins, pretty, register, state, trash } from "../app.js"
 
 const N = (n) => n.toLocaleString()
-export const rowHTML = (r) => `<div class="row"><div class="body"><div class="name">${esc(r.name)}</div>${r.meta ? `<div class="meta"${r.id ? ` id="${r.id}"` : ""}>${esc(r.meta)}</div>` : ""}</div>${r.act ? `<button class="alt" data-act="${esc(r.act)}"${r.data ? Object.entries(r.data).map(([k, v]) => ` data-${k}="${esc(String(v))}"`).join("") : ""}>${esc(r.label)}</button>` : ""}</div>`
+const rowHTML = (r) => `<div class="row"><div class="body"><div class="name">${esc(r.name)}</div>${r.meta ? `<div class="meta"${r.id ? ` id="${r.id}"` : ""}>${esc(r.meta)}</div>` : ""}</div>${r.act ? `<button class="alt" data-act="${esc(r.act)}"${r.data ? Object.entries(r.data).map(([k, v]) => ` data-${k}="${esc(String(v))}"`).join("") : ""}>${esc(r.label)}</button>` : ""}</div>`
 // A meta is one line, cut with an ellipsis; a section with `wrap` (Debug, the crash log) lets it run on.
-export const section = (s) => s?.rows.length ? `<div class="section${s.wrap ? " wrap" : ""}"${s.app ? ` data-app="${s.app}"` : ""}><h2>${esc(s.title)}</h2>${s.rows.map(rowHTML).join("")}</div>` : ""
-const allPages = () => Object.assign({}, pages, ...contributions("pages"), own)
+const section = (s) => s?.rows.length ? `<div class="section${s.wrap ? " wrap" : ""}"><h2>${esc(s.title)}</h2>${s.rows.map(rowHTML).join("")}</div>` : ""
+const allPages = () => Object.assign({}, ...contributions("pages"), own)
 
 // --- this device: what it is doing now, and how it died ---
 // A shell answers `diag` (Diag.swift): CPU, RAM, thermal state, MetricKit's crash and hang diagnostics, its exit
@@ -110,37 +110,30 @@ const cacheText = () => {
   return [storage ? pretty(storage) : "Nothing yet", pinned.length ? `offline: ${pinned.map((p) => p.split("/").pop()).join(", ")}` : ""].filter(Boolean).join(" · ")
 }
 
-// The screen, as data: sections of rows. What a device has no part in (photos, a shell's folders) is not a row.
+// The screen, as data: sections of rows. The apps' rows join by title (Drive, Advanced) or stand as their own section.
 function model() {
-  const isShell = shell(), photos = drive.hasPhotos()
-  const page = (id) => { const p = allPages()[id]; return p ? { name: p.title, meta: p.meta?.() ?? "", act: `page-${id}`, label: "Open" } : null }
-  const folders = trees.length + (photos ? 1 : 0)
+  const page = (id) => { const p = allPages()[id]; return { name: p.title, meta: p.meta?.() ?? "", act: `page-${id}`, label: "Open" } }
   const trashed = Object.keys(trash).length
-  const takeout = allPages().takeout
-  return [
+  const sections = [
     { title: "Drive", rows: [
       { name: location.host + BASE, meta: `${pretty(Object.values(owned).reduce((n, e) => n + (e.size || 0), 0))} · ${N(Object.keys(owned).length)} files`, act: "logout", label: "Log out" },
-      ...(folders ? [{ name: "Backup", meta: `${folders} folder${folders === 1 ? "" : "s"}${backup.at ? ` · ${backup.left ? `${N(backup.left)} left` : "up to date"}` : ""}`, act: "backup", label: "Back up" }] : []),
-      ...(photos ? [{ name: "Free up", meta: backup.at ? `${N(backup.total - backup.left)} photos on the drive` : "Backed-up photos leave the phone", act: "freeup", label: "Free up" }] : []),
     ] },
-    { title: "More", rows: ["members", "devices", "shares", "activity"].map(page).filter(Boolean) },
+    { title: "More", rows: Object.keys(allPages()).filter((id) => !own[id]).map(page) },
     { title: "Advanced", rows: [
-      ...(isShell ? [
-        { name: "Sync folders", meta: trees.length ? trees.map((t) => t.name).join(", ") : "A folder mirrored into the drive", act: "sync-folder", label: "Add" },
-        { name: "Background backup", meta: bgOn ? "On · charger, app closed" : "Off · app open only", act: "background", label: bgOn ? "Turn off" : "Turn on" },
-      ] : []),
-      ...(photos ? [{ name: "Free up frequency", meta: "Monthly · photos older than 30 days" }] : []),
       { name: "Cache", meta: cacheText(), id: "cache", act: "clear-data", label: "Clear" },
       { name: "Trash", meta: trashed ? `${N(trashed)} item${trashed === 1 ? "" : "s"} · 30 days` : "Empty", act: trashed ? "empty-trash" : "", label: "Empty trash" },
-      ...(takeout ? [{ name: "Takeout", meta: takeout.meta(), act: "takeout-pick", label: "Import zip" }] : []),
-    ] },
-    ...contributions("settings"),
-    { title: "Debug", wrap: true, rows: [
-      { name: "Metrics", meta: loadText(Date.now() - reportAt < 5000 ? report : null), id: "load" },
-      { name: "Timings", meta: catchupText(), id: "catchup" },
-      { name: "Crashes", meta: crashesText(Date.now() - reportAt < 5000 ? report : null), id: "crashes", act: "page-crashes", label: "Open" },
     ] },
   ]
+  for (const s of contributions("settings").flat()) {
+    const at = sections.find((x) => x.title === s.title)
+    if (at) at.rows.push(...s.rows); else sections.push(s)
+  }
+  sections.push({ title: "Debug", wrap: true, rows: [
+    { name: "Metrics", meta: loadText(Date.now() - reportAt < 5000 ? report : null), id: "load" },
+    { name: "Timings", meta: catchupText(), id: "catchup" },
+    { name: "Crashes", meta: crashesText(Date.now() - reportAt < 5000 ? report : null), id: "crashes", act: "page-crashes", label: "Open" },
+  ] })
+  return sections
 }
 
 function paintSettings(main) {
@@ -151,7 +144,9 @@ function paintSettings(main) {
     page.fill?.(main)
     return
   }
+  const top = main.querySelector(".view")?.scrollTop || 0 // a repaint while the rows count along stays where it was
   main.innerHTML = `<div class="view settings">${model().map(section).join("")}</div>`
+  main.querySelector(".view").scrollTop = top
   navigator.storage?.estimate?.().then((est) => { storage = est?.usage || 0; const el = main.querySelector("#cache"); if (el) el.textContent = cacheText() }).catch(() => {})
   if (Date.now() - reportAt >= 5000) readReport().then(() => { const load = main.querySelector("#load"), cr = main.querySelector("#crashes"); if (load) load.textContent = loadText(report); if (cr) cr.textContent = crashesText(report) })
 }
