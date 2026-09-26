@@ -294,3 +294,31 @@ test("the same drive on a WebDAV store: login, put, get, ls, rm through the auth
     expect([keys.some((k) => k.startsWith("o/")), keys.some((k) => k.startsWith("j/")), keys.includes(".auth/state.json")]).toEqual([true, true, true])
   } finally { server.kill(); box.stop(true); for (const d of [cfg2, cache2]) rmSync(d, { recursive: true, force: true }) }
 })
+
+// `past mount`: the drive as a volume, through macOS's own WebDAV client (mount_webdav) — the one that will be picky
+// about HEAD, Range, LOCK and content-length. A real mount in a temp dir; Ctrl-C (SIGINT) unmounts and cleans up.
+test.skipIf(process.platform !== "darwin")("mount: Finder's client lists, reads and writes the drive; SIGINT unmounts", async () => {
+  const server = Bun.spawn([...PAST, "serve"], { cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
+  while (true) { try { if ((await fetch(`${origin}/health`)).ok) break } catch {} }
+  const at = mkdtempSync(join(tmpdir(), "past-vol-"))
+  writeFileSync(join(work, "vol.txt"), "through the volume")
+  expect(await past("put", "vol.txt", "vol/vol.txt")).toMatchObject({ exit: 0 })
+  const m = Bun.spawn([...PAST, "mount", at], { cwd: work, env: { ...process.env, XDG_CONFIG_HOME: cfg, XDG_CACHE_HOME: cache }, stdout: "pipe", stderr: "pipe" })
+  try {
+    let said = ""
+    for await (const chunk of m.stdout) { said += new TextDecoder().decode(chunk); if (said.includes("mounted at")) break }
+    expect(said).toContain(`mounted at ${at}`)
+    expect(readdirSync(join(at, "vol"))).toEqual(["vol.txt"])
+    expect(readFileSync(join(at, "vol", "vol.txt"), "utf8")).toBe("through the volume")
+    writeFileSync(join(at, "vol", "from-finder.txt"), "saved in Finder")
+    expect((await past("ls", "vol")).out.split("\n").map((l) => l.trim().split(/\s{2,}/).pop())).toEqual(["from-finder.txt", "vol.txt"])
+    expect((await past("get", "vol/from-finder.txt", join(work, "from-finder.txt"))).exit).toBe(0)
+    expect(readFileSync(join(work, "from-finder.txt"), "utf8")).toBe("saved in Finder")
+  } finally {
+    m.kill("SIGINT")
+    await m.exited
+    server.kill()
+    expect(existsSync(join(at, "vol"))).toBe(false) // unmounted: the mount point is an empty dir again
+    rmSync(at, { recursive: true, force: true })
+  }
+}, 30_000)
