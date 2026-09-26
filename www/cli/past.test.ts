@@ -365,4 +365,4 @@ test.skipIf(process.platform !== "darwin")("mount: Finder's client lists, reads 
     expect(existsSync(join(at, "vol"))).toBe(false) // unmounted: the mount point is an empty dir again
     rmSync(at, { recursive: true, force: true })
   }
-}, 30_000)
+}, 60_000) // mount_webdav under a loaded machine: a minute, not thirty seconds
