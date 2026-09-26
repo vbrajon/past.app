@@ -260,39 +260,52 @@ export async function importTakeout(drv, plan, { items = plan.items, parallel = 
   let done = 0, bytes = 0, restored = 0, same = 0, linked = 0
   const t0 = Date.now()
   const step = (name) => { done++; onProgress({ done, total: items.length, bytes, errors, name }) }
-  const run = async (it) => {
+  // A dropped connection (a socket closed under a long upload, the drive's breaker saying "offline", a busy host) is
+  // the network's, not the item's: it is tried again, twice, after a pause every lane shares — sixteen lanes failing
+  // one item each through the same outage would be sixteen items lost to it. Anything else (a bad entry, a refused
+  // path) is an error at once; a gone session is fatal for the run.
+  const NETWORK = /socket|offline|network|ECONN|EPIPE|ETIMEDOUT|timed? ?out|fetch failed|429|502|503|504/i
+  let calm = Promise.resolve()
+  const breathe = (ms) => { calm = calm.then(() => new Promise((r) => setTimeout(r, ms))); return calm }
+  const once = async (it) => {
     const { blob, e, path } = it
-    try {
-      if (it.restore) {
-        const { at, ...old } = it.restore.e
-        const rec = { op: "put", id: it.restore.id, ...old }
-        await drv.journal(rec)
-        byPath.set(path, rec)
-        if (it.src) sources.set(it.src, rec)
-        restored++
-      } else if (it.twins && await hashStream(drv, await zipStream(blob, e)).then((h) => (it.twin = it.twins.find((t) => t.h === h)))) {
-        if (it.src) sources.set(it.src, it.twin) // the bytes are on the drive under another name: nothing to upload
-        same++
-      } else {
-        const s = it.meta ? null : it.key && sidecar(it)
-        const meta = it.meta ?? (s ? await sidecarMeta(s.blob, s.e) : {})
-        const id = drv.randId()
-        let src = await zipStream(blob, e), th = null
-        if (thumb && MEDIA.test(path)) { const [a, b] = src.tee(); src = a; th = thumb(id, path, b).catch(() => null) }
-        const { size, k, h } = await putStream(drv, `/o/${id}`, src)
-        const old = byPath.get(path)
-        if (old) await drv.journal({ op: "rm", id: old.id })
-        const rec = { op: "put", id, o: id, path, size, h, mtime: meta.t ?? e.mtime, k, by: drv.deviceId(), ...meta, ...(await th) }
-        await drv.journal(rec)
-        byPath.set(path, rec)
-        if (it.src) sources.set(it.src, rec)
-        bytes += size
-      }
-    } catch (err) {
-      if (err.fatal) throw err // the source is gone (an expired session): 20 000 items failing one by one is not a result
-      errors.push(`${e.name}: ${err.message}`)
+    if (it.restore) {
+      const { at, ...old } = it.restore.e
+      const rec = { op: "put", id: it.restore.id, ...old }
+      await drv.journal(rec)
+      byPath.set(path, rec)
+      if (it.src) sources.set(it.src, rec)
+      restored++
+    } else if (it.twins && await hashStream(drv, await zipStream(blob, e)).then((h) => (it.twin = it.twins.find((t) => t.h === h)))) {
+      if (it.src) sources.set(it.src, it.twin) // the bytes are on the drive under another name: nothing to upload
+      same++
+    } else {
+      const s = it.meta ? null : it.key && sidecar(it)
+      const meta = it.meta ?? (s ? await sidecarMeta(s.blob, s.e) : {})
+      const id = drv.randId()
+      let src = await zipStream(blob, e), th = null
+      if (thumb && MEDIA.test(path)) { const [a, b] = src.tee(); src = a; th = thumb(id, path, b).catch(() => null) }
+      const { size, k, h } = await putStream(drv, `/o/${id}`, src)
+      const old = byPath.get(path)
+      if (old) await drv.journal({ op: "rm", id: old.id })
+      const rec = { op: "put", id, o: id, path, size, h, mtime: meta.t ?? e.mtime, k, by: drv.deviceId(), ...meta, ...(await th) }
+      await drv.journal(rec)
+      byPath.set(path, rec)
+      if (it.src) sources.set(it.src, rec)
+      bytes += size
     }
-    step(e.name)
+  }
+  const run = async (it) => {
+    for (let tries = 0; ; tries++) {
+      try { await calm; await once(it); break }
+      catch (err) {
+        if (err.fatal) throw err // the source is gone (an expired session): 20 000 items failing one by one is not a result
+        if (tries < 2 && NETWORK.test(err.message ?? "")) { await breathe(5000 * (tries + 1)); continue }
+        errors.push(`${it.e.name}: ${err.message}`)
+        break
+      }
+    }
+    step(it.e.name)
   }
   let bundled = 0
   const bundles = putBundles(drv, plan, onBundle).then((n) => { bundled = n }, (err) => { errors.push(`sidecars: ${err.message}`) })
