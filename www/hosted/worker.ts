@@ -4,7 +4,7 @@
 // this device's drive. Every other host under the apex is an alias:
 // `drive.<APEX>/<h>` → `/<h>`, `photos.<APEX>/<h>` → `/<h>/photos`.
 // `fleet.<APEX>` is the operator surface (fleet.ts).
-import { checkPath, cors, createObjects, isPage, listing, wellKnown, type Objects } from "../server/authz"
+import { checkPath, cors, createObjects, isPage, wellKnown, type Objects } from "../server/authz"
 import { webdavStore } from "../server/webdav"
 import type { BlobStore } from "../server/store"
 import { Authz, handleOf, type Env } from "./account"
@@ -59,13 +59,13 @@ async function objectFetch(env: Env, req: Request, handle: string, inner: URL): 
   return cors(res)
 }
 
-// The two API calls that repeat without bound: `/sign`, one cap per object in a gallery, and
-// `/ls`, which every visible tab asks for every 15 s to converge the journal. One Durable Object
-// request each was the whole daily budget. The worker holds the placement and the cap key
-// already (`plane`), so it answers both itself and asks the DO only to vouch for the bearer:
-// once per token per isolate per VOUCH_MS. Writes, `Share` tokens and bearers this isolate has
-// not seen still go to the DO, so the read-only gate on an ended subscription, share scopes and
-// revocation all keep their word within a minute.
+// The API call that repeats without bound: `/sign`, one cap per object in a gallery. One Durable Object request
+// each was the whole daily budget. The worker holds the placement and the cap key already (`plane`), so it answers
+// signatures itself and asks the DO only to vouch for the bearer: once per token per isolate per VOUCH_MS. Listings
+// stay the DO's: a drive's o/, t/ and j/ run to 30 000 files each, and parsing that PROPFIND passes a worker's CPU
+// allowance (error 1102, measured on the journal at 32 000). Writes, `Share` tokens and bearers this isolate has
+// not seen still go to the DO, so the read-only gate on an ended subscription, share scopes and revocation all
+// keep their word within a minute.
 const vouched = new Map<string, number>()
 type SignItem = { method?: string; path?: string }
 async function readOnlySigns(req: Request, url: URL): Promise<SignItem[] | null> {
@@ -80,18 +80,15 @@ async function readOnlySigns(req: Request, url: URL): Promise<SignItem[] | null>
 async function readOnlyApi(env: Env, fwd: Request, inner: URL, handle: string, rest: string): Promise<Response> {
   const token = /^Bearer (.+)$/.exec(fwd.headers.get("authorization") ?? "")?.[1]
   const signs = rest === "/sign" ? await readOnlySigns(fwd.clone(), inner) : null
-  // Not the journal's listing: an import leaves tens of thousands of records there until retention folds them, and
-  // parsing that PROPFIND passes a worker's CPU allowance (error 1102, measured at 32 000). The DO's does not.
-  const mine = token && (signs || (rest === "/ls" && fwd.method === "GET" && inner.searchParams.get("prefix") !== "/j"))
+  const mine = token && signs
   const seat = `${handle}\n${token}`
   if (mine && (vouched.get(seat) ?? 0) > Date.now()) {
     const p = await plane(env, handle)
     if (p) {
       try {
-        if (!signs) return Response.json(await listing(p.store, inner.searchParams.get("prefix") ?? "/", inner.searchParams.get("after")))
         const urls = signs.map((it) => p.objects.mint("GET", checkPath(it.path ?? null).slice(1)))
         return Response.json(fwd.method === "GET" ? { url: urls[0] } : { urls })
-      } catch { vouched.delete(seat) } // a bad path, a busy box: let the DO word the answer
+      } catch { vouched.delete(seat) } // a bad path: let the DO word the answer
     }
   }
   const res = await env.AUTHZ.get(env.AUTHZ.idFromName(handle)).fetch(fwd)

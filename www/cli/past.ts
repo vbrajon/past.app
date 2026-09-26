@@ -138,7 +138,7 @@ async function open(): Promise<State> {
   // The same rule as the page: compact when the delta grew, at least once a day. Every device keeps the drive healthy.
   const today = new Date().toISOString().slice(0, 10)
   if (!res.hadIndex || res.delta >= 50 || res.maintAt !== today) {
-    await drive.compact({ entries: res.entries, tomb: res.tomb, shares: res.shares, trash: res.trash, devices: res.devices, maintAt: res.maintAt }, res.version).catch(() => {})
+    await drive.compact({ entries: res.entries, tomb: res.tomb, shares: res.shares, trash: res.trash, devices: res.devices, maintAt: res.maintAt }, res.version).catch((e) => console.error(`compaction: ${e.message} — the drive works, its journal just grows until a pass gets through`))
   }
   // This computer's row, once, again when its hostname changed; the name the owner gave it on the page stays. A drive
   // that refuses the write (the public demo, a read-only code) is still one to list and read: say so, carry on.
@@ -341,11 +341,11 @@ async function mintLacking(lacking: (Entry & { id: string })[]) {
   const bytes = lacking.reduce((s, e) => s + e.size, 0)
   say(`→ thumbnails · ${lacking.length} media on the drive without one · ${pretty(bytes)} to read from the store`)
   const live = process.stdout.isTTY, t0 = Date.now()
-  let done = 0, made = 0, read = 0, said = 0, meta: Record<string, { ph: string; tk: string }> = {}
+  let done = 0, made = 0, gone = 0, read = 0, said = 0, meta: Record<string, { ph: string; tk: string }> = {}
   const flush = async () => { const m = meta; meta = {}; if (Object.keys(m).length) await drive.journal({ op: "meta", m }) }
   await parallel(lacking, 4, async (e) => {
     const r = await fetch(await drive.url("GET", `/o/${e.o}`))
-    if (r.status === 404 || !r.body) { done++; return } // a ghost: no bytes, no tile, the next one still runs
+    if (r.status === 404 || !r.body) { done++; gone++; return } // a ghost: an entry whose bytes are not on the store — `past fsck` names them
     if (!r.ok) throw Object.assign(new Error(`GET o/${e.o}: ${r.status}`), { status: 502 })
     const t = await mintThumb(e.o, e.path, await decryptStream(r.body, await rawKey(e), e.size))
     if (t) { meta[e.id] = t; made++ }
@@ -357,7 +357,7 @@ async function mintLacking(lacking: (Entry & { id: string })[]) {
     else if (Date.now() - said > 60_000) { said = Date.now(); say(line) }
   })
   await flush()
-  say(`${live ? "\n" : ""}✓ thumbnails done · ${made} made${done - made ? ` · ${done - made} this machine could not make` : ""} in ${clock((Date.now() - t0) / 1000)}`)
+  say(`${live ? "\n" : ""}✓ thumbnails done · ${made} made${done - made - gone ? ` · ${done - made - gone} this machine could not make` : ""}${gone ? ` · ${gone} whose bytes are gone from the store (past fsck)` : ""} in ${clock((Date.now() - t0) / 1000)}`)
 }
 // The uplink, in bytes per second: four 2 MB objects PUT to the store at once and deleted, timed — one stream alone
 // measures latency, not the link (2 MB alone said 3.5 MB/s on a line that then carried 37). Whole bodies with their

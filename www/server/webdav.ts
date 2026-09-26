@@ -110,7 +110,7 @@ export function webdavStore(opts: {
       const path = relKey(raw)
       if (!path || path === dir) continue
       if (prefix && path !== target && !path.startsWith(prefix)) continue
-      if (/<[\w.-]*:?collection\b/i.test(block)) { dirs.push(path); continue }
+      if (/<[\w.-]*:?collection\b/i.test(block)) { if (!path.split("/").pop()!.startsWith(".")) dirs.push(path); continue } // a dot directory (o/.p/, .auth/) is hidden from every listing: never walked, one PROPFIND per part folder would be thousands
       files.push({
         key: path,
         size: Number(block.match(/<[\w.-]*:?getcontentlength[^>]*>([^<]+)/i)?.[1] ?? 0),

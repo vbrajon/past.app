@@ -916,6 +916,10 @@ export const drive = {
   //   devices  id → { model, cred?, name?, seen }: every device that ever wrote, its passkey, the name the owner gave it,
   //            the ms of its last put. `by` on a put is this id: stable across renames, unique without coordination.
   RETENTION: 30 * 864e5,
+  // The journal is kept whole for a week: Activity reads it, and a moment within these days is exact. Before that a
+  // day's snapshot stands for the day — history is by the day there — and the records under it go: an import leaves
+  // tens of thousands, and every listing of j/ carries them until they do.
+  JOURNAL_DAYS: 7,
   // One more name for the same bytes: a put reusing another entry's object, keys, thumb and EXIF.
   linkRec(src, path, mtime = src.mtime) {
     const { op, id, at, path: _p, mtime: _m, ...fields } = src
@@ -1104,7 +1108,8 @@ export const drive = {
   },
   // Retention, once a day, all idempotent (two devices may race, deletes are 404-safe):
   //   snapshots  x/<day> older than RETENTION go — except the newest, history must stay anchored
-  //   journal    records up to the oldest kept snapshot's version go: that snapshot holds them
+  //   journal    records up to the version of the newest snapshot older than JOURNAL_DAYS go: that snapshot holds
+  //              them, and the days before it are read from their own snapshots
   //   objects    o/ and t/ nobody references (live or trash), older than RETENTION, go — bytes die
   //              here or in purge, nowhere else; the age guard spares an upload whose record we lack
   async maintain(index) {
@@ -1112,9 +1117,10 @@ export const drive = {
     const days = (await this.ls("/x")).map((o) => o.path.slice(3)).sort()
     const kept = days.filter((d, i) => i === days.length - 1 || Date.parse(d) + 864e5 > now - this.RETENTION)
     await each(days.filter((d) => !kept.includes(d)), (d) => this.rm(`/x/${d}`))
-    const oldest = json.dec(await gunzip(await this.get(`/x/${kept[0]}`)))
+    const anchor = kept.filter((d) => Date.parse(d) + 864e5 <= now - this.JOURNAL_DAYS * 864e5).at(-1) ?? kept[0]
+    const oldest = json.dec(await gunzip(await this.get(`/x/${anchor}`)))
     if (oldest.version) {
-      const folded = (await this.ls("/j")).map((o) => o.path.slice(3)).filter((k) => k <= oldest.version).sort().slice(0, 2000)
+      const folded = (await this.ls("/j")).map((o) => o.path.slice(3)).filter((k) => k <= oldest.version).sort().slice(0, 20000)
       await each(folded, (k) => this.rm(`/j/${k}`))
     }
     const live = new Set([...Object.values(index.entries), ...Object.values(index.trash)].map((e) => e.o))
