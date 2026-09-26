@@ -25,7 +25,7 @@ async function waitHealth(port: number, proc: Child) {
   return await Promise.race([health, died])
 }
 
-function spawnServer(opts: { port: number; driveRoot: string }) {
+function spawnServer(opts: { port: number; driveRoot: string; tls?: { cert: string; key: string } }) {
   const proc = Bun.spawn([...PAST, "serve"], {
     cwd: ROOT,
     env: {
@@ -33,8 +33,8 @@ function spawnServer(opts: { port: number; driveRoot: string }) {
       STORE: "fs",
       DRIVE_ROOT: opts.driveRoot,
       PORT: String(opts.port),
-      TLS_CERT: "",
-      TLS_KEY: "",
+      TLS_CERT: opts.tls?.cert ?? "",
+      TLS_KEY: opts.tls?.key ?? "",
     },
     stdout: "ignore",
     stderr: "ignore",
@@ -344,4 +344,21 @@ test("past serve hands out the app, never its source, config or tests; a design 
   // Any app URL is the app's page; a design page under its own folder is that folder's index, never the app's.
   const script = async (p: string) => (await (await fetch(`http://127.0.0.1:${port}${p}`)).text()).match(/<script[^>]*src="([^"]+)"/)?.[1]
   expect([await script("/photos/2025"), await script("/design/deck/")]).toEqual(["app.js", "../board/board.js"])
+})
+
+// TLS_CERT/TLS_KEY: the same server over https (WebAuthn wants it on any host but localhost). A self-signed pair made here.
+test("past serve with TLS_CERT/TLS_KEY answers over https, page and API alike", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "drive-authz-tls-"))
+  const cert = join(dir, "cert.pem"), key = join(dir, "key.pem")
+  expect(Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", key, "-out", cert, "-subj", "/CN=localhost", "-days", "1"], { stdout: "ignore", stderr: "ignore" }).exitCode).toBe(0)
+  const port = freePort()
+  const proc = spawnServer({ port, driveRoot: dir, tls: { cert, key } })
+  const https = (p: string) => fetch(`https://127.0.0.1:${port}${p}`, { tls: { rejectUnauthorized: false } })
+  const health = await Promise.race([
+    (async () => { while (true) { try { const r = await https("/health"); if (r.ok) return r.json() } catch {} } })(),
+    proc.exited.then((code) => { throw new Error(`server exited ${code} before https health`) }),
+  ])
+  expect(health).toEqual({ ok: true, creds: 0, recovery: false, store: "fs" })
+  const app = await https("/app.js")
+  expect([app.status, app.headers.get("content-type"), (await app.text()).startsWith("import")]).toEqual([200, "text/javascript; charset=utf-8", true])
 })

@@ -350,6 +350,11 @@ test("share: reader follows a prefix share until revoke", async () => {
     expect(then.entries[a]).toMatchObject({ path: "/trip/a.txt" })
     expect(then.trash).toEqual({})
     await expect(drive.stateAt(Date.parse("2020-06-01"))).rejects.toThrow("no history that far back")
+    // A move is history too — a folder's at that: before it the old paths, after it the new, the same objects.
+    const tMv = Date.now()
+    await Bun.sleep(2) // journal keys are wall-clock ms: the move must land on a later tick than `tMv`, or it is "at" it
+    await drive.journal({ op: "mv", from: "/trip", to: "/moved" })
+    expect([(await drive.stateAt(tMv)).entries[b].path, (await drive.stateAt(Date.now())).entries[b].path]).toEqual(["/trip/sub/b.txt", "/moved/sub/b.txt"])
 
     // Purge: out of the trash for good, bytes gone now — except an object another entry still names.
     const twin = drive.randId()

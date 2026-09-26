@@ -414,12 +414,13 @@ async function fromBrowser(which: string, profile: string, at = "") {
   // How fresh the short-lived half is — from the rows, not the file's mtime, which lags a live session by however
   // long SQLite leaves the write in its journal. Google rewrites SIDCC on every page load of a signed-in account,
   // so the newest row is when that account was last used. A pair hours old is the one thing that makes the rest of
-  // this run fail, so it is said before anything depends on it. (WebKit epoch: microseconds since 1601.)
-  const newest = cookies.prepare("select max(last_update_utc) m from cookies where host_key like '%google.com'").get() as { m: number | null } | undefined
+  // this run fail, so it is said before anything depends on it. (WebKit epoch: microseconds since 1601 — past 2^53, which
+  // node:sqlite refuses to hand over as a number: SQLite divides to milliseconds first.)
+  const newest = cookies.prepare("select max(last_update_utc) / 1000 m from cookies where host_key like '%google.com'").get() as { m: number | null } | undefined
   const last = newest?.m ?? 0
   cookies.close(); history.close()
   if (!jar["__Secure-1PSID"]) throw new Error(`no Google session in ${which} (${profile}): sign in to Google there first`)
-  const mins = Math.round((Date.now() - (last / 1e3 - 11644473600e3)) / 60_000)
+  const mins = Math.round((Date.now() - (last - 11644473600e3)) / 60_000)
   if (!quiet) { quiet = true; say(`${which} (${profile}) · ${Object.keys(jar).length} google.com cookies, last used ${mins < 60 ? `${mins} min` : `${Math.round(mins / 60)} h`} ago${mins > 60 ? " — too old to work: that window must be reopened, or its cookies never reach the disk" : ""}`) }
   return { jar, url: click }
 }
