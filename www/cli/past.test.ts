@@ -1,4 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
+import { createCipheriv, createHash, pbkdf2Sync } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
@@ -169,7 +171,9 @@ test("import takeout: local zip photos first, then the export read by range, new
     writeFileSync(join(d2, "Takeout/Google Photos/Vacances/b.jpg"), newer) // the same photo in an album: a name, not a copy
     expect(Bun.spawnSync(["zip", "-r", "-q", "part.zip", "Takeout"], { cwd: d2 }).exitCode).toBe(0)
     const parts = [zip, join(d2, "part.zip")]
+    let cookie = "" // what the browser's profile sent to the export host, below
     const files = Bun.serve({ port: 0, fetch(req) {
+      cookie = req.headers.get("cookie") ?? ""
       const url = new URL(req.url), i = Number(url.searchParams.get("i")), name = basename(url.pathname)
       if (!parts[i] || name !== `takeout-${String(i + 1).padStart(3, "0")}.zip`) return new Response(null, { status: 500 })
       const f = Bun.file(parts[i]!), m = req.headers.get("range")!.match(/^bytes=(\d+)-(\d*)$/)!
@@ -179,9 +183,32 @@ test("import takeout: local zip photos first, then the export read by range, new
     const at = join(work, "session.json")
     writeFileSync(at, JSON.stringify({ url: `http://127.0.0.1:${files.port}/download/takeout-001.zip?j=x&i=0&user=7`, jar: { "__Secure-1PSID": "s" } }))
     const run = await past("import", "--takeout", "--session", at)
-    files.stop()
     expect(run.exit).toBe(0)
     expect(run.out).toContain("2 parts")
+    // The session from a Chromium profile on the disk, as `--takeout <browser> <profile>` reads one: the Cookies and History
+    // SQLite files, values AES-128-CBC under the key Chromium documents for `--password-store=basic` (this fake browser has
+    // no Keychain item, so that is the key), Chromium ≥ 130's domain hash in front of the value, the click in the download
+    // chain, the session's age from the rows. `--url` names the local host in place of Google's; the jar must reach it.
+    const profile = join(dir, "Fake-Browser", "Default")
+    mkdirSync(profile, { recursive: true })
+    const key = pbkdf2Sync("peanuts", "saltysalt", 1003, 16, "sha1")
+    const seal = (host: string, value: string) => { const c = createCipheriv("aes-128-cbc", key, Buffer.alloc(16, " ")); return Buffer.concat([Buffer.from("v10"), c.update(Buffer.concat([createHash("sha256").update(host).digest(), Buffer.from(value)])), c.final()]) }
+    const cookies = new Database(join(profile, "Cookies"))
+    cookies.run("create table cookies (host_key text, name text, encrypted_value blob, last_update_utc integer)")
+    const nowWebKit = (Date.now() + 11644473600e3) * 1e3
+    cookies.run("insert into cookies values (?, ?, ?, ?)", [".google.com", "__Secure-1PSID", seal(".google.com", "from-profile"), nowWebKit])
+    cookies.run("insert into cookies values (?, ?, ?, ?)", [".google.com", "SIDCC", seal(".google.com", "also"), nowWebKit])
+    cookies.run("insert into cookies values (?, ?, ?, ?)", [".example.com", "other", seal(".example.com", "no"), nowWebKit])
+    cookies.close()
+    const history = new Database(join(profile, "History"))
+    history.run("create table downloads_url_chains (id integer, url text)")
+    history.run("insert into downloads_url_chains values (1, 'https://takeout-download.usercontent.google.com/download/takeout-001.zip?j=x&i=0&user=7')")
+    history.close()
+    const fromProfile = await past("import", "--takeout", join(dir, "Fake-Browser"), "Default", "--url", `http://127.0.0.1:${files.port}/download/takeout-001.zip?j=x&i=0&user=7`, "--plan")
+    files.stop()
+    expect([fromProfile.exit, fromProfile.err]).toEqual([0, expect.stringContaining("2 google.com cookies, last used 0 min ago")])
+    expect(cookie).toContain("__Secure-1PSID=from-profile")
+    expect(cookie).not.toContain("other")
     expect(run.out).toContain("5 items in the export · 2 already on the drive") // b.jpg, its album entry and the video; a.jpg and doc are there
     expect(run.out.indexOf("→ photos")).toBeLessThan(run.out.indexOf("→ videos")) // 2024's photo before 2023's video
     // Album entries are the last phase and cost nothing; the phase that precedes them is closed, and so are they.
@@ -218,4 +245,52 @@ test("sync never writes outside its folder, whatever a drive path says", async (
     const run = await past("sync", mirror)
     expect({ exit: run.exit, escaped: existsSync(join(work, "escape.txt")), said: run.err.includes("/a/../../escape.txt") }).toEqual({ exit: 0, escaped: false, said: true })
   } finally { server.kill() }
+})
+
+// STORE=webdav: the same drive on a WebDAV host (a Storage Box), the authorizer pumping every object through it. The host
+// is this test's, in memory, answering what webdav.ts asks of one: MKCOL, PUT, GET with a Range, DELETE, PROPFIND Depth 1.
+test("the same drive on a WebDAV store: login, put, get, ls, rm through the authorizer", async () => {
+  const dav = new Map<string, Uint8Array>()
+  const box = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+    const p = decodeURIComponent(new URL(req.url).pathname).replace(/^\/|\/$/g, "")
+    if (req.method === "MKCOL") return new Response(null, { status: 201 })
+    if (req.method === "PUT") { dav.set(p, new Uint8Array(await req.arrayBuffer())); return new Response(null, { status: 201 }) }
+    if (req.method === "DELETE") return new Response(null, { status: dav.delete(p) ? 204 : 404 })
+    if (req.method === "GET") {
+      const b = dav.get(p)
+      if (!b) return new Response(null, { status: 404 })
+      const m = req.headers.get("range")?.match(/^bytes=(\d+)-(\d+)$/)
+      if (!m) return new Response(b)
+      const a = Number(m[1]), z = Math.min(Number(m[2]), b.length - 1)
+      return new Response(b.slice(a, z + 1), { status: 206, headers: { "content-range": `bytes ${a}-${z}/${b.length}` } })
+    }
+    if (req.method !== "PROPFIND") return new Response(null, { status: 405 })
+    const prefix = p ? `${p}/` : ""
+    const dirs = new Set<string>(), files: string[] = []
+    for (const k of dav.keys()) { if (!k.startsWith(prefix)) continue; const i = k.indexOf("/", prefix.length); i < 0 ? files.push(k) : dirs.add(k.slice(0, i)) }
+    if (p && !files.length && !dirs.size) return new Response(null, { status: 404 })
+    const one = (href: string, dir: boolean, size = 0) => `<D:response><D:href>/${href}${dir ? "/" : ""}</D:href><D:propstat><D:prop>${dir ? "<D:resourcetype><D:collection/></D:resourcetype>" : `<D:resourcetype/><D:getcontentlength>${size}</D:getcontentlength><D:getlastmodified>${new Date().toUTCString()}</D:getlastmodified>`}</D:prop></D:propstat></D:response>`
+    return new Response(`<?xml version="1.0"?><D:multistatus xmlns:D="DAV:">${one(p, true)}${[...dirs].map((d) => one(d, true)).join("")}${files.map((f) => one(f, false, dav.get(f)!.length)).join("")}</D:multistatus>`, { status: 207, headers: { "content-type": "application/xml" } })
+  } })
+  dav.set(".auth/state.json", new TextEncoder().encode(JSON.stringify({ recovery: { pub: "", envelope, proof, label: "recovery", counter: 0, at: 0 } })))
+  const p2 = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() }), port2 = p2.port
+  p2.stop(true)
+  const cfg2 = mkdtempSync(join(tmpdir(), "past-cfg-dav-")), cache2 = mkdtempSync(join(tmpdir(), "past-cache-dav-"))
+  const server = Bun.spawn([...PAST, "serve"], { cwd: ROOT, env: { ...process.env, STORE: "webdav", WEBDAV_URL: `http://127.0.0.1:${box.port}/`, WEBDAV_USER: "u", WEBDAV_PASS: "p", PORT: String(port2), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
+  const run = async (...args: string[]) => { const c = Bun.spawn([...PAST, ...args], { cwd: work, env: { ...process.env, XDG_CONFIG_HOME: cfg2, XDG_CACHE_HOME: cache2 }, stdout: "pipe", stderr: "pipe" }); const [out, err] = await Promise.all([new Response(c.stdout).text(), new Response(c.stderr).text()]); return { out: out.trim(), err: err.trim(), exit: await c.exited } }
+  try {
+    let health = null
+    while (!health) { try { const r = await fetch(`http://127.0.0.1:${port2}/health`); if (r.ok) health = await r.json() } catch {} }
+    expect(health).toMatchObject({ ok: true, store: "webdav" })
+    expect((await run("login", `http://127.0.0.1:${port2}`, code)).exit).toBe(0)
+    writeFileSync(join(work, "box.txt"), "kept on the box")
+    expect((await run("put", "box.txt", "trip/box.txt")).out).toBe("15 B  /trip/box.txt")
+    expect((await run("ls", "trip")).out.trim()).toBe("15 B  box.txt")
+    expect((await run("get", "trip/box.txt", join(work, "box-back.txt"))).exit).toBe(0)
+    expect(readFileSync(join(work, "box-back.txt"), "utf8")).toBe("kept on the box")
+    expect((await run("rm", "trip/box.txt")).exit).toBe(0)
+    expect((await run("trash")).out).toContain("box.txt")
+    const keys = [...dav.keys()].sort()
+    expect([keys.some((k) => k.startsWith("o/")), keys.some((k) => k.startsWith("j/")), keys.includes(".auth/state.json")]).toEqual([true, true, true])
+  } finally { server.kill(); box.stop(true); for (const d of [cfg2, cache2]) rmSync(d, { recursive: true, force: true }) }
 })
