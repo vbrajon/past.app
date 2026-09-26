@@ -274,37 +274,35 @@ async function peek(res: Response): Promise<{ manifest: Manifest } | { body: Rea
     cancel() { reader.cancel().catch(() => {}) },
   }) }
 }
-// Bytes [start, end] of a parted object, part by part. Range the part when the store can.
+// Bytes [start, end] of a parted object, part by part. Range the part when the store can. One chunk per pull: the
+// reader sets the pace. A whole part pushed in one pull queued up to 64 MB in the worker behind a slow reader
+// (ffmpeg, a disk, a video playing) and Cloudflare killed it for CPU mid-object — a body that just ended short.
 function assemble(store: BlobStore, key: string, m: Manifest, start: number, end: number): ReadableStream<Uint8Array> {
   const first = Math.floor(start / m.psize), last = Math.floor(end / m.psize)
-  let i = first
+  let i = first, reader: ReadableStreamDefaultReader<Uint8Array> | null = null, ranged = false, at = 0, from = 0, to = 0
   return new ReadableStream({
     async pull(c) {
-      if (i > last) return c.close()
-      const from = i === first ? start - i * m.psize : 0, to = i === last ? end - i * m.psize : m.psize - 1
-      const r = await store.get(partKey(key, i + 1), { start: from, end: to })
-      if (!r.ok || !r.body) { c.error(new Error(`part ${i + 1} of ${key}: ${r.status}`)); return }
-      const reader = r.body.getReader()
-      if (r.status === 206) {
-        for (;;) {
-          const { value, done } = await reader.read()
-          if (done) break
-          if (value?.length) c.enqueue(value)
+      for (;;) {
+        if (!reader) {
+          if (i > last) return c.close()
+          from = i === first ? start - i * m.psize : 0
+          to = i === last ? end - i * m.psize : m.psize - 1
+          const r = await store.get(partKey(key, i + 1), { start: from, end: to })
+          if (!r.ok || !r.body) { c.error(new Error(`part ${i + 1} of ${key}: ${r.status}`)); return }
+          reader = r.body.getReader()
+          ranged = r.status === 206
+          at = 0
         }
-        i++
-        return
-      }
-      let at = 0
-      while (at <= to) {
+        if (!ranged && at > to) { reader.cancel().catch(() => {}); reader = null; i++; continue } // a store that ignored the range: the rest of the part is not ours
         const { value, done } = await reader.read()
-        if (done) break
+        if (done) { reader = null; i++; continue }
+        if (ranged) { if (value.length) return c.enqueue(value); continue }
         const a = Math.max(0, from - at), b = Math.min(value.length, to + 1 - at)
-        if (b > a) c.enqueue(value.subarray(a, b))
         at += value.length
+        if (b > a) return c.enqueue(value.subarray(a, b))
       }
-      reader.cancel().catch(() => {})
-      i++
     },
+    cancel() { reader?.cancel().catch(() => {}) },
   })
 }
 export function createObjects(store: BlobStore, capKey: Uint8Array): Objects {

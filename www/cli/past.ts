@@ -203,22 +203,6 @@ function rawKey(e: Entry) {
   return p
 }
 
-const FRAME = drive.CHUNK + 16
-// Sealed body → plaintext, frame by frame: the last frame is told by count, not by end of stream.
-async function decryptStream(body: ReadableStream<Uint8Array>, raw: Uint8Array, size: number) {
-  const fk = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"])
-  const chunks = Math.max(1, Math.ceil(size / drive.CHUNK))
-  let buf = new Uint8Array(0), i = 0, head = 64
-  const dec = (frame: Uint8Array, final: boolean) => crypto.subtle.decrypt({ name: "AES-GCM", iv: drive.nonce(i++, final) }, fk, frame)
-  return body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-    async transform(chunk, ctl) {
-      if (head) { const n = Math.min(head, chunk.length); head -= n; chunk = chunk.subarray(n); if (!chunk.length) return }
-      const next = new Uint8Array(buf.length + chunk.length); next.set(buf); next.set(chunk, buf.length); buf = next
-      while (i < chunks - 1 && buf.length >= FRAME) { ctl.enqueue(new Uint8Array(await dec(buf.slice(0, FRAME), false))); buf = buf.slice(FRAME) }
-    },
-    async flush(ctl) { ctl.enqueue(new Uint8Array(await dec(buf, true))) },
-  }))
-}
 
 // One file to disk, streamed: a `.part` beside it, renamed once every frame verified. A cut download leaves no half file.
 async function save(e: Entry, dest: string) {
@@ -227,7 +211,7 @@ async function save(e: Entry, dest: string) {
   const part = join(dirname(dest), `.${basename(dest)}.part`)
   const w = sink(part)
   try {
-    const reader = (await decryptStream(body, await rawKey(e), e.size)).getReader()
+    const reader = drive.decryptStream(body, await rawKey(e), e.size).getReader()
     for (let c = await reader.read(); !c.done; c = await reader.read()) w.write(c.value)
     await w.end()
     renameSync(part, dest)
@@ -347,7 +331,7 @@ async function mintLacking(lacking: (Entry & { id: string })[]) {
     const r = await fetch(await drive.url("GET", `/o/${e.o}`))
     if (r.status === 404 || !r.body) { done++; gone++; return } // a ghost: an entry whose bytes are not on the store — `past fsck` names them
     if (!r.ok) throw Object.assign(new Error(`GET o/${e.o}: ${r.status}`), { status: 502 })
-    const t = await mintThumb(e.o, e.path, await decryptStream(r.body, await rawKey(e), e.size))
+    const t = await mintThumb(e.o, e.path, drive.decryptStream(r.body, await rawKey(e), e.size))
     if (t) { meta[e.id] = t; made++ }
     done++; read += e.size
     if (Object.keys(meta).length >= 64) await flush()
@@ -934,7 +918,7 @@ async function mount(dir?: string) {
         const plain = await drive.decryptRange(raw, drive.sealedLen(e.size), from, to, (a: number, b: number) => sealedRange(e, a, b))
         return new Response(plain, { status: 206, headers: headers(e, { "content-length": String(plain.length), "content-range": `bytes ${from}-${from + plain.length - 1}/${e.size}` }) })
       }
-      return new Response(await decryptStream(await sealedStream(e), raw, e.size), { headers: headers(e, { "content-length": String(e.size) }) })
+      return new Response(drive.decryptStream(await sealedStream(e), raw, e.size), { headers: headers(e, { "content-length": String(e.size) }) })
     }
     if (method === "PUT") {
       if (!path || isDir(path)) return new Response(null, { status: 405 })
@@ -993,7 +977,7 @@ async function mount(dir?: string) {
   if (process.platform === "darwin") { // mount_webdav talks to this very server: spawn, never spawnSync
     // Finder names the sidebar Location after the URL's host. `Past` alone needs `127.0.0.1 Past` in /etc/hosts;
     // `Past.localhost` resolves on its own (macOS answers *.localhost with the loopback).
-    const host = await lookup("Past").then(() => "Past", () => "Past.localhost")
+    const host = await Promise.race([lookup("Past").then(() => "Past", () => "Past.localhost"), sleep(1500, "Past.localhost")]) // /etc/hosts answers at once; a resolver on a busy line takes seconds to say no
     if (host !== "Past") console.log("Finder shows the volume as Past.localhost; for `Past`: echo '127.0.0.1 Past' | sudo tee -a /etc/hosts")
     // /Volumes needs root on recent macOS; the mount point is a detail (Finder reaches the volume through the server),
     // so it lives in the user's temp dir and goes away with the mount when this process made it.
