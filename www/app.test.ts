@@ -195,6 +195,42 @@ test.skipIf(!CHROME)("apps: a picture lands in the gallery with its thumb, the g
   expect(await a.ev("[!!document.querySelector('.pv-pane img.blur'), document.querySelector('.pv-pane img[data-fid]').naturalWidth]")).toEqual([true, 384])
 }, 60_000)
 
+// A star is the picture's, not the name's: the viewer's toggle journals `fav` on every live entry of the object (its
+// year and an album, as a Takeout lays them out), the gallery's Favourites filter follows at once, and a reload keeps
+// it — unstarred is `false` on both, never dropped.
+test.skipIf(!CHROME)("photos: the star journals fav on every entry of the object, the gallery follows, a reload keeps it", async () => {
+  const a = await firstDevice(await serve())
+  await a.pick(await picture(a, "star.jpg"))
+  expect(await a.until(`${record("star.jpg")}.then((e) => !!e?.tk)`)).toBe(true)
+  await a.ev(`(async () => { const m = await import("/app.js"), { drive } = await import("/drive.js")
+    await drive.journal(drive.linkRec(Object.values(m.owned).find((e) => e.path.endsWith("/star.jpg")), "/Albums/Trip/star.jpg"))
+    await m.refreshDrive(); return 1 })()`)
+  const favs = `import("/app.js").then((m) => Object.values(m.owned).filter((e) => e.path.endsWith("/star.jpg")).map((e) => e.fav))`
+  const star = "document.querySelector('.lightbox [data-act=fav]')?.textContent"
+  const favourites = "(() => { document.querySelector('[data-act=search]').click(); document.querySelector('.pq').value = 'favourites'; document.querySelector('.pq').dispatchEvent(new Event('input', { bubbles: true })); return 1 })()"
+  const hits = "document.querySelectorAll('#seekpane .th[data-act=photo]').length"
+  expect(await a.ev(favs)).toEqual([null, null]) // absent (undefined comes back null over CDP)
+  await a.ev("document.querySelector('.q-row[data-path=\"/photos\"]').click(); 1")
+  expect(await a.until("!!document.querySelector('.photos .th[data-act=photo]')")).toBe(true)
+  await a.ev("document.querySelector('.photos .th[data-act=photo]').click(); 1")
+  expect(await a.until(`${star} === "☆"`)).toBe(true)
+  await a.click("fav")
+  expect(await a.until(`${favs}.then((f) => f.every((v) => v === true))`)).toBe(true)
+  expect([await a.ev(star), (await a.ev<unknown[]>(favs)).length]).toEqual(["★", 2])
+  await a.ev("document.querySelector('.lightbox [data-act=close]').click(); 1")
+  await a.ev(favourites)
+  expect(await a.until(`${hits} === 1`)).toBe(true)
+
+  await a.reload()
+  expect(await a.until(`${favs}.then((f) => f.length === 2 && f.every((v) => v === true) && !!document.querySelector('.photos .th[data-act=photo]'))`)).toBe(true)
+  await a.ev("document.querySelector('.photos .th[data-act=photo]').click(); 1")
+  expect(await a.until(`${star} === "★"`)).toBe(true)
+  await a.click("fav")
+  expect(await a.until(`${favs}.then((f) => f.every((v) => v === false))`)).toBe(true)
+  await a.reload()
+  expect(await a.until(`${favs}.then((f) => f.length === 2 && f.every((v) => v === false))`)).toBe(true)
+}, 90_000)
+
 // The core alone (no apps/ loads): a picture lands in the folder in view, nothing rides its record; Files previews it
 // from the original; a URL naming an app nobody registered is a dead address, and Files answers it.
 test.skipIf(!CHROME)("core alone: a picture lands where Files is, previews from the original; /photos falls back to Files", async () => {

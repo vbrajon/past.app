@@ -104,16 +104,28 @@ export function sidecarOf(name) {
   if (!base.includes(".")) return null
   return n ? base.replace(/(\.[^.]+)$/, `${n}$1`) : base
 }
-async function sidecarMeta(blob, e) {
-  try {
-    const j = JSON.parse(await zipText(blob, e))
-    const out = {}
-    const t = Number(j.photoTakenTime?.timestamp) * 1000
-    if (t > Date.UTC(1980, 0) && t < Date.now() + 86400e3) out.t = t
-    const g = [j.geoData, j.geoDataExif].find((g) => g && (g.latitude || g.longitude))
-    if (g) out.ll = [+g.latitude.toFixed(5), +g.longitude.toFixed(5)]
-    return out
-  } catch { return {} }
+// What a sidecar says about its photo, kept on the record: when and where it was taken (the gallery's order and
+// place), the caption, the star, who is in it, where it came from — a partner's sharing, a phone, the web — and the
+// name Google gave it when the file's differs. Only what is there: a record stays small.
+const ORIGIN = { fromPartnerSharing: "partner", mobileUpload: "phone", webUpload: "web", picasa: "picasa", driveSync: "drive", composition: "creation" }
+function metaOf(j, name) {
+  const out = {}
+  const t = Number(j.photoTakenTime?.timestamp) * 1000
+  if (t > Date.UTC(1980, 0) && t < Date.now() + 86400e3) out.t = t
+  const g = [j.geoData, j.geoDataExif].find((g) => g && (g.latitude || g.longitude))
+  if (g) out.ll = [+g.latitude.toFixed(5), +g.longitude.toFixed(5)]
+  const desc = typeof j.description === "string" ? j.description.trim() : ""
+  if (desc) out.desc = desc
+  if (j.favorited === true) out.fav = true
+  const from = Object.keys(j.googlePhotosOrigin ?? {}).map((k) => ORIGIN[k]).find(Boolean)
+  if (from) out.from = from
+  const people = (Array.isArray(j.people) ? j.people : []).map((p) => p?.name).filter((n) => typeof n === "string" && n)
+  if (people.length) out.people = people
+  if (typeof j.title === "string" && j.title && j.title !== name) out.title = j.title
+  return out
+}
+async function sidecarMeta(blob, e, name) {
+  try { return metaOf(JSON.parse(await zipText(blob, e)), name) } catch { return {} }
 }
 
 // ---- DRV1 seal from a stream, then PUT. In a browser the sealed 64 KiB chunks become Blob parts (big Blobs spill
@@ -143,6 +155,22 @@ async function hashStream(drv, stream) {
 //            An album-only file first becomes a year entry, then its link
 // The rest of the plan is what importTakeout needs to run a subset of them.
 const NOT_ALBUMS = new Set(["Trash", "Bin", "Failed Videos"])
+// name:size → the photo's year entry: how an album — or a sidecar — names its file. A year entry that landed as
+// `name (2).jpg` (two different photos of one name in one year) still answers to the plain name, and a twin to the
+// name the export gave its copy (`aka`).
+function photoIndex(list) {
+  const photos = new Map()
+  for (const e of list) {
+    for (const p of [e.path, ...(e.aka ?? [])]) {
+      if (!p.startsWith("/photos/")) continue
+      const name = p.split("/").pop()
+      if (!photos.has(`${name}:${e.size}`)) photos.set(`${name}:${e.size}`, e)
+      const plain = name.replace(/ \(\d+\)(\.[^.]+)$/, "$1")
+      if (plain !== name && !photos.has(`${plain}:${e.size}`)) photos.set(`${plain}:${e.size}`, e)
+    }
+  }
+  return photos
+}
 export async function planTakeout(drv, blobs) {
   const { entries, trash } = await drv.loadDrive()
   const byPath = new Map(Object.entries(entries).map(([id, e]) => [e.path, { id, ...e }]))
@@ -154,19 +182,7 @@ export async function planTakeout(drv, blobs) {
   // present, so a resume does not read and hash them again from Google on every run.
   const aka = new Map()
   for (const e of byPath.values()) for (const p of e.aka ?? []) aka.set(p, e)
-  // name:size → the photo's year entry (drive, then plan): how an album names its files. A year entry that landed as
-  // `name (2).jpg` — two different photos of one name in one year — still answers to the name the album uses, and a
-  // twin to the name the export gave its copy.
-  const photos = new Map()
-  for (const e of byPath.values()) {
-    for (const p of [e.path, ...(e.aka ?? [])]) {
-      if (!p.startsWith("/photos/")) continue
-      const name = p.split("/").pop()
-      if (!photos.has(`${name}:${e.size}`)) photos.set(`${name}:${e.size}`, e)
-      const plain = name.replace(/ \(\d+\)(\.[^.]+)$/, "$1")
-      if (plain !== name && !photos.has(`${plain}:${e.size}`)) photos.set(`${plain}:${e.size}`, e)
-    }
-  }
+  const photos = photoIndex(byPath.values()) // the drive's, then the plan's below
   const plan = [], albums = [], links = [], sidecars = new Map(), truncated = [], bundles = []
   for (const blob of blobs) {
     const listed = await zipList(blob), jsons = []
@@ -192,7 +208,7 @@ export async function planTakeout(drv, blobs) {
   for (const a of albums) {
     if (!photos.has(a.src)) { // album-only: this copy is the year entry
       const s = sidecar(a)
-      a.meta = s ? await sidecarMeta(s.blob, s.e) : {}
+      a.meta = s ? await sidecarMeta(s.blob, s.e, a.name) : {}
       a.path = `/photos/${new Date(a.meta.t || a.e.mtime).getFullYear()}/${a.name}`
       plan.push(a)
       photos.set(a.src, a)
@@ -260,6 +276,56 @@ export async function putBundles(drv, plan, onBundle = () => {}) {
   return n
 }
 
+// ---- bundles, read back: what an earlier import kept raw, written onto the photos ----
+// A drive imported before the records carried captions, stars, people and origin holds all of it in
+// `/takeout/sidecars/<part>.jsonl`. Each sidecar names its media by file name and size; the plan's own index names
+// the photo that landed, and every entry of that photo (its year, its albums) gets the fields it lacks. An explicit
+// `fav: false` — the user unstarred it in the app — is not a lack, and is left. A second run writes nothing.
+const MINE_AT = 1 // bump when a new field is kept: bundles already mined are read again, and only they
+export async function mineBundles(drv, entries, onProgress = () => {}) {
+  const bundles = Object.values(entries).filter((e) => e.path.startsWith("/takeout/sidecars/") && e.path.endsWith(".jsonl") && e.mined !== MINE_AT)
+  for (const [id, e] of Object.entries(entries)) e.id ??= id
+  const photos = photoIndex(Object.values(entries))
+  const byO = new Map()
+  for (const e of Object.values(entries)) if (e.o) (byO.get(e.o) ?? byO.set(e.o, []).get(e.o)).push(e)
+  let photosN = 0, fieldsN = 0, m = {}
+  const flush = async () => { const rec = m; m = {}; if (Object.keys(rec).length) await drv.journal({ op: "meta", m: rec }) }
+  for (const [i, b] of bundles.entries()) {
+    const text = new TextDecoder().decode(await drv.get(`/o/${b.o}`))
+    const [head, ...rows] = text.split("\n")
+    const files = new Map() // zip dir → [[name, size]]
+    for (const [n, size] of JSON.parse(head).files ?? []) { if (/\.json$/i.test(n)) continue; const dir = n.slice(0, n.lastIndexOf("/") + 1); (files.get(dir) ?? files.set(dir, []).get(dir)).push([n.slice(dir.length), size]) }
+    for (const line of rows) {
+      if (!line) continue
+      const { name, json } = JSON.parse(line)
+      if (!json || json.raw) continue
+      const dir = name.slice(0, name.lastIndexOf("/") + 1), base = sidecarOf(name.slice(dir.length))
+      if (!base) continue
+      const media = files.get(dir)?.find(([n]) => n === base || (base.length >= 46 && n.startsWith(base)))
+      const photo = media && photos.get(`${media[0]}:${media[1]}`)
+      if (!photo) continue
+      const patch = metaOf(json, media[0])
+      delete patch.t; delete patch.ll // when and where were written at import: a second sidecar must not move them
+      let added = false
+      for (const e of byO.get(photo.o) ?? []) {
+        const fresh = Object.fromEntries(Object.entries(patch).filter(([k]) => e[k] === undefined))
+        if (!Object.keys(fresh).length) continue
+        Object.assign(e, fresh)
+        m[e.id] = { ...m[e.id], ...fresh }
+        added = true
+        fieldsN += Object.keys(fresh).length
+      }
+      if (added) photosN++
+      if (Object.keys(m).length >= 256) await flush()
+    }
+    m[b.id] = { mined: MINE_AT }
+    b.mined = MINE_AT
+    onProgress({ done: i + 1, total: bundles.length, photos: photosN, fields: fieldsN })
+  }
+  await flush()
+  return { bundles: bundles.length, photos: photosN, fields: fieldsN }
+}
+
 // ---- import: the bundles beside the uploads, each album entry as its photo lands ----
 // The bundles are what the zip can never be asked for twice: an import of 300 GB is hours long and may be stopped
 // (a killed run, an expired session), and everything Google said about the export must be on the drive when it is.
@@ -299,7 +365,7 @@ export async function importTakeout(drv, plan, { items = plan.items, parallel = 
       same++
     } else {
       const s = it.meta ? null : it.key && sidecar(it)
-      const meta = it.meta ?? (s ? await sidecarMeta(s.blob, s.e) : {})
+      const meta = it.meta ?? (s ? await sidecarMeta(s.blob, s.e, it.name) : {})
       const id = drv.randId()
       let src = await zipStream(blob, e), th = null
       if (thumb && MEDIA.test(path)) { const [a, b] = src.tee(); src = a; th = thumb(id, path, b).catch(() => null) }

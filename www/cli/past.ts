@@ -723,7 +723,7 @@ type Item = { path: string; link?: boolean; src?: string; e?: { name: string; si
 // Takeout zips into the drive: local files, or an export read in place. Albums, the newest photos, videos
 // (`--no-videos` leaves them for another run), then files; what the drive has is skipped, so a killed run resumes.
 async function importTakeout(zips: { name: string; size: number; slice: (a?: number, b?: number) => unknown }[], { videos, plan: dry }: { videos: boolean; plan: boolean }) {
-  const { planTakeout, importTakeout, zipList } = await import("../apps/import/zip.js")
+  const { planTakeout, importTakeout, zipList, mineBundles } = await import("../apps/import/zip.js")
   say(`reading the drive and comparing it with the export… (a minute on a large one)`)
   const plan = await planTakeout(drive, zips)
   const albumed = new Set(plan.items.filter((it: Item) => it.link).map((it: Item) => it.src))
@@ -816,6 +816,13 @@ async function importTakeout(zips: { name: string; size: number; slice: (a?: num
   for (const e of r.errors.slice(0, 20)) console.error(`  ${e}`)
   if (r.errors.length > 20) console.error(`  … ${r.errors.length - 20} more`)
   if (leftN > 0 || r.errors.length) say(`left to import: ${leftN + r.errors.length} — run the same command again`)
+  // What the bundles hold that the records lack: captions, stars, people, origin — written once. Before the tiles:
+  // both write `meta` records, and a record written beside another would drop its fields.
+  const mine = mineBundles(drive, (await drive.loadDrive()).entries, ({ done, total, photos, fields }: { done: number; total: number; photos: number; fields: number }) => {
+    if (done === 1) say(`→ metadata · ${total} sidecar bundles, what Google said about the photos`)
+    if (done === total && photos) say(`\n✓ metadata done · ${photos} photos · ${fields} fields`)
+  }).catch((e) => say(`\nmetadata: ${e.message} — the next run tries again`))
+  await mine
   await backfill
 }
 

@@ -3,7 +3,7 @@
 // into app.js's registry and takes core's state from its exports. Delete this file's <script> in index.html and Files
 // still previews a picture from its original and plays a film from its whole bytes; photos.js needs this module.
 import { drive } from "../../drive.js"
-import { IMAGE, VIDEO, catchup, clock, contributions, diag, esc, icon, objOf, register, state, wide } from "../../app.js"
+import { IMAGE, VIDEO, adopt, applyRec, catchup, clock, contributions, diag, esc, icon, objOf, owned, register, state, wide } from "../../app.js"
 import { concat, movie, pickThumbs, videoTrack } from "./mp4.js"
 import { exifThumb, heifThumb } from "./embed.js"
 import { playBlob, playStream, videoType } from "./video.js"
@@ -693,7 +693,7 @@ function bindFullscreen(box, v) {
   })
 }
 // Lightbox for any image/video entry (kind derived from the path; an app's `find` contributes the warm thumb URL and
-// the Live clip when it has them). A header (Back, name, date) and, below, what the apps add through `lightbox` (the
+// the Live clip when it has them). A header (Back, name, date, the star), Google's caption under it and, below, what the apps add through `lightbox` (the
 // look-alikes from the seek index, four in view — tapping one opens it in place). A video never mounts an empty
 let photoCtl
 // Leaving the viewer: reads, decodes and the player stop here, not when their turn comes.
@@ -704,6 +704,28 @@ function closePhoto() {
     box.querySelectorAll("video").forEach((v) => { v.pause(); v.removeAttribute("src"); v.load() })
     box.remove()
   }
+}
+// What Google Photos kept of the picture (a Takeout's sidecar): its caption, who is in it, the name it had there. The
+// star is on a picture of the user's own journal; a followed share's or one in Trash has none.
+function paintAbout(overlay, id) {
+  const e = state.entries[id]
+  overlay.querySelector(".about").innerHTML = [
+    e.desc && `<div class="desc">${esc(e.desc)}</div>`,
+    e.people?.length && `<div class="people">${esc(e.people.join(", "))}</div>`,
+    e.title && `<div class="was">originally ${esc(e.title)}</div>`,
+  ].filter(Boolean).join("")
+  overlay.querySelector(".hdr .acts").innerHTML = owned[id] ? `<button class="ghost star" data-act="fav" aria-label="Favourite" aria-pressed="${!!e.fav}">${e.fav ? "★" : "☆"}</button>` : ""
+}
+// A star is the picture's, not the name's: every live name of the object (its year, its albums) takes it in one record.
+// Unstarred is `false`, not absent: a Takeout imported again fills only what is missing.
+async function toggleFav(overlay, id) {
+  const { o, fav } = state.entries[id]
+  const rec = { op: "meta", m: Object.fromEntries(Object.entries(owned).filter(([, e]) => e.o === o).map(([k]) => [k, { fav: !fav }])) }
+  await drive.journal(rec)
+  const entries = { ...owned }
+  applyRec(entries, rec)
+  adopt(entries)
+  paintAbout(overlay, id)
 }
 async function openPhoto(id, overlay) {
   const e = state.entries[id]
@@ -733,16 +755,19 @@ async function openPhoto(id, overlay) {
         <div class="ttl"><span class="app">${esc(name)}</span><span class="place">${when ? esc(new Date(when).toLocaleDateString()) : ""}</span></div>
         <div class="acts"></div>
       </div>
+      <div class="about"></div>
       <div class="media">${video ? poster : `${poster}<img class="full" alt="">`}</div>
       ${video ? playbar : ""}`
     overlay.addEventListener("click", (ev) => {
       const t = ev.target.closest("[data-act]")
       if (t?.dataset.act === "close" || ev.target.classList.contains("media")) closePhoto()
       else if (t?.dataset.act === "photo") openPhoto(t.dataset.id, overlay)
+      else if (t?.dataset.act === "fav") toggleFav(overlay, overlay.dataset.id)
     })
     document.body.appendChild(overlay)
   }
   overlay.dataset.id = id
+  paintAbout(overlay, id)
   contributions("lightbox", overlay, id, video, signal)
   if (video && !warm?.url) {
     thumbOnlyBytes({ id, o: e.o }).then((bytes) => {
