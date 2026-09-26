@@ -347,7 +347,7 @@ test.skipIf(process.platform !== "darwin")("mount: Finder's client lists, reads 
   const at = mkdtempSync(join(tmpdir(), "past-vol-"))
   writeFileSync(join(work, "vol.txt"), "through the volume")
   expect(await past("put", "vol.txt", "vol/vol.txt")).toMatchObject({ exit: 0 })
-  const m = Bun.spawn([...PAST, "mount", at], { cwd: work, env: { ...process.env, XDG_CONFIG_HOME: cfg, XDG_CACHE_HOME: cache }, stdout: "pipe", stderr: "pipe" })
+  const m = Bun.spawn([...PAST, "mount", at], { cwd: work, env: { ...process.env, XDG_CONFIG_HOME: cfg, XDG_CACHE_HOME: cache, PORT: "0" }, stdout: "pipe", stderr: "pipe" }) // PORT=0: the OS picks — a fixed one raced the run before it, still unmounting
   try {
     let said = ""
     for await (const chunk of m.stdout) { said += new TextDecoder().decode(chunk); if (said.includes("mounted at")) break }
