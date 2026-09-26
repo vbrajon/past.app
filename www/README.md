@@ -26,12 +26,12 @@ The drive as a local volume: Finder, Explorer (`net use`), Files (`dav://`). Rea
 past mount
 ```
 
-## Import Google Takeout
+## Import Google Photos
 
-Your export read straight from Google, by range: nothing lands on this disk, and Google counts one click per part, not five. A window opens on takeout.google.com — Past's own, on whatever Chromium this machine has — sign in, click Download once on the smallest part, and it closes itself. The session stays sealed under your drive's key for the next run.
+Your Takeout, read straight from Google by range: nothing lands on this disk, and Google counts one click per part, not five. A window opens on takeout.google.com — Past's own, on whatever Chromium this machine has. Sign in, click Download once on the smallest part; the window closes itself and the import runs from here, for hours if it must. The session stays sealed under your drive's key, so running it again asks nothing.
 
 ```sh
-past import --takeout
+past import
 ```
 
 Photos come before videos (`--no-videos` leaves them out); an export half imported picks up where it stopped; a newer export, the same command again. Zips already downloaded go in the same way:
@@ -40,7 +40,7 @@ Photos come before videos (`--no-videos` leaves them out); an export half import
 past import ~/Downloads/takeout-*.zip        # --plan says what the drive still lacks, per zip
 ```
 
-To reuse the session of a browser you already use: `past import --takeout chrome` (or `brave`, `edge`, `chromium`; on Windows, Chrome keeps its cookies to itself since version 127 — the window above is the way). For anything else, `--session session.json` holding `{"url":"<the part's link>","jar":{"__Secure-1PSID":"…","__Secure-1PSIDTS":"…"}}` from DevTools. Thumbnails are made on the way, by sips on a Mac and ffmpeg elsewhere; without either, your devices make them later.
+`past import chrome` (or `brave`, `edge`, `chromium`) reads the session of a browser you already use instead of opening one — not on Windows, where Chrome keeps its cookies to itself since version 127. For anything else, `--session session.json` holding `{"url":"<the part's link>","jar":{"__Secure-1PSID":"…","__Secure-1PSIDTS":"…"}}` from DevTools. Thumbnails are made on the way, by sips on a Mac and ffmpeg elsewhere; without either, your devices make them later.
 
 ## Back up a folder, keep a mirror
 

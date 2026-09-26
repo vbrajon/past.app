@@ -183,7 +183,7 @@ test("import takeout: local zip photos first, then the export read by range, new
     } })
     const at = join(work, "session.json")
     writeFileSync(at, JSON.stringify({ url: `http://127.0.0.1:${files.port}/download/takeout-001.zip?j=x&i=0&user=7`, jar: { "__Secure-1PSID": "s" } }))
-    const run = await past("import", "--takeout", "--session", at)
+    const run = await past("import", "--session", at)
     expect(run.exit).toBe(0)
     expect(run.out).toContain("2 parts")
     // The session from a Chromium profile on the disk, as `--takeout <browser> <profile>` reads one: the Cookies and History
@@ -205,7 +205,7 @@ test("import takeout: local zip photos first, then the export read by range, new
     history.run("create table downloads_url_chains (id integer, url text)")
     history.run("insert into downloads_url_chains values (1, 'https://takeout-download.usercontent.google.com/download/takeout-001.zip?j=x&i=0&user=7')")
     history.close()
-    const fromProfile = await past("import", "--takeout", join(dir, "Fake-Browser"), "Default", "--url", `http://127.0.0.1:${files.port}/download/takeout-001.zip?j=x&i=0&user=7`, "--plan")
+    const fromProfile = await past("import", join(dir, "Fake-Browser"), "Default", "--url", `http://127.0.0.1:${files.port}/download/takeout-001.zip?j=x&i=0&user=7`, "--plan")
     files.stop()
     expect([fromProfile.exit, fromProfile.err]).toEqual([0, expect.stringContaining("2 google.com cookies, last used 0 min ago")])
     expect(cookie).toContain("__Secure-1PSID=from-profile")
@@ -327,7 +327,7 @@ test.skipIf(!CHROME)("import --takeout: Past's own window, the pair over DevTool
   } })
   const launches = join(dir, "launches"), browser = join(dir, "browser.sh")
   writeFileSync(browser, `#!/bin/sh\necho x >> ${JSON.stringify(launches)}\nexec ${JSON.stringify(CHROME)} --headless=new --host-resolver-rules="MAP takeout.google.com 127.0.0.1" --testing-fixed-https-port=${google.port} --ignore-certificate-errors "$@"\n`, { mode: 0o755 })
-  const own = async (...args: string[]) => { const p = Bun.spawn([...PAST, "import", "--takeout", ...args], { cwd: work, env: { ...process.env, XDG_CONFIG_HOME: cfg, XDG_CACHE_HOME: cache, PAST_BROWSER: browser }, stdout: "pipe", stderr: "pipe" }); const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]); return { out: out.trim(), err: err.trim(), exit: await p.exited } }
+  const own = async (...args: string[]) => { const p = Bun.spawn([...PAST, "import", ...args], { cwd: work, env: { ...process.env, XDG_CONFIG_HOME: cfg, XDG_CACHE_HOME: cache, PAST_BROWSER: browser }, stdout: "pipe", stderr: "pipe" }); const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]); return { out: out.trim(), err: err.trim(), exit: await p.exited } }
   try {
     const first = await own("--plan")
     expect([first.exit, first.err.includes("a browser window is opening"), first.err.includes("1 parts"), first.out.includes("takeout-001.zip")]).toEqual([0, true, true, true])
