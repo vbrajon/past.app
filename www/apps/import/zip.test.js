@@ -139,6 +139,9 @@ test("renamed twins skipped by h, same-size strangers uploaded", async () => {
   const { byPath } = await replay()
   expect(Object.keys(byPath).sort()).toEqual(["/photos/2023/a.jpg", "/photos/2024/other.jpg", "/takeout/sidecars/takeout.zip.jsonl"])
   expect([...store.keys()].filter((k) => k.startsWith("/o/")).length).toBe(objects + 1)
+  // The twin's name is remembered on the entry that holds its bytes: the next run plans nothing, reads nothing.
+  expect(byPath["/photos/2023/a.jpg"].aka).toEqual(["/photos/2024/renamed.jpg"])
+  expect((await planTakeout(drive, [zip])).items).toEqual([])
 })
 
 async function replay() {

@@ -148,17 +148,24 @@ export async function planTakeout(drv, blobs) {
   const byPath = new Map(Object.entries(entries).map(([id, e]) => [e.path, { id, ...e }]))
   const trashed = new Map(Object.entries(trash).map(([id, e]) => [`${e.path}:${e.size}`, { id, e }]))
   const bySize = new Map() // size → live entries carrying h: the only candidates a hash can confirm
-  for (const e of Object.values(entries)) if (e.h) (bySize.get(e.size) ?? bySize.set(e.size, []).get(e.size)).push(e)
+  for (const e of byPath.values()) if (e.h) (bySize.get(e.size) ?? bySize.set(e.size, []).get(e.size)).push(e)
   const claimed = new Map(Object.values(entries).map((e) => [e.path, e.size])) // path → size, drive then plan
+  // Paths the export names for bytes the drive holds under another name (`aka`, journaled when a twin is confirmed):
+  // present, so a resume does not read and hash them again from Google on every run.
+  const aka = new Map()
+  for (const e of byPath.values()) for (const p of e.aka ?? []) aka.set(p, e)
   // name:size → the photo's year entry (drive, then plan): how an album names its files. A year entry that landed as
-  // `name (2).jpg` — two different photos of one name in one year — still answers to the name the album uses.
+  // `name (2).jpg` — two different photos of one name in one year — still answers to the name the album uses, and a
+  // twin to the name the export gave its copy.
   const photos = new Map()
-  for (const e of Object.values(entries)) {
-    if (!e.path.startsWith("/photos/")) continue
-    const name = e.path.split("/").pop()
-    photos.set(`${name}:${e.size}`, e)
-    const plain = name.replace(/ \(\d+\)(\.[^.]+)$/, "$1")
-    if (plain !== name && !photos.has(`${plain}:${e.size}`)) photos.set(`${plain}:${e.size}`, e)
+  for (const e of byPath.values()) {
+    for (const p of [e.path, ...(e.aka ?? [])]) {
+      if (!p.startsWith("/photos/")) continue
+      const name = p.split("/").pop()
+      if (!photos.has(`${name}:${e.size}`)) photos.set(`${name}:${e.size}`, e)
+      const plain = name.replace(/ \(\d+\)(\.[^.]+)$/, "$1")
+      if (plain !== name && !photos.has(`${plain}:${e.size}`)) photos.set(`${plain}:${e.size}`, e)
+    }
   }
   const plan = [], albums = [], links = [], sidecars = new Map(), truncated = [], bundles = []
   for (const blob of blobs) {
@@ -197,7 +204,7 @@ export async function planTakeout(drv, blobs) {
     if (base.startsWith("/photos/")) for (let i = 2; claimed.has(it.path) && claimed.get(it.path) !== it.e.size; i++) it.path = base.replace(/(\.[^./]+)?$/, ` (${i})$1`)
     claimed.set(it.path, it.e.size)
   }
-  const fresh = ({ e, path }) => byPath.get(path)?.size !== e.size
+  const fresh = ({ e, path }) => byPath.get(path)?.size !== e.size && aka.get(path)?.size !== e.size
   const uploads = plan.filter(fresh)
   for (const it of uploads) {
     const t = trashed.get(`${it.path}:${it.e.size}`)
@@ -285,7 +292,10 @@ export async function importTakeout(drv, plan, { items = plan.items, parallel = 
       if (it.src) sources.set(it.src, rec)
       restored++
     } else if (it.twins && await hashStream(drv, await zipStream(blob, e)).then((h) => (it.twin = it.twins.find((t) => t.h === h)))) {
-      if (it.src) sources.set(it.src, it.twin) // the bytes are on the drive under another name: nothing to upload
+      // The bytes are on the drive under another name: nothing to upload, one name remembered so no run reads them again.
+      await drv.journal({ op: "meta", m: { [it.twin.id]: { aka: [...(it.twin.aka ?? []), path] } } })
+      it.twin.aka = [...(it.twin.aka ?? []), path]
+      if (it.src) sources.set(it.src, it.twin)
       same++
     } else {
       const s = it.meta ? null : it.key && sidecar(it)

@@ -920,9 +920,10 @@ export const drive = {
   // day's snapshot stands for the day — history is by the day there — and the records under it go: an import leaves
   // tens of thousands, and every listing of j/ carries them until they do.
   JOURNAL_DAYS: 7,
-  // One more name for the same bytes: a put reusing another entry's object, keys, thumb and EXIF.
+  // One more name for the same bytes: a put reusing another entry's object, keys, thumb and EXIF — not its `aka`,
+  // the export's other names for that entry, which are the entry's and not the object's.
   linkRec(src, path, mtime = src.mtime) {
-    const { op, id, at, path: _p, mtime: _m, ...fields } = src
+    const { op, id, at, path: _p, mtime: _m, aka: _a, ...fields } = src
     return { op: "put", id: this.randId(), ...fields, path, mtime }
   },
   randId() { return hex(crypto.getRandomValues(new Uint8Array(16))) },

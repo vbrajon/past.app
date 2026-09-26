@@ -211,10 +211,10 @@ test("import takeout: local zip photos first, then the export read by range, new
     expect(cookie).toContain("__Secure-1PSID=from-profile")
     expect(cookie).not.toContain("other")
     expect(run.out).toContain("5 items in the export · 2 already on the drive") // b.jpg, its album entry and the video; a.jpg and doc are there
-    // Albums first, whole: b.jpg (in Vacances) and its entry are one phase, closed before the video's.
-    expect(run.out.indexOf("→ album items · 2 · 1.5 KB")).toBeGreaterThan(-1)
-    expect(run.out.indexOf("✓ album items done · 2 · 1.5 KB")).toBeLessThan(run.out.indexOf("→ videos"))
-    expect(run.out).toContain("✓ videos done")
+    // Albums first, whole: b.jpg (in Vacances) and its entry are one phase, closed before the video's opens.
+    expect(run.out.split("\n").filter((l) => /^[→✓] (album items|photos|videos|files)/.test(l)).map((l) => l.replace(/ in \d.*$/, ""))).toEqual([
+      "→ album items · 2 · 1.5 KB", "✓ album items done · 2 · 1.5 KB", "→ videos · 1 · 68.4 KB", "✓ videos done · 1 · 68.4 KB",
+    ])
     expect(run.out).toContain("1 album links")
     expect((await past("ls", "Albums/Vacances")).out.trim()).toBe("1.5 KB  b.jpg")
     expect((await past("get", "photos/2023/v.mp4", join(work, "v.mp4"))).exit).toBe(0)
@@ -348,8 +348,15 @@ test.skipIf(process.platform !== "darwin")("mount: Finder's client lists, reads 
   expect(await past("put", "vol.txt", "vol/vol.txt")).toMatchObject({ exit: 0 })
   const m = Bun.spawn([...PAST, "mount", at], { cwd: work, env: { ...process.env, XDG_CONFIG_HOME: cfg, XDG_CACHE_HOME: cache, PORT: "0" }, stdout: "pipe", stderr: "pipe" }) // PORT=0: the OS picks — a fixed one raced the run before it, still unmounting
   try {
+    // Twenty seconds to say it mounted, else a failure that says what it did say: a bare timeout was all this gave.
     let said = ""
-    for await (const chunk of m.stdout) { said += new TextDecoder().decode(chunk); if (said.includes("mounted at")) break }
+    const out = m.stdout.getReader(), until = Date.now() + 20_000
+    while (!said.includes("mounted at") && Date.now() < until) {
+      const r = await Promise.race([out.read(), Bun.sleep(until - Date.now()).then(() => null)])
+      if (!r || r.done) break
+      said += new TextDecoder().decode(r.value)
+    }
+    if (!said.includes("mounted at")) { m.kill(); throw new Error(`past mount, 20 s: ${JSON.stringify(said)} · stderr ${JSON.stringify(await new Response(m.stderr).text())}`) }
     expect(said).toContain(`mounted at ${at}`)
     expect(readdirSync(join(at, "vol"))).toEqual(["vol.txt"])
     expect(readFileSync(join(at, "vol", "vol.txt"), "utf8")).toBe("through the volume")
