@@ -80,7 +80,9 @@ async function readOnlySigns(req: Request, url: URL): Promise<SignItem[] | null>
 async function readOnlyApi(env: Env, fwd: Request, inner: URL, handle: string, rest: string): Promise<Response> {
   const token = /^Bearer (.+)$/.exec(fwd.headers.get("authorization") ?? "")?.[1]
   const signs = rest === "/sign" ? await readOnlySigns(fwd.clone(), inner) : null
-  const mine = token && (signs || (rest === "/ls" && fwd.method === "GET"))
+  // Not the journal's listing: an import leaves tens of thousands of records there until retention folds them, and
+  // parsing that PROPFIND passes a worker's CPU allowance (error 1102, measured at 32 000). The DO's does not.
+  const mine = token && (signs || (rest === "/ls" && fwd.method === "GET" && inner.searchParams.get("prefix") !== "/j"))
   const seat = `${handle}\n${token}`
   if (mine && (vouched.get(seat) ?? 0) > Date.now()) {
     const p = await plane(env, handle)

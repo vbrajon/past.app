@@ -264,7 +264,7 @@ export async function importTakeout(drv, plan, { items = plan.items, parallel = 
   // the network's, not the item's: it is tried again, twice, after a pause every lane shares — sixteen lanes failing
   // one item each through the same outage would be sixteen items lost to it. Anything else (a bad entry, a refused
   // path) is an error at once; a gone session is fatal for the run.
-  const NETWORK = /socket|offline|network|ECONN|EPIPE|ETIMEDOUT|timed? ?out|fetch failed|429|502|503|504/i
+  const NETWORK = /socket|offline|network|unable to connect|ECONN|EPIPE|ETIMEDOUT|timed? ?out|fetch failed|429|502|503|504/i
   let calm = Promise.resolve()
   const breathe = (ms) => { calm = calm.then(() => new Promise((r) => setTimeout(r, ms))); return calm }
   const once = async (it) => {
