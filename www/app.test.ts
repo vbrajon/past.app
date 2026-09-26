@@ -22,7 +22,7 @@ const freePort = () => { const p = Bun.serve({ port: 0, hostname: "127.0.0.1", f
 const health = (port: number) => fetch(`http://127.0.0.1:${port}/health`).then((r) => r.json())
 async function serve() {
   const port = freePort()
-  procs.push(Bun.spawn([process.execPath, join(import.meta.dir, "cli/past.ts"), "serve"], { cwd: import.meta.dir, env: { ...process.env, STORE: "fs", DRIVE_ROOT: dir("past-app-drive-"), PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" }))
+  procs.push(Bun.spawn([...(process.env.RUNTIME === "node" ? ["node", join(import.meta.dir, "cli/past.js")] : [process.execPath, join(import.meta.dir, "cli/past.ts")]), "serve"], { cwd: import.meta.dir, env: { ...process.env, STORE: "fs", DRIVE_ROOT: dir("past-app-drive-"), PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })) // RUNTIME=node: the built bin, after `bun run prepack`
   expect(await ready(`http://127.0.0.1:${port}/health`)).toEqual({ ok: true, creds: 0, recovery: false, store: "fs" })
   return port
 }

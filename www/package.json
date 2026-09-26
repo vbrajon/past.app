@@ -1,11 +1,12 @@
 {
   "name": "pastapp",
   "version": "1.0.0",
-  "description": "Past from the terminal: login, ls, get, export, mount (Finder, Explorer, Files), and `serve` for your own disk. The drive stays end-to-end encrypted; the code from Devices › Add a computer opens it.",
+  "description": "Past from the terminal: login, ls, get, export, mount, and serve for your own disk. The drive stays end-to-end encrypted; the code from Devices › Add a computer opens it.",
   "license": "AGPL-3.0-only",
   "type": "module",
-  "bin": { "past": "cli/past.ts" },
-  "files": ["cli", "server", "apps", "app.css", "app.js", "drive.js", "index.html", "icon.svg", "sw.js", "!**/*.test.ts", "!**/*.test.js"],
-  "engines": { "bun": ">=1.2" },
+  "bin": { "past": "cli/past.js" },
+  "scripts": { "prepack": "bun build cli/past.ts --target node --external bun --banner '#!/usr/bin/env node' --outfile cli/past.js", "test": "bun test && bun run prepack && RUNTIME=node bun test cli server app.test.ts" },
+  "files": ["cli/past.js", "apps", "app.css", "app.js", "drive.js", "index.html", "icon.svg", "sw.js", "!**/*.test.js"],
+  "engines": { "node": ">=24", "bun": ">=1.2" },
   "repository": { "type": "git", "url": "git+https://github.com/vbrajon/past.app.git" }
 }
