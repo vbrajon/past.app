@@ -8,6 +8,8 @@ import { drive } from "../drive.js"
 // id (same size, other bytes: fetched again), renames on a remote mv, removes only what it wrote; `backup` pushes new
 // and changed files and deletes nothing.
 const ROOT = join(import.meta.dir, "..")
+// The CLI as Bun runs the source, or — RUNTIME=node, after `bun run prepack` — as Node runs the built bin users get.
+const PAST = process.env.RUNTIME === "node" ? ["node", join(ROOT, "cli/past.js")] : [process.execPath, join(ROOT, "cli/past.ts")]
 const root = mkdtempSync(join(tmpdir(), "past-cli-"))
 const cfg = mkdtempSync(join(tmpdir(), "past-cfg-"))
 const work = mkdtempSync(join(tmpdir(), "past-work-"))
@@ -26,7 +28,7 @@ drive.mk = crypto.getRandomValues(new Uint8Array(32))
 const envelope = await drive.sealMK(material)
 mkdirSync(join(root, ".auth"), { recursive: true })
 writeFileSync(join(root, ".auth", "state.json"), JSON.stringify({ recovery: { pub: "", envelope, proof, label: "recovery", counter: 0, at: 0 } }))
-const server = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), "serve"], { cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
+const server = Bun.spawn([...PAST, "serve"], { cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
 // Bounded: an unbounded wait on /health turns a server that never came up into a suite that hangs, and a foreign
 // server on the port into a suite that passes against someone else's drive. Ten seconds, then say so.
 for (let i = 0; ; i++) {
@@ -37,7 +39,7 @@ for (let i = 0; ; i++) {
 afterAll(() => { server.kill(); for (const d of [root, cfg, cache, work]) rmSync(d, { recursive: true, force: true }) })
 
 async function past(...args: string[]) {
-  const p = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), ...args], { cwd: work, env: { ...process.env, XDG_CONFIG_HOME: cfg, XDG_CACHE_HOME: cache }, stdout: "pipe", stderr: "pipe" })
+  const p = Bun.spawn([...PAST, ...args], { cwd: work, env: { ...process.env, XDG_CONFIG_HOME: cfg, XDG_CACHE_HOME: cache }, stdout: "pipe", stderr: "pipe" })
   const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()])
   return { out: out.trim(), err: err.trim(), exit: await p.exited }
 }
@@ -140,7 +142,7 @@ test("sync mirrors by object id, renames on mv, removes only its own files; back
 // Takeout: a local zip, files and photos before videos, `--no-videos` leaves them; then the export read in place, as
 // `--takeout --session` does it: parts discovered by `i=`, each read by Range, newest photos first, videos last.
 test("import takeout: local zip photos first, then the export read by range, newest first", async () => {
-  const server = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), "serve"], { cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
+  const server = Bun.spawn([...PAST, "serve"], { cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
   while (true) { try { if ((await fetch(`${origin}/health`)).ok) break } catch {} }
   const dir = mkdtempSync(join(tmpdir(), "takeout-"))
   const photo = crypto.getRandomValues(new Uint8Array(3000)), video = crypto.getRandomValues(new Uint8Array(70000))
@@ -207,7 +209,7 @@ test("import takeout: local zip photos first, then the export read by range, new
 })
 
 test("sync never writes outside its folder, whatever a drive path says", async () => {
-  const server = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), "serve"], { cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
+  const server = Bun.spawn([...PAST, "serve"], { cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
   while (true) { try { if ((await fetch(`${origin}/health`)).ok) break } catch {} }
   try {
     writeFileSync(join(work, "climb.txt"), "up")

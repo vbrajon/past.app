@@ -1,10 +1,13 @@
-// One store at a time (STORE=s3|fs|webdav). get/put/delete/list — the journal lists, not the driver.
-// S3: /sign = presign, bytes client↔bucket. fs: the authorizer pumps /o/ (the folder IS the host).
-// webdav: the authorizer for .auth state and /o/ (bare web); shells speak WebDAV after passkey (GET /store).
+// One store at a time (STORE=fs|webdav|s3). get/put/delete/list — the journal lists, not the driver.
+// fs: the authorizer pumps /o/ (the folder IS the host). webdav: the authorizer for .auth state and /o/ (bare web);
+// shells speak WebDAV after passkey (GET /store). s3: /sign = presign, bytes client↔bucket — s3.ts, Bun only.
+import { createReadStream, createWriteStream, statSync } from "node:fs"
 import { mkdir, readdir, rm, stat } from "node:fs/promises"
 import { dirname, join, relative, resolve, sep } from "node:path"
-import { S3Client } from "bun"
-import { webdavStore } from "./webdav"
+import { Readable, type Writable } from "node:stream"
+import { finished } from "node:stream/promises"
+import { s3Store } from "./s3.ts"
+import { webdavStore } from "./webdav.ts"
 
 export type Method = "GET" | "PUT" | "DELETE"
 export type Entry = { key: string; size: number; mtime: number }
@@ -21,58 +24,20 @@ export type BlobStore = {
   sign?(method: Method, key: string, https: boolean): string
 }
 
-// Bun.file(dest).writer() does not truncate an existing file: a shorter overwrite
-// (compacted .index, republished manifest) would keep the old tail and fail its GCM tag.
+// A write stream truncates: a shorter overwrite (compacted .index, republished manifest) never keeps the old tail.
 async function pumpFile(dest: string, body: ReadableStream<Uint8Array> | Uint8Array) {
-  await Bun.write(dest, new Uint8Array())
-  const w = Bun.file(dest).writer()
-  if (body instanceof Uint8Array) w.write(body)
-  else for await (const chunk of body) w.write(chunk)
-  await w.end()
+  const w: Writable = createWriteStream(dest)
+  if (body instanceof Uint8Array) w.end(body)
+  else Readable.fromWeb(body).pipe(w)
+  await finished(w)
 }
-
-function s3Store(): BlobStore {
-  const bucket = process.env.S3_BUCKET ?? "minidrive"
-  const endpoint = process.env.S3_ENDPOINT ?? "http://localhost:9000"
-  const creds = {
-    bucket, endpoint, region: process.env.S3_REGION ?? "us-east-1",
-    accessKeyId: process.env.S3_ACCESS_KEY_ID ?? "minioadmin",
-    secretAccessKey: process.env.S3_SECRET_ACCESS_KEY ?? "minioadmin",
-  }
-  const s3 = new S3Client(creds)
-  const pub = new S3Client({ ...creds, endpoint: process.env.S3_PUBLIC_ENDPOINT ?? "https://drive.localhost" })
-  return {
-    kind: "s3", label: `${bucket}@${endpoint}`, info: { kind: "s3" },
-    async get(key, range) {
-      const f = s3.file(key)
-      if (!(await f.exists())) return new Response(null, { status: 404 })
-      if (!range) return new Response(f.stream())
-      const buf = await f.slice(range.start, range.end + 1).arrayBuffer()
-      return new Response(buf, { status: 206, headers: { "content-range": `bytes ${range.start}-${range.end}/*`, "content-length": String(buf.byteLength) } })
-    },
-    async put(key, body) {
-      if (body instanceof Uint8Array) { await s3.file(key).write(body); return }
-      const w = s3.file(key).writer()
-      for await (const chunk of body) w.write(chunk)
-      await w.end()
-    },
-    async delete(key) { await s3.file(key).delete() },
-    async list(prefix) {
-      const out: Entry[] = []
-      let token: string | undefined
-      do {
-        const r = await s3.list({ prefix, maxKeys: 1000, continuationToken: token })
-        for (const o of r.contents ?? []) {
-          if (o.key) out.push({ key: o.key, size: o.size ?? 0, mtime: Date.parse(o.lastModified ?? "") || 0 })
-        }
-        token = r.isTruncated ? r.nextContinuationToken : undefined
-      } while (token)
-      return out
-    },
-    sign(method, key, https) {
-      return (https ? pub : s3).file(key).presign({ method, expiresIn: 300 })
-    },
-  }
+// A file as a Response: whole, or the bytes of a range (206).
+function fileResponse(p: string, range?: { start: number; end: number }) {
+  let size: number
+  try { size = statSync(p).size } catch { return new Response(null, { status: 404 }) }
+  if (!range) return new Response(Readable.toWeb(createReadStream(p)), { headers: { "content-length": String(size) } })
+  const end = Math.min(range.end, size - 1)
+  return new Response(Readable.toWeb(createReadStream(p, { start: range.start, end })), { status: 206, headers: { "content-range": `bytes ${range.start}-${end}/${size}`, "content-length": String(end - range.start + 1) } })
 }
 
 function fsStore(): BlobStore {
@@ -88,14 +53,7 @@ function fsStore(): BlobStore {
   }
   return {
     kind: "fs", label: root, info: { kind: "fs" },
-    async get(key, range) {
-      const f = Bun.file(pathOf(key))
-      if (!(await f.exists())) return new Response(null, { status: 404 })
-      if (!range) return new Response(f)
-      const end = Math.min(range.end, f.size - 1)
-      const buf = await f.slice(range.start, end + 1).arrayBuffer()
-      return new Response(buf, { status: 206, headers: { "content-range": `bytes ${range.start}-${end}/${f.size}`, "content-length": String(buf.byteLength) } })
-    },
+    async get(key, range) { return fileResponse(pathOf(key), range) },
     async put(key, body) {
       const p = pathOf(key)
       await mkdir(dirname(p), { recursive: true })
@@ -126,9 +84,8 @@ function fsStore(): BlobStore {
     },
   }
 }
-export function openStore(): BlobStore {
-  const kind = (process.env.STORE ?? "s3").toLowerCase()
-  if (kind === "s3") return s3Store()
+export async function openStore(): Promise<BlobStore> {
+  const kind = (process.env.STORE ?? "fs").toLowerCase()
   if (kind === "fs") return fsStore()
   if (kind === "webdav") {
     const url = process.env.WEBDAV_URL
@@ -137,6 +94,10 @@ export function openStore(): BlobStore {
     if (!url || !user || !pass) throw new Error("WEBDAV_URL, WEBDAV_USER, WEBDAV_PASS required")
     return webdavStore({ url, user, pass })
   }
-  throw new Error(`STORE=${kind} : s3 | fs | webdav`)
+  if (kind === "s3") {
+    try { return await s3Store() }
+    catch (e) { throw new Error(`STORE=s3 runs under Bun (its S3 client); here: fs | webdav — ${e instanceof Error ? e.message : e}`) }
+  }
+  throw new Error(`STORE=${kind} : fs | webdav | s3`)
 }
 

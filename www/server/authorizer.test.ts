@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 const ROOT = join(import.meta.dir, "..")
+const PAST = process.env.RUNTIME === "node" ? ["node", join(ROOT, "cli/past.js")] : [process.execPath, join(ROOT, "cli/past.ts")] // RUNTIME=node: the built bin, after `bun run prepack`
 type Child = { kill(): void; exited: Promise<number> }
 const children: Child[] = []
 // A port the OS hands out, not a guess in a range: two files guessing the same range talked to each other's server.
@@ -25,7 +26,7 @@ async function waitHealth(port: number, proc: Child) {
 }
 
 function spawnServer(opts: { port: number; driveRoot: string }) {
-  const proc = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), "serve"], {
+  const proc = Bun.spawn([...PAST, "serve"], {
     cwd: ROOT,
     env: {
       ...process.env,

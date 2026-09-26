@@ -1,4 +1,3 @@
-#!/usr/bin/env bun
 // past: the drive from a terminal, and the self-host server. `drive.js` under Bun, the page's own code: recover, index + journal, decrypt.
 //   past login <origin> <code>   the code from the page: palette › Add a computer. Kept in ~/.config/past, 0600.
 //   past ls [path]               folders and files under a path
@@ -23,15 +22,18 @@
 // The code is a recovery code tied to the passkey that minted it: full access, like an ssh key. Tokens last an hour;
 // drive.js re-mints them from the code on 401 (`_deviceCode`), so a long sync never stops.
 // `serve` never reaches the hosting layer: what past.app adds (accounts, fleet, signup) is a directory this binary does not know.
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { accessSync, chmodSync, closeSync, constants, createReadStream, existsSync, mkdirSync, openAsBlob, openSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs"
 import { lookup } from "node:dns/promises"
 import { homedir, hostname, tmpdir } from "node:os"
 import { createDecipheriv, createHash, pbkdf2Sync } from "node:crypto"
-import { Database } from "bun:sqlite"
-import { basename, dirname, join, resolve, sep } from "node:path"
+import { spawn, spawnSync } from "node:child_process"
+import { Readable } from "node:stream"
+import { setTimeout as sleep } from "node:timers/promises"
+import { basename, delimiter, dirname, join, relative, resolve, sep } from "node:path"
 import { drive } from "../drive.js"
-import { createAuthz, isPage } from "../server/authz"
-import { openStore } from "../server/store"
+import { createAuthz, isPage } from "../server/authz.ts"
+import { serve as listen } from "../server/http.ts"
+import { openStore } from "../server/store.ts"
 
 type Entry = { o: string; path: string; size: number; mtime: number; k?: string }
 type Share = { op: string; sid: string; key: string; src: { prefix?: string; ids?: string[] }; pw?: boolean; uses?: number; exp?: number }
@@ -42,6 +44,26 @@ const SESSION = join(HOME, "session.json")
 // The page's breaker holds every call after a failed one until `online` or a backoff lapses; a command has no later.
 // Here a call fails with its own error, now.
 drive.paused = () => false
+
+// Files, the Node way (Bun runs the same): a sink writes chunks as they come and closes on end — synchronous writes,
+// nothing piles up in RAM; a stream reads a file; `which` finds a binary on PATH; `run` waits for a command's exit.
+function sink(path: string) {
+  const fd = openSync(path, "w")
+  return { write: (b: Uint8Array) => { writeSync(fd, b) }, end: async () => { closeSync(fd) } }
+}
+const fileStream = (p: string) => Readable.toWeb(createReadStream(p))
+const which = (bin: string) => (process.env.PATH ?? "").split(delimiter).map((d) => join(d, bin)).find((p) => { try { accessSync(p, constants.X_OK); return statSync(p).isFile() } catch { return false } })
+const run = (cmd: string[]) => {
+  const { promise, resolve } = Promise.withResolvers<boolean>()
+  spawn(cmd[0]!, cmd.slice(1), { stdio: "ignore" }).on("exit", (code) => resolve(code === 0)).on("error", () => resolve(false))
+  return promise
+}
+const MIME: Record<string, string> = {
+  html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", json: "application/json", txt: "text/plain; charset=utf-8", md: "text/markdown; charset=utf-8",
+  svg: "image/svg+xml", webp: "image/webp", jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", heic: "image/heic", heif: "image/heif",
+  mp4: "video/mp4", m4v: "video/x-m4v", mov: "video/quicktime", mp3: "audio/mpeg", m4a: "audio/mp4", pdf: "application/pdf", zip: "application/zip",
+}
+const mimeOf = (name: string) => MIME[name.split(".").pop()!.toLowerCase()] ?? "application/octet-stream"
 
 function usage(): never {
   console.error("usage: past login <origin> <code> | ls [path] | get <path> [dest] | put <file> [path] | rm <path> | mv <from> <to> | sync <dir> | backup <dir> [prefix] | mount [dir]\n       past import <zip…> [--no-videos] [--plan] | import --takeout [browser [profile]] [--url <link>] [--session <file>] | trash [--empty] | restore <path> | share <path> [password] [devices] | shares | unshare <sid> | fsck [--fix] | logout | serve")
@@ -60,36 +82,22 @@ const drivePath = (p: string) => `/${p.replace(/^\/+|\/+$/g, "")}`
 async function serve() {
   const PORT = Number(process.env.PORT ?? 8090)
   const ORIGINS = (process.env.ORIGINS ?? `http://localhost:${PORT},https://localhost,https://drive.localhost`).split(",").map((s) => s.trim())
-  const store = openStore()
+  const store = await openStore()
   const WWW = new URL("../", import.meta.url).pathname
-  const MIME: Record<string, string> = {
-    html: "text/html; charset=utf-8",
-    js: "text/javascript; charset=utf-8",
-    css: "text/css; charset=utf-8",
-    svg: "image/svg+xml",
-    json: "application/json",
-    webp: "image/webp",
-  }
   // What a browser may fetch from this server: the app, its modules, and the design surfaces. Everything else under
   // www/ (code, tests, config, anything local and untracked) stays on the disk; the hosted copy has .assetsignore.
   const PUBLIC = /^(index\.html|icon\.svg|app\.(js|css)|drive\.js|sw\.js|apps\/(?:[\w-]+\/)?[\w-]+\.js|design\/(deck|board|marketing)\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*)$/
   async function serveWww(pathname: string) {
     // A public file on the disk first (/design/deck/ is its index.html); what is left and reads as a page is the app's.
     let rel = decodeURIComponent((pathname.endsWith("/") ? pathname + "index.html" : pathname).slice(1))
-    if (!PUBLIC.test(rel) || !(await Bun.file(`${WWW}${rel}`).exists())) {
+    if (!PUBLIC.test(rel) || !existsSync(`${WWW}${rel}`)) {
       if (!isPage(pathname)) return null
       rel = "index.html"
     }
-    const ext = rel.split(".").pop() ?? ""
-    return new Response(Bun.file(`${WWW}${rel}`), { headers: { "content-type": MIME[ext] ?? "application/octet-stream", "cache-control": "no-cache" } })
+    return new Response(fileStream(`${WWW}${rel}`), { headers: { "content-type": mimeOf(rel), "content-length": String(statSync(`${WWW}${rel}`).size), "cache-control": "no-cache" } })
   }
   const { fetch } = await createAuthz({ store, origins: ORIGINS, serveWww })
-  const server = Bun.serve({
-    port: PORT,
-    hostname: "0.0.0.0",
-    ...(process.env.TLS_CERT ? { tls: { cert: Bun.file(process.env.TLS_CERT), key: Bun.file(process.env.TLS_KEY!) } } : {}),
-    fetch,
-  })
+  const server = await listen({ port: PORT, hostname: "0.0.0.0", tls: process.env.TLS_CERT ? { cert: process.env.TLS_CERT, key: process.env.TLS_KEY! } : undefined, fetch })
   console.log(`authz listening on :${server.port} (rp=${[...new Set(ORIGINS.map((o) => new URL(o).hostname))].join("|")}, store=${store.kind} ${store.label})`) // PORT may be 0: the OS picks
 }
 
@@ -144,11 +152,11 @@ async function open(): Promise<State> {
 
 // Sealed bytes of an object: the cache when a whole read landed there, else the store. A whole read is kept on its way
 // through (a Range is not); the cached header answers the key with no head read.
-const cached = (e: Entry) => { const f = Bun.file(join(cacheDir, "o", e.o)); return f.size === drive.sealedLen(e.size) ? f : null }
+const cached = (e: Entry) => { const p = join(cacheDir, "o", e.o); return statSync(p, { throwIfNoEntry: false })?.size === drive.sealedLen(e.size) ? p : null }
 const caching = new Set<Promise<void>>() // cache writes in flight: a command waits for them before it exits
 async function sealedStream(e: Entry): Promise<ReadableStream<Uint8Array>> {
   const c = cached(e)
-  if (c) return c.stream()
+  if (c) return fileStream(c)
   if (offline) throw Object.assign(new Error(`${e.path}: not on this device`), { status: 503 })
   const r = await fetch(await drive.url("GET", `/o/${e.o}`))
   if (!r.ok || !r.body) throw Object.assign(new Error(`GET o/${e.o}: ${r.status}`), { status: 502 })
@@ -156,7 +164,7 @@ async function sealedStream(e: Entry): Promise<ReadableStream<Uint8Array>> {
   const part = join(cacheDir, "o", `${e.o}.${crypto.randomUUID()}.part`)
   const write = (async () => {
     mkdirSync(dirname(part), { recursive: true })
-    const w = Bun.file(part).writer()
+    const w = sink(part)
     try { for await (const chunk of keep) w.write(chunk); await w.end(); renameSync(part, join(cacheDir, "o", e.o)) }
     catch { try { await w.end() } catch {} rmSync(part, { force: true }) }
     caching.delete(write)
@@ -215,7 +223,7 @@ async function save(e: Entry, dest: string) {
   const body = await sealedStream(e)
   mkdirSync(dirname(dest), { recursive: true })
   const part = join(dirname(dest), `.${basename(dest)}.part`)
-  const w = Bun.file(part).writer()
+  const w = sink(part)
   try {
     const reader = (await decryptStream(body, await rawKey(e), e.size)).getReader()
     for (let c = await reader.read(); !c.done; c = await reader.read()) w.write(c.value)
@@ -232,7 +240,7 @@ async function parallel<T>(list: T[], n: number, fn: (x: T) => Promise<void>) {
   await Promise.all(Array.from({ length: n }, async () => {
     for (let x = q.shift(); x !== undefined; x = q.shift()) {
       try { await fn(x) }
-      catch (e) { console.error(`\n${e instanceof Error ? e.message : e}: retrying in 3 s`); await Bun.sleep(3000); await fn(x) }
+      catch (e) { console.error(`\n${e instanceof Error ? e.message : e}: retrying in 3 s`); await sleep(3000); await fn(x) }
     }
   }))
 }
@@ -241,11 +249,11 @@ async function parallel<T>(list: T[], n: number, fn: (x: T) => Promise<void>) {
 // gives the store a Content-Length (a WebDAV box refuses chunked bodies) at the cost of the file's size on disk once.
 async function putStream(path: string, body: ReadableStream<Uint8Array>) {
   const tmp = join(tmpdir(), `past-${crypto.randomUUID()}`)
-  const w = Bun.file(tmp).writer()
+  const w = sink(tmp)
   try {
     const { size, key, h } = await drive.sealStream(body, (b: Uint8Array) => { w.write(b) })
     await w.end()
-    const r = await drive.xfer("PUT", path, Bun.file(tmp))
+    const r = await drive.xfer("PUT", path, await openAsBlob(tmp))
     if (!r.ok) throw new Error(`PUT ${path}: ${r.status}`)
     return { size, k: key, h }
   } finally { unlinkSync(tmp) }
@@ -267,8 +275,7 @@ async function upload(body: ReadableStream<Uint8Array>, path: string, mtime: num
 type Thumb = { ph: string; tk: string } | null
 const MEDIA = /\.(jpe?g|png|gif|webp|heic|heif|tiff?|bmp|dng|cr2|nef|mov|mp4|m4v|avi|3gp|mkv|webm)$/i
 const SIPS = process.platform === "darwin" && existsSync("/usr/bin/sips")
-const FFMPEG = Bun.which("ffmpeg")
-const run = async (cmd: string[]) => { const p = Bun.spawn(cmd, { stdout: "ignore", stderr: "ignore" }); return (await p.exited) === 0 }
+const FFMPEG = which("ffmpeg")
 // Width and height from a JPEG's SOF frame: what the blur is sized from.
 function jpegSize(b: Uint8Array) {
   for (let i = 2; i + 9 <= b.length && b[i] === 0xff; i += 2 + ((b[i + 2]! << 8) | b[i + 3]!)) {
@@ -296,21 +303,21 @@ async function mintThumb(id: string, name: string, body: ReadableStream<Uint8Arr
   if (video ? !FFMPEG : !SIPS) { await body.cancel(); return null }
   const tmp = join(tmpdir(), `past-${crypto.randomUUID()}`), out = `${tmp}.jpg`, bmp = `${tmp}.bmp`
   try {
-    const sink = Bun.file(tmp).writer() // the whole file: a MOV's index sits at its end, and sips reads files. A reader, not
-    for await (const chunk of body) sink.write(chunk) // Bun.write(Response): that never settles on a teed branch (Bun 1.4)
-    await sink.end()
+    const whole = sink(tmp) // the whole file: a MOV's index sits at its end, and sips reads files
+    for await (const chunk of body) whole.write(chunk)
+    await whole.end()
     const made = video
       ? await run([FFMPEG!, "-nostdin", "-loglevel", "error", "-y", "-ss", "1", "-i", tmp, "-frames:v", "1", "-vf", "scale=w=384:h=384:force_original_aspect_ratio=decrease", "-q:v", "4", out]) && existsSync(out)
         || await run([FFMPEG!, "-nostdin", "-loglevel", "error", "-y", "-i", tmp, "-frames:v", "1", "-vf", "scale=w=384:h=384:force_original_aspect_ratio=decrease", "-q:v", "4", out]) // shorter than a second
       : await run(["/usr/bin/sips", "-Z", "384", "-s", "format", "jpeg", "-s", "formatOptions", "70", tmp, "--out", out])
     if (!made || !existsSync(out)) return null
-    const bytes = new Uint8Array(await Bun.file(out).arrayBuffer())
+    const bytes = new Uint8Array(readFileSync(out))
     const { w, h } = jpegSize(bytes)
     if (!w || !h) return null
     const s = 8 / Math.max(w, h) // the size before the turn: sips turns the BMP itself, and its header says what came out
     if (!await run(["/usr/bin/sips", "-z", String(Math.max(1, Math.round(h * s))), String(Math.max(1, Math.round(w * s))), "-s", "format", "bmp", out, "--out", bmp])) return null
     const tk = await drive.put(`/t/${id}`, bytes)
-    return { ph: phOfBmp(new Uint8Array(await Bun.file(bmp).arrayBuffer())), tk }
+    return { ph: phOfBmp(new Uint8Array(readFileSync(bmp))), tk }
   } catch { return null }
   finally { for (const f of [tmp, out, bmp]) rmSync(f, { force: true }) }
 }
@@ -365,7 +372,7 @@ const UC = "https://takeout-download.usercontent.google.com/download/"
 const cookieKeys = new Map<string, Buffer>()
 let quiet = false // the minute-by-minute re-read says nothing; the first read reports what it found
 const BROWSERS: Record<string, string> = { brave: "BraveSoftware/Brave-Browser", chrome: "Google/Chrome", chromium: "Chromium", edge: "Microsoft Edge", arc: "Arc/User Data" }
-function fromBrowser(which: string, profile: string, at = "") {
+async function fromBrowser(which: string, profile: string, at = "") {
   const app = BROWSERS[which] ?? which
   const dir = at || (app.startsWith("/") ? join(app, profile) : join(homedir(), "Library/Application Support", app, profile))
   if (!existsSync(dir)) throw new Error(`no ${which} profile at ${dir}. Browsers this machine has: ${Object.entries(BROWSERS).filter(([, a]) => existsSync(join(homedir(), "Library/Application Support", a, profile))).map(([n]) => n).join(", ") || "none with a profile named " + profile}`)
@@ -373,22 +380,25 @@ function fromBrowser(which: string, profile: string, at = "") {
   let key = cookieKeys.get(service)
   if (!key) {
     say(`reading ${which}'s cookies: allow "${service}" when macOS asks (it waits for that click)`)
-    const asked = Bun.spawnSync(["security", "find-generic-password", "-w", "-s", service])
-    const pw = new TextDecoder().decode(asked.stdout).trim()
-    const missing = new TextDecoder().decode(asked.stderr).includes("could not be found") // no item at all: a profile kept with --password-store=basic
+    const asked = spawnSync("security", ["find-generic-password", "-w", "-s", service], { encoding: "utf8" })
+    const pw = (asked.stdout ?? "").trim()
+    const missing = (asked.stderr ?? "").includes("could not be found") // no item at all: a profile kept with --password-store=basic
     if (!pw && !missing) throw new Error(`the Keychain refused "${service}": its cookies cannot be read without it. Run this again and choose Allow — or Always Allow, to stop being asked — or pass the cookies yourself with --session`)
     cookieKeys.set(service, (key = pbkdf2Sync(pw || "peanuts", "saltysalt", 1003, 16, "sha1")))
   }
+  // Loaded here, not at the top: Node 24 still flags node:sqlite experimental on import, and only this path reads a database.
+  const { DatabaseSync } = await import("node:sqlite")
   // A copy, with the write-ahead log the browser has not folded in yet: the live file is locked and behind.
   const copy = (name: string) => {
     const to = join(tmpdir(), `past-${basename(name)}-${process.pid}`)
     writeFileSync(to, readFileSync(join(dir, name)))
     for (const ext of ["-wal", "-shm"]) if (existsSync(join(dir, name + ext))) writeFileSync(to + ext, readFileSync(join(dir, name + ext)))
-    return new Database(to)
+    return new DatabaseSync(to)
   }
   const cookies = copy(existsSync(join(dir, "Network/Cookies")) ? "Network/Cookies" : "Cookies"), history = copy("History")
   const jar: Jar = {}
-  for (const { host_key, name, encrypted_value } of cookies.query<{ host_key: string; name: string; encrypted_value: Uint8Array }, []>("select host_key, name, encrypted_value from cookies where host_key like '%google.com'").all()) {
+  const rows = cookies.prepare("select host_key, name, encrypted_value from cookies where host_key like '%google.com'").all() as { host_key: string; name: string; encrypted_value: Uint8Array }[] // the columns the select names
+  for (const { host_key, name, encrypted_value } of rows) {
     const blob = Buffer.from(encrypted_value)
     if (blob.subarray(0, 3).toString() !== "v10") continue
     const d = createDecipheriv("aes-128-cbc", key, Buffer.alloc(16, " "))
@@ -400,12 +410,13 @@ function fromBrowser(which: string, profile: string, at = "") {
   // A click on Download is a download, not a visit: the chain of redirects it followed is what names the signed host.
   // A profile whose history this cannot read (a fresh one, a browser that keeps it elsewhere) is fine: --url says it.
   let click: string | undefined
-  try { click = history.query<{ url: string }, []>(`select url from downloads_url_chains where url like '${UC}%' order by id desc limit 1`).get()?.url } catch {}
+  try { const row = history.prepare(`select url from downloads_url_chains where url like '${UC}%' order by id desc limit 1`).get() as { url: string } | undefined; click = row?.url } catch {}
   // How fresh the short-lived half is — from the rows, not the file's mtime, which lags a live session by however
   // long SQLite leaves the write in its journal. Google rewrites SIDCC on every page load of a signed-in account,
   // so the newest row is when that account was last used. A pair hours old is the one thing that makes the rest of
   // this run fail, so it is said before anything depends on it. (WebKit epoch: microseconds since 1601.)
-  const last = cookies.query<{ m: number }, []>("select max(last_update_utc) m from cookies where host_key like '%google.com'").get()?.m ?? 0
+  const newest = cookies.prepare("select max(last_update_utc) m from cookies where host_key like '%google.com'").get() as { m: number | null } | undefined
+  const last = newest?.m ?? 0
   cookies.close(); history.close()
   if (!jar["__Secure-1PSID"]) throw new Error(`no Google session in ${which} (${profile}): sign in to Google there first`)
   const mins = Math.round((Date.now() - (last / 1e3 - 11644473600e3)) / 60_000)
@@ -427,7 +438,7 @@ function installed() {
 }
 async function signIn(which: string, known?: string, minutes = 20) {
   const url = "https://takeout.google.com/manage"
-  Bun.spawn(["open", "-na", APPS[which]!, "--args", `--user-data-dir=${OWN}`, "--no-first-run", "--no-default-browser-check", url], { stdout: "ignore", stderr: "ignore" }).unref()
+  spawn("open", ["-na", APPS[which]!, "--args", `--user-data-dir=${OWN}`, "--no-first-run", "--no-default-browser-check", url], { stdio: "ignore", detached: true }).unref()
   say(`\na ${which} window is opening on takeout.google.com — Past's own, signed into nothing yet. In it:`)
   say(`  1. Sign in to Google (the account holding the export).`)
   if (known) say(`  2. Close the window. The link was already given, so the session was the only thing missing.\n`)
@@ -438,8 +449,8 @@ async function signIn(which: string, known?: string, minutes = 20) {
   }
   const until = Date.now() + minutes * 60_000
   for (let n = 0; Date.now() < until; n++) {
-    await Bun.sleep(3000)
-    try { const { jar, url: click } = fromBrowser(which, "Default", join(OWN, "Default")); if (known ?? click) return { jar, url: known ?? click! } } catch {}
+    await sleep(3000)
+    try { const { jar, url: click } = await fromBrowser(which, "Default", join(OWN, "Default")); if (known ?? click) return { jar, url: known ?? click! } } catch {}
     if (n % 20 === 19) say(`  still waiting${known ? "" : " for that Download click"}… ${Math.round((until - Date.now()) / 60_000)} min left`)
   }
   throw new Error(`nothing signed in after ${minutes} min. Run this again when you have a moment${known ? "" : ", or paste the link with --url <link>"}`)
@@ -476,7 +487,7 @@ function session(jar: Jar, reread: () => Jar) {
     // Said out loud, every round: four silent minutes is indistinguishable from a program that has hung.
     say("session: the host refused it — looking for a fresher one (up to 4 min)")
     for (let round = 0; round < 8; round++) {
-      if (round) { say(`session: waiting for the browser to rotate it… ${round}/8`); await Bun.sleep(30_000) }
+      if (round) { say(`session: waiting for the browser to rotate it… ${round}/8`); await sleep(30_000) }
       try { if (adopt(reread())) { say("session: the browser had a newer one, carrying on"); return true } } catch {}
       if (await mint()) { say("session: re-minted here, carrying on"); return true }
     }
@@ -699,7 +710,7 @@ async function mount(dir?: string) {
     const iso = new Date(mtime).toISOString(), http = new Date(mtime).toUTCString()
     const kind = dir
       ? `<D:resourcetype><D:collection/></D:resourcetype>`
-      : `<D:resourcetype/><D:getcontentlength>${size}</D:getcontentlength><D:getcontenttype>${Bun.file(name).type.split(";")[0] || "application/octet-stream"}</D:getcontenttype><D:getetag>"${etag}"</D:getetag>`
+      : `<D:resourcetype/><D:getcontentlength>${size}</D:getcontentlength><D:getcontenttype>${mimeOf(name).split(";")[0]}</D:getcontenttype><D:getetag>"${etag}"</D:getetag>`
     return `<D:response><D:href>${href(p, dir)}</D:href><D:propstat><D:prop><D:displayname>${esc(name)}</D:displayname>${kind}<D:creationdate>${iso}</D:creationdate><D:getlastmodified>${http}</D:getlastmodified><D:supportedlock><D:lockentry><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry></D:supportedlock></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`
   }
   const multistatus = (body: string, status = 207) => new Response(`<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">${body}</D:multistatus>`, { status, headers: { "content-type": "application/xml; charset=utf-8" } })
@@ -712,7 +723,7 @@ async function mount(dir?: string) {
     return p
   }
   const headers = (e: Entry, extra: Record<string, string> = {}) => ({
-    "content-type": Bun.file(e.path).type.split(";")[0] || "application/octet-stream",
+    "content-type": mimeOf(e.path).split(";")[0],
     "last-modified": new Date(e.mtime || 0).toUTCString(),
     etag: `"${e.o || e.size}"`,
     "accept-ranges": "bytes",
@@ -812,8 +823,8 @@ async function mount(dir?: string) {
     return new Response(null, { status: 405 })
   }
 
-  const server = Bun.serve({
-    port: PORT, hostname: "127.0.0.1", idleTimeout: 255, maxRequestBodySize: Number.MAX_SAFE_INTEGER,
+  const server = await listen({
+    port: PORT, hostname: "127.0.0.1", idleTimeout: 255,
     async fetch(req) {
       try { return await handle(req) }
       catch (e) { console.error(`${req.method} ${new URL(req.url).pathname}: ${e instanceof Error ? e.message : e}`); return new Response(null, { status: e instanceof Error && "status" in e && typeof e.status === "number" ? e.status : 500 }) }
@@ -832,10 +843,15 @@ async function mount(dir?: string) {
     const made = !existsSync(at)
     mkdirSync(at, { recursive: true })
     const gone = () => { if (made) try { rmdirSync(at) } catch {} }
-    const m = Bun.spawn(["mount_webdav", "-S", "-v", "Past", `http://${host}:${server.port}/`, at], { stderr: "pipe" })
-    if (await m.exited) { console.error(`mount_webdav: ${(await new Response(m.stderr).text()).trim() || m.exitCode}`); gone(); process.exit(1) }
+    const m = spawn("mount_webdav", ["-S", "-v", "Past", `http://${host}:${server.port}/`, at], { stdio: ["ignore", "ignore", "pipe"] })
+    let err = ""
+    m.stderr.on("data", (d) => { err += d })
+    const exited = Promise.withResolvers<number>()
+    m.on("exit", (code) => exited.resolve(code ?? 1)).on("error", (e) => { err += e.message; exited.resolve(1) })
+    const code = await exited.promise
+    if (code) { console.error(`mount_webdav: ${err.trim() || code}`); gone(); process.exit(1) }
     console.log(`mounted at ${at} — Ctrl-C unmounts`)
-    const bye = async () => { await Bun.spawn(["diskutil", "unmount", at]).exited; gone(); process.exit(0) }
+    const bye = () => { spawnSync("diskutil", ["unmount", at], { stdio: "ignore" }); gone(); process.exit(0) }
     process.on("SIGINT", bye); process.on("SIGTERM", bye)
   } else {
     console.log(process.platform === "win32" ? `Explorer: net use * ${origin}` : `Files: dav://127.0.0.1:${server.port}/`)
@@ -924,7 +940,7 @@ switch (cmd) {
     const path = drivePath(to ?? basename(file))
     const st = await open()
     const existed = Object.values(st.entries).some((e) => e.path === path)
-    const rec = await upload(Bun.file(file).stream(), path, Math.round(statSync(file).mtimeMs))
+    const rec = await upload(fileStream(file), path, Math.round(statSync(file).mtimeMs))
     await drive.journal(rec)
     console.log(`${pretty(rec.size).padStart(10)}  ${path}${existed ? " (replaced; the old one is in the trash)" : ""}`)
     break
@@ -991,7 +1007,7 @@ switch (cmd) {
     const byPath: Record<string, Entry> = Object.fromEntries(Object.values((await open()).entries).map((e) => [e.path, e]))
     const todo: { file: string; path: string; size: number; mtime: number }[] = []
     let same = 0
-    for (const rel of new Bun.Glob("**").scanSync({ cwd: dir, onlyFiles: true, dot: true })) {
+    for (const rel of readdirSync(dir, { recursive: true, withFileTypes: true }).filter((d) => d.isFile()).map((d) => relative(dir, join(d.parentPath, d.name)))) {
       const path = `${prefix}/${rel.split(sep).join("/")}`
       if (path.startsWith(`${prefix}/.past/`) || SHADOW.test(path) || path.endsWith(".part")) continue
       const s = statSync(join(dir, rel))
@@ -1002,7 +1018,7 @@ switch (cmd) {
     const total = todo.reduce((s, t) => s + t.size, 0)
     let n = 0, bytes = 0
     await parallel(todo, 4, async (t) => {
-      await drive.journal(await upload(Bun.file(t.file).stream(), t.path, t.mtime))
+      await drive.journal(await upload(fileStream(t.file), t.path, t.mtime))
       n++; bytes += t.size
       process.stderr.write(`\r${n} files · ${pretty(bytes)} of ${pretty(total)}   `)
     })
@@ -1069,7 +1085,7 @@ switch (cmd) {
     if (!args.includes("--takeout")) {
       if (!srcs.length) usage()
       await open()
-      await importTakeout(srcs.map((s) => Bun.file(s)), opts)
+      await importTakeout(await Promise.all(srcs.map(async (s) => { const b = await openAsBlob(s); return { name: s, size: b.size, slice: (a?: number, z?: number) => b.slice(a, z) } })), opts)
       break
     }
     // The one click on Download is the only step Google counts and the only one needing the passkey. What it leaves
@@ -1086,9 +1102,9 @@ switch (cmd) {
     const source = file
       // A session file is either what this wrote ({url, jar}) or just the two cookies copied out of DevTools.
       ? () => { const j = JSON.parse(readFileSync(file, "utf8")); const jar = (j.jar ?? j) as Jar; return { jar, url: given ?? (j.url ? String(j.url) : undefined) } }
-      : () => { const { jar, url } = fromBrowser(which, profile, own ? join(OWN, "Default") : ""); return { jar, url: given ?? url } }
+      : async () => { const { jar, url } = await fromBrowser(which, profile, own ? join(OWN, "Default") : ""); return { jar, url: given ?? url } }
     let jar: Jar | undefined, url: string | undefined
-    try { ({ jar, url } = source()) } catch (e) { if (!own) { console.error(e instanceof Error ? e.message : String(e)); process.exit(1) } }
+    try { ({ jar, url } = await source()) } catch (e) { if (!own) { console.error(e instanceof Error ? e.message : String(e)); process.exit(1) } }
     // Nothing to go on and nothing was named: open the window and wait for the one click, rather than explain it.
     if (own && (!jar || !url)) try { ({ jar, url } = await signIn(which, given)) } catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(1) }
     if (!jar || !url) {
