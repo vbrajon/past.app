@@ -250,7 +250,7 @@ test("photos: albums link the year entry, album-only by taken year, sidecar t/ll
   expect([...store.keys()].filter((k) => k.startsWith("/o/")).length).toBe(5) // four photos and the bundle
 
   const again = await imp(zip)
-  expect({ imported: again.imported, linked: again.linked, skipped: again.skipped }).toEqual({ imported: 0, linked: 0, skipped: 6 }) // b.jpg is found by name on the drive: link only, no year item to skip
+  expect({ imported: again.imported, linked: again.linked, skipped: again.skipped }).toEqual({ imported: 0, linked: 0, skipped: 5 }) // b.jpg and the album's c.jpg (landed as "c (2).jpg") are found by name on the drive: links only, no year item to skip
 })
 
 // Shells: the plan flattens to executor items (zip, entry, destination, sidecar or meta, twin hashes);

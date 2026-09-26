@@ -150,8 +150,16 @@ export async function planTakeout(drv, blobs) {
   const bySize = new Map() // size → live entries carrying h: the only candidates a hash can confirm
   for (const e of Object.values(entries)) if (e.h) (bySize.get(e.size) ?? bySize.set(e.size, []).get(e.size)).push(e)
   const claimed = new Map(Object.values(entries).map((e) => [e.path, e.size])) // path → size, drive then plan
-  // name:size → the photo's year entry (drive, then plan): how an album names its files
-  const photos = new Map(Object.values(entries).filter((e) => e.path.startsWith("/photos/")).map((e) => [`${e.path.split("/").pop()}:${e.size}`, e]))
+  // name:size → the photo's year entry (drive, then plan): how an album names its files. A year entry that landed as
+  // `name (2).jpg` — two different photos of one name in one year — still answers to the name the album uses.
+  const photos = new Map()
+  for (const e of Object.values(entries)) {
+    if (!e.path.startsWith("/photos/")) continue
+    const name = e.path.split("/").pop()
+    photos.set(`${name}:${e.size}`, e)
+    const plain = name.replace(/ \(\d+\)(\.[^.]+)$/, "$1")
+    if (plain !== name && !photos.has(`${plain}:${e.size}`)) photos.set(`${plain}:${e.size}`, e)
+  }
   const plan = [], albums = [], links = [], sidecars = new Map(), truncated = [], bundles = []
   for (const blob of blobs) {
     const listed = await zipList(blob), jsons = []

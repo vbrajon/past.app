@@ -1079,9 +1079,14 @@ switch (cmd) {
     process.stderr.write("\r")
     console.log(`${all.length} entries, ${ghosts.length} with no bytes`)
     for (const [, e] of ghosts) console.log(`${pretty(e.size).padStart(10)}  ${e.path}`)
-    if (!ghosts.length || !args.includes("--fix")) { if (ghosts.length) console.log("\npast fsck --fix moves them to the trash (restorable for 30 days)"); break }
-    await drive.journal({ op: "rm", ids: ghosts.map(([id]) => id) })
-    console.log(`\n${ghosts.length} entries moved to the trash`)
+    if (!ghosts.length || !args.includes("--fix")) { if (ghosts.length) console.log("\npast fsck --fix drops them: there are no bytes to restore, and an import would otherwise restore the record (its path and size match) and the hole with it"); break }
+    // Trashed then purged in one go: a trashed ghost matches an import's path+size and is "restored" for free — a
+    // record with no bytes behind it, again. Purge is 404-safe on the bytes and drops the record for good.
+    const rec = { op: "rm", ids: ghosts.map(([id]) => id) }
+    await drive.journal(rec)
+    drive.apply(st, rec)
+    await drive.purge({ entries: st.entries, trash: st.trash }, ghosts.map(([id]) => id))
+    console.log(`\n${ghosts.length} entries dropped: their bytes were not on the store`)
     break
   }
   case "get": {
