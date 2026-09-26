@@ -173,8 +173,14 @@ export const drive = {
     const auth = this.token ? `Bearer ${this.token}` : this.link ? `Share ${this.link.sid}` : null
     const headers = { ...(auth ? { authorization: auth } : {}), ...(typeof opts.body === "string" ? { "content-type": "application/json" } : {}) }
     let r
-    try { r = await fetch(this.origin + path, { ...opts, headers }) }
-    catch (e) { opts.signal?.throwIfAborted(); this._backoff(); throw Object.assign(new Error("offline"), { status: 503 }) }
+    // A busy box behind the worker answers 503 for a moment (a listing, a signature): a read is asked once more
+    // after a breath before it is an error — a command with no later, a page mid-boot, need not fail on one.
+    for (let tries = 0; ; tries++) {
+      try { r = await fetch(this.origin + path, { ...opts, headers }) }
+      catch (e) { opts.signal?.throwIfAborted(); this._backoff(); throw Object.assign(new Error("offline"), { status: 503 }) }
+      if ((r.status === 429 || r.status === 503) && tries < 2 && (opts.method ?? "GET") === "GET") { await r.body?.cancel(); await abortable(new Promise((ok) => setTimeout(ok, 1500 * (tries + 1))), opts.signal); continue }
+      break
+    }
     const j = await r.json().catch(() => null)
     opts.signal?.throwIfAborted()
     if (r.ok) this._pauseMs = 0
