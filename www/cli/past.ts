@@ -359,6 +359,21 @@ async function mintLacking(lacking: (Entry & { id: string })[]) {
   await flush()
   say(`${live ? "\n" : ""}✓ thumbnails done · ${made} made${done - made ? ` · ${done - made} this machine could not make` : ""} in ${clock((Date.now() - t0) / 1000)}`)
 }
+// The uplink, in bytes per second: four 2 MB objects PUT to the store at once and deleted, timed — one stream alone
+// measures latency, not the link (2 MB alone said 3.5 MB/s on a line that then carried 37). Whole bodies with their
+// length, a WebDAV box refusing chunked ones. Fifteen seconds is the most it waits: cut short, the link is under
+// 550 KB/s and every time reads "over". Sixteen lanes on a fast line still beat the probe: the run's own line says the truth.
+async function uplink(): Promise<{ rate: number; over: boolean }> {
+  const paths = Array.from({ length: 4 }, () => `/o/${drive.randId()}`)
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 15_000)
+  const t0 = Date.now()
+  try {
+    const rs = await Promise.all(paths.map(async (p) => fetch(await drive.url("PUT", p), { method: "PUT", body: crypto.getRandomValues(new Uint8Array(2 << 20)), signal: ctl.signal })))
+    for (const r of rs) await r.body?.cancel()
+    return { rate: rs.every((r) => r.ok) ? (8 << 20) / ((Date.now() - t0) / 1000) : 0, over: false }
+  } catch { return { rate: ctl.signal.aborted ? (8 << 20) / 15 : 0, over: ctl.signal.aborted } }
+  finally { clearTimeout(t); for (const p of paths) drive.rm(p).catch(() => {}) }
+}
 const clock = (s: number) => (s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : s >= 60 ? `${Math.round(s / 60)} min` : `${Math.round(s)} s`)
 
 // ---- Google Takeout, read in place ----
@@ -709,13 +724,19 @@ async function importTakeout(zips: { name: string; size: number; slice: (a?: num
   const items: Item[] = plan.items
     .filter((it: Item) => videos || !VIDEO.test(it.path))
     .sort((a: Item, b: Item) => first(a) - first(b) || Number(b.path.match(YEAR)?.[1] ?? 0) - Number(a.path.match(YEAR)?.[1] ?? 0))
-  // What the user asked for before a night of it: how many photos, how many videos, how much else, and the bytes
-  // each costs — the videos being, on a phone's export, almost all of them.
+  // What the user asked for before a night of it: how many photos, how many videos, how much else, the bytes each
+  // costs and the time — from the uplink, measured now with a 2 MB probe to the drive (deleted after), since every
+  // byte read from Google is sealed here and sent up: the uplink is the whole cost. A probe that cannot finish in
+  // 15 s says the link is slower than 140 KB/s, and the numbers say so.
   const kinds = ["files", "photos", "videos", "album entries"]
   const tally = items.reduce((t: number[][], it) => { const k = first(it); t[k]![0]++; t[k]![1] += it.link ? 0 : it.e?.size ?? 0; return t }, kinds.map(() => [0, 0]))
   const skipped = plan.items.length - items.length
-  say(`${plan.items.length + plan.present} items in the export · ${plan.present} already on the drive${skipped ? ` · ${skipped} videos left out (--no-videos)` : ""}`)
-  for (const [k, c] of tally.entries()) if (c[0]) say(`  to import  ${String(c[0]).padStart(6)} ${kinds[k]!.padEnd(13)} ${(c[1] ? pretty(c[1]!) : "no bytes").padStart(9)}${k === 2 ? "   ← the long part" : ""}`)
+  const total = tally.reduce((s, c) => s + c[1]!, 0)
+  const up = total ? await uplink() : { rate: 0, over: false }
+  const eta = (b: number) => (b && up.rate ? ` · ${up.over ? "over " : "~"}${clock(b / up.rate)}` : "")
+  say(`${plan.items.length + plan.present} items in the export · ${plan.present} already on the drive${skipped ? ` · ${skipped} videos left out (--no-videos)` : ""}${up.rate ? ` · uplink ${up.over ? "under " : ""}${pretty(up.rate)}/s` : ""}`)
+  for (const [k, c] of tally.entries()) if (c[0]) say(`  to import  ${String(c[0]).padStart(6)} ${kinds[k]!.padEnd(13)} ${(c[1] ? pretty(c[1]!) : "no bytes").padStart(9)}${eta(c[1]!)}`)
+  if (total && up.rate) say(`  all in ${up.over ? "over " : "~"}${clock(total / up.rate)} at this uplink · photos first, so the gallery is whole well before the videos are`)
   if (dry) { // per zip: media, album links and the sidecar bundle the drive lacks (by path and size, not by content). "done" = nothing left in it
     for (const z of zips) {
       const listed = await zipList(z), mine = plan.items.filter((it: { blob: unknown }) => it.blob === z)
