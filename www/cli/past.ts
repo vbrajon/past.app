@@ -7,12 +7,12 @@
 //   past mv <from> <to>          a file or a folder; `to` an existing folder = into it
 //   past sync <dir>              a local mirror of the drive, decrypted; run again for the changes. What Leaving promises
 //   past backup <dir> [prefix]   a local folder into the drive; run again for the new and changed files
-//   past import <zip…>           Takeout archives already on this disk into the drive; --plan says, per zip, what the drive still lacks.
-//                                Thumbnails are made here (sips on a Mac, ffmpeg elsewhere) as the bytes go by, and for whatever the drive holds without one
-//   past import --takeout [browser [profile]]  the export itself, read from Google by range: nothing lands on disk. Alone: Past's own window (any
-//                                Chromium, any OS) — sign in, click Download once, it closes itself, the pair is kept sealed. With a browser named:
-//                                its profile's cookies and download history. --url <link> when a history cannot be read; --session <file> for
+//   past import                  the export itself, read from Google by range: nothing lands on disk. Past's own window (any Chromium, any OS) —
+//                                sign in, click Download once, it closes itself, the pair is kept sealed. `import chrome [profile]` (brave, edge,
+//                                chromium): that browser's own cookies and download history instead. Thumbnails are made here (sips on a Mac,
+//                                ffmpeg elsewhere) as the bytes go by, and for whatever the drive holds without one. --url <link> when a history cannot be read; --session <file> for
 //                                cookies taken elsewhere ({ url, jar }). Files first, then photos newest year first, then videos (--no-videos: not at all).
+//   past import <zip…>           Takeout archives already on this disk into the drive; --plan says, per zip, what the drive still lacks.
 //   past mount [dir]             the drive as a local WebDAV volume: Finder, Explorer, Nautilus. macOS mounts it at dir (a temp dir, removed on Ctrl-C).
 //                                Whole reads stay in ~/.cache/past, sealed: with the authorizer unreachable the volume still opens, read-only, on what is there
 //   past trash [--empty]         what waits in the trash (30 days); --empty deletes it for good
@@ -67,7 +67,7 @@ const MIME: Record<string, string> = {
 const mimeOf = (name: string) => MIME[name.split(".").pop()!.toLowerCase()] ?? "application/octet-stream"
 
 function usage(): never {
-  console.error("usage: past login <origin> <code> | ls [path] | get <path> [dest] | put <file> [path] | rm <path> | mv <from> <to> | sync <dir> | backup <dir> [prefix] | mount [dir]\n       past import <zip…> [--no-videos] [--plan] | import --takeout [browser [profile]] [--url <link>] [--session <file>] | trash [--empty] | restore <path> | share <path> [password] [devices] | shares | unshare <sid> | fsck [--fix] | logout | serve")
+  console.error("usage: past login <origin> <code> | ls [path] | get <path> [dest] | put <file> [path] | rm <path> | mv <from> <to> | sync <dir> | backup <dir> [prefix] | mount [dir]\n       past import [browser [profile] | zip…] [--no-videos] [--plan] [--url <link>] [--session <file>] | trash [--empty] | restore <path> | share <path> [password] [devices] | shares | unshare <sid> | fsck [--fix] | logout | serve")
   process.exit(2)
 }
 
@@ -1202,8 +1202,9 @@ switch (cmd) {
     console.log(`${sid} revoked`)
     break
   }
+  // past import                                        the export itself, read from Google by range, nothing on disk: Past's own window
+  // past import <browser> [profile]                    the same, the session read from that browser's profile
   // past import <zip>… [--no-videos] [--plan]          Takeout archives already on this disk
-  // past import --takeout [browser [profile]]          the export itself, read from Google by range, nothing on disk
   //   --url <link>       the signed link, when the browser's own history cannot be read
   //   --session <file>   cookies and link from elsewhere, for a browser this machine cannot read: { url, jar }
   case "import": {
@@ -1211,8 +1212,7 @@ switch (cmd) {
     planMode = opts.plan
     const takes = new Set(["--url", "--session"]) // flags with a value: the value is not a positional
     const srcs = args.filter((a, i) => !a.startsWith("--") && !takes.has(args[i - 1] ?? ""))
-    if (!args.includes("--takeout")) {
-      if (!srcs.length) usage()
+    if (srcs.length && srcs.every((s) => /\.zip$/i.test(s))) {
       await open()
       await importTakeout(await Promise.all(srcs.map(async (s) => { const b = await openAsBlob(s); return { name: s, size: b.size, slice: (a?: number, z?: number) => b.slice(a, z) } })), opts)
       break
