@@ -23,7 +23,7 @@
 // The code is a recovery code tied to the passkey that minted it: full access, like an ssh key. Tokens last an hour;
 // drive.js re-mints them from the code on 401 (`_deviceCode`), so a long sync never stops.
 // `serve` never reaches the hosting layer: what past.app adds (accounts, fleet, signup) is a directory this binary does not know.
-import { accessSync, chmodSync, closeSync, constants, createReadStream, existsSync, mkdirSync, mkdtempSync, openAsBlob, openSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs"
+import { accessSync, chmodSync, closeSync, constants, createReadStream, existsSync, mkdirSync, mkdtempSync, openAsBlob, openSync, readFileSync, readSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs"
 import { lookup } from "node:dns/promises"
 import { homedir, hostname, tmpdir } from "node:os"
 import { createDecipheriv, createHash, pbkdf2Sync } from "node:crypto"
@@ -155,6 +155,8 @@ async function open(): Promise<State> {
 // Sealed bytes of an object: the cache when a whole read landed there, else the store. A whole read is kept on its way
 // through (a Range is not); the cached header answers the key with no head read.
 const cached = (e: Entry) => { const p = join(cacheDir, "o", e.o); return statSync(p, { throwIfNoEntry: false })?.size === drive.sealedLen(e.size) ? p : null }
+// Bytes [a, b) of a cached object, read in place: a header or a Range, never the whole file.
+const readAt = (p: string, a: number, b: number) => { const fd = openSync(p, "r"); try { const out = new Uint8Array(b - a); return out.subarray(0, readSync(fd, out, 0, b - a, a)) } finally { closeSync(fd) } }
 const caching = new Set<Promise<void>>() // cache writes in flight: a command waits for them before it exits
 async function sealedStream(e: Entry): Promise<ReadableStream<Uint8Array>> {
   const c = cached(e)
@@ -176,7 +178,7 @@ async function sealedStream(e: Entry): Promise<ReadableStream<Uint8Array>> {
 }
 async function sealedRange(e: Entry, a: number, b: number): Promise<Uint8Array> {
   const c = cached(e)
-  if (c) return new Uint8Array(await c.slice(a, b).arrayBuffer())
+  if (c) return readAt(c, a, b)
   if (offline) throw Object.assign(new Error(`${e.path}: not on this device`), { status: 503 })
   const r = await fetch(await drive.url("GET", `/o/${e.o}`), { headers: { range: `bytes=${a}-${b - 1}` } })
   if (!r.ok) throw Object.assign(new Error(`GET o/${e.o}: ${r.status}`), { status: 502 })
@@ -196,7 +198,7 @@ function rawKey(e: Entry) {
   let p = keys.get(e.o)
   if (!p) {
     const c = cached(e)
-    p = e.k ? Promise.resolve(new Uint8Array(Buffer.from(e.k, "base64url"))) : c ? c.slice(0, 64).arrayBuffer().then((h: ArrayBuffer) => drive.unwrapKey(new Uint8Array(h))) : drive.headerKey(`/o/${e.o}`)
+    p = e.k ? Promise.resolve(new Uint8Array(Buffer.from(e.k, "base64url"))) : c ? drive.unwrapKey(readAt(c, 0, 64)) : drive.headerKey(`/o/${e.o}`)
     keys.set(e.o, p)
     p.catch(() => keys.delete(e.o))
   }
@@ -621,8 +623,28 @@ function session(jar: Jar, reread: () => Promise<Jar>, keep?: (jar: Jar) => Prom
     }
     return false
   })().finally(() => { flight = null }))
+  // A range Google stops sending is kept open for good: no error, a lane stuck forever (five of them, eight minutes,
+  // on an idle link). No byte for a minute — the headers, or any read after — and it is cut as "timed out", which the
+  // import tries again like any dropped connection.
+  const watched = async (url: string, range: string) => {
+    const ctl = new AbortController()
+    const stalled = () => new Error(`GET ${basename(new URL(url).pathname)} ${range}: timed out, no byte from Google for a minute`)
+    let dog = setTimeout(() => ctl.abort(), 60_000)
+    const r = await fetch(url, { headers: { cookie: cookie(), range }, redirect: "manual", signal: ctl.signal }).catch((e) => { throw ctl.signal.aborted ? stalled() : e }).finally(() => clearTimeout(dog))
+    if (!r.body) return r
+    const reader = r.body.getReader()
+    return new Response(new ReadableStream<Uint8Array>({
+      async pull(c) {
+        dog = setTimeout(() => ctl.abort(), 60_000)
+        try { const { done, value } = await reader.read(); if (done) c.close(); else c.enqueue(value) }
+        catch (e) { throw ctl.signal.aborted ? stalled() : e }
+        finally { clearTimeout(dog) }
+      },
+      cancel(why) { return reader.cancel(why) },
+    }), { status: r.status, headers: r.headers })
+  }
   return async function get(url: string, range: string, retry = true): Promise<Response> {
-    const r = await fetch(url, { headers: { cookie: cookie(), range }, redirect: "manual" })
+    const r = await watched(url, range)
     if (r.status === 206) return r
     await r.body?.cancel()
     if (r.status !== 302 || !retry) throw new Gone(r.status, `GET ${basename(new URL(url).pathname)} ${range}: ${r.status}`)
@@ -680,7 +702,8 @@ async function takeoutZips(link: string, jar: Jar, reread: () => Promise<Jar>, k
     const size = Number(head.headers.get("content-range")!.split("/")[1])
     const slice = (a = 0, b = size) => ({
       size: b - a,
-      stream: () => new ReadableStream<Uint8Array>({ async start(c) { try { const s = await get(at, `bytes=${a}-${b - 1}`); for await (const x of s.body!) c.enqueue(x) ; c.close() } catch (e) { c.error(e) } } }),
+      // Read at its reader's pace: pushed all at once, a 400 MB video read fast from Google and sent up slowly sat in memory.
+      stream: () => { let s: ReadableStreamDefaultReader<Uint8Array> | null = null; return new ReadableStream<Uint8Array>({ async pull(c) { s ??= (await get(at, `bytes=${a}-${b - 1}`)).body!.getReader(); const { done, value } = await s.read(); if (done) c.close(); else c.enqueue(value) }, cancel(why) { return s?.cancel(why) } }) },
       arrayBuffer: async () => (await get(at, `bytes=${a}-${b - 1}`)).arrayBuffer(),
     })
     zips.push({ name: basename(name), size, slice })
