@@ -322,12 +322,13 @@ async function lackingThumbs(entries: Iterable<Entry & { id: string }>) {
   const have = new Set((await drive.ls("/t")).map((o: { path: string }) => o.path.slice(3)))
   return [...entries].filter((e) => MEDIA.test(e.path) && !have.has(e.o)).sort((a, b) => Number(VIDEO.test(a.path)) - Number(VIDEO.test(b.path)))
 }
-async function mintLacking(lacking: (Entry & { id: string })[]) {
+// `show(line)` carries the progress: the import paints it on its own live line, beside the media's.
+async function mintLacking(lacking: (Entry & { id: string })[], show: (line: string) => void) {
   if (!lacking.length) return
   const bytes = lacking.reduce((s, e) => s + e.size, 0)
-  say(`→ thumbnails · ${lacking.length} media on the drive without one · ${pretty(bytes)} to read from the store`)
-  const live = process.stdout.isTTY, t0 = Date.now()
-  let done = 0, made = 0, gone = 0, read = 0, said = 0, meta: Record<string, { ph: string; tk: string }> = {}
+  say(`→ thumbnails · ${lacking.length} media on the drive without one · ${pretty(bytes)} to read from the store, beside the import`)
+  const t0 = Date.now()
+  let done = 0, made = 0, gone = 0, read = 0, meta: Record<string, { ph: string; tk: string }> = {}
   const flush = async () => { const m = meta; meta = {}; if (Object.keys(m).length) await drive.journal({ op: "meta", m }) }
   await parallel(lacking, 4, async (e) => {
     const r = await fetch(await drive.url("GET", `/o/${e.o}`))
@@ -337,13 +338,12 @@ async function mintLacking(lacking: (Entry & { id: string })[]) {
     if (t) { meta[e.id] = t; made++ }
     done++; read += e.size
     if (Object.keys(meta).length >= 64) await flush()
-    const s = (Date.now() - t0) / 1000, rate = read / Math.max(s, 1)
-    const line = `thumbnails ${done}/${lacking.length} · ${pretty(read)} / ${pretty(bytes)} · ${pretty(rate)}/s · ${rate > 0 ? clock((bytes - read) / rate) : "…"} left · ${e.path.split("/").pop()?.slice(0, 32)}`
-    if (live) process.stdout.write(`\r${line.padEnd(110)}`)
-    else if (Date.now() - said > 60_000) { said = Date.now(); say(line) }
+    const rate = read / Math.max((Date.now() - t0) / 1000, 1)
+    show(`thumbnails ${done}/${lacking.length} · ${pretty(read)} / ${pretty(bytes)} · ${rate > 0 ? clock((bytes - read) / rate) : "…"} left`)
   })
   await flush()
-  say(`${live ? "\n" : ""}✓ thumbnails done · ${made} made${done - made - gone ? ` · ${done - made - gone} this machine could not make` : ""}${gone ? ` · ${gone} whose bytes are gone from the store (past fsck)` : ""} in ${clock((Date.now() - t0) / 1000)}`)
+  show("")
+  say(`${process.stdout.isTTY ? "\n" : ""}✓ thumbnails done · ${made} made${done - made - gone ? ` · ${done - made - gone} this machine could not make` : ""}${gone ? ` · ${gone} whose bytes are gone from the store (past fsck)` : ""} in ${clock((Date.now() - t0) / 1000)}`)
 }
 // The uplink, in bytes per second: four 2 MB objects PUT to the store at once and deleted, timed — one stream alone
 // measures latency, not the link (2 MB alone said 3.5 MB/s on a line that then carried 37). Whole bodies with their
@@ -714,20 +714,20 @@ async function takeoutZips(link: string, jar: Jar, reread: () => Promise<Jar>, k
 
 const VIDEO = /\.(mov|mp4|m4v|avi|3gp|mkv|webm)$/i
 const YEAR = /^\/photos\/(\d{4})\//
-// What to import first, from a plan that may be 362 GB: Drive and the other services (small, and what a mail or a
-// tax return is worth), then photos newest year first — the ones the user would look for tonight — then videos,
-// 98 % of the bytes here. Range reads make the order free: a video left for later is never fetched. Album entries
-// are last, and are told apart by `link`, not by their path: a folder name is a guess, that flag is the fact.
-// They are not copies — each is a second name for a photo, journaled once that photo is on the drive — so they
-// cost no bytes, and the executor holds them back until every upload is done anyway.
-type Item = { path: string; link?: boolean; e?: { size: number } }
-const first = (it: Item) => (it.link ? 3 : VIDEO.test(it.path) ? 2 : YEAR.test(it.path) ? 1 : 0)
-// Takeout zips into the drive: local files, or an export read in place (`--takeout`). Files, then the newest photos,
-// then videos (`--no-videos` leaves them for another run); what the drive has is skipped, so a killed run resumes.
+// What to import first, from a plan that may be 362 GB: whole albums — the photos and videos someone chose to keep
+// together, each entry written as its photo lands — then the other photos newest year first, the ones the user would
+// look for tonight, then videos, 98 % of the bytes here, then Drive and the other services. Range reads make the
+// order free: a video left for later is never fetched. Album entries are told apart by `link`, not by their path: a
+// folder name is a guess, that flag is the fact. They are not copies — a second name for a photo — so no bytes.
+type Item = { path: string; link?: boolean; src?: string; e?: { name: string; size: number } }
+// Takeout zips into the drive: local files, or an export read in place. Albums, the newest photos, videos
+// (`--no-videos` leaves them for another run), then files; what the drive has is skipped, so a killed run resumes.
 async function importTakeout(zips: { name: string; size: number; slice: (a?: number, b?: number) => unknown }[], { videos, plan: dry }: { videos: boolean; plan: boolean }) {
   const { planTakeout, importTakeout, zipList } = await import("../apps/import/zip.js")
   say(`reading the drive and comparing it with the export… (a minute on a large one)`)
   const plan = await planTakeout(drive, zips)
+  const albumed = new Set(plan.items.filter((it: Item) => it.link).map((it: Item) => it.src))
+  const first = (it: Item) => (it.link || albumed.has(it.src) ? 0 : VIDEO.test(it.path) ? 2 : YEAR.test(it.path) ? 1 : 3)
   const items: Item[] = plan.items
     .filter((it: Item) => videos || !VIDEO.test(it.path))
     .sort((a: Item, b: Item) => first(a) - first(b) || Number(b.path.match(YEAR)?.[1] ?? 0) - Number(a.path.match(YEAR)?.[1] ?? 0))
@@ -735,7 +735,7 @@ async function importTakeout(zips: { name: string; size: number; slice: (a?: num
   // costs and the time — from the uplink, measured now with a 2 MB probe to the drive (deleted after), since every
   // byte read from Google is sealed here and sent up: the uplink is the whole cost. A probe that cannot finish in
   // 15 s says the link is slower than 140 KB/s, and the numbers say so.
-  const kinds = ["files", "photos", "videos", "album entries"]
+  const kinds = ["album items", "photos", "videos", "files"]
   const tally = items.reduce((t: number[][], it) => { const k = first(it); t[k]![0]++; t[k]![1] += it.link ? 0 : it.e?.size ?? 0; return t }, kinds.map(() => [0, 0]))
   const skipped = plan.items.length - items.length
   const total = tally.reduce((s, c) => s + c[1]!, 0)
@@ -743,7 +743,7 @@ async function importTakeout(zips: { name: string; size: number; slice: (a?: num
   const eta = (b: number) => (b && up.rate ? ` · ${up.over ? "over " : "~"}${clock(b / up.rate)}` : "")
   say(`${plan.items.length + plan.present} items in the export · ${plan.present} already on the drive${skipped ? ` · ${skipped} videos left out (--no-videos)` : ""}${up.rate ? ` · uplink ${up.over ? "under " : ""}${pretty(up.rate)}/s` : ""}`)
   for (const [k, c] of tally.entries()) if (c[0]) say(`  to import  ${String(c[0]).padStart(6)} ${kinds[k]!.padEnd(13)} ${(c[1] ? pretty(c[1]!) : "no bytes").padStart(9)}${eta(c[1]!)}`)
-  if (total && up.rate) say(`  all in ${up.over ? "over " : "~"}${clock(total / up.rate)} at this uplink · photos first, so the gallery is whole well before the videos are`)
+  if (total && up.rate) say(`  all in ${up.over ? "over " : "~"}${clock(total / up.rate)} at this uplink · albums first, then photos, so the gallery is whole well before the videos are`)
   if (dry) { // per zip: media, album links and the sidecar bundle the drive lacks (by path and size, not by content). "done" = nothing left in it
     for (const z of zips) {
       const listed = await zipList(z), mine = plan.items.filter((it: { blob: unknown }) => it.blob === z)
@@ -767,7 +767,8 @@ async function importTakeout(zips: { name: string; size: number; slice: (a?: num
   const t0 = Date.now()
   // The executor reports an upload by its entry name in the zip and an album entry by its drive path, which is the
   // one place `/Albums/` is a fact and not a guess: the same four phases, read back from what each step announces.
-  const phaseOf = (name: string) => (name.startsWith("/Albums/") ? 3 : VIDEO.test(name) ? 2 : /Photos from \d{4}\//.test(name) ? 1 : 0)
+  const inAlbum = new Set(items.filter((it) => !it.link && first(it) === 0).map((it) => it.e!.name))
+  const phaseOf = (name: string) => (name.startsWith("/Albums/") || inAlbum.has(name) ? 0 : VIDEO.test(name) ? 2 : /Photos from \d{4}\//.test(name) ? 1 : 3)
   // The pool finishes out of order, so a straggler from the phase before must not re-announce it: phases only ever
   // move forward, and each phase's own totals are what the plan already said, not a difference of counters.
   const cost = (b: number) => (b ? pretty(b) : "no bytes") // an album entry is a name, not a copy: the same words as the plan
@@ -778,12 +779,16 @@ async function importTakeout(zips: { name: string; size: number; slice: (a?: num
   // is none. Their end is said once; the media's line then stands alone.
   const allSidecars = plan.bundles.reduce((s: number, b: { jsons: unknown[] }) => s + b.jsons.length, 0)
   if (plan.bundles.length) say(`→ sidecars · ${allSidecars.toLocaleString()} in ${plan.bundles.length} bundles, beside the media · everything Google said about the export, so the zips are never needed again`)
-  let bundle = "", progress = ""
+  let bundle = "", progress = "", thumbs = ""
   const paint = () => {
-    const line = [progress, bundle].filter(Boolean).join(" · ")
+    const line = [progress, bundle, thumbs].filter(Boolean).join(" · ")
     if (live) { const w = (process.stdout.columns || 120) - 1; process.stdout.write(`\r${line.slice(0, w).padEnd(w)}`) } // wider than the terminal it would wrap, and scroll instead of rewrite
-    else if (Date.now() - said > 60_000) { said = Date.now(); say(line) }
+    else if (line && Date.now() - said > 60_000) { said = Date.now(); say(line) }
   }
+  // Media the drive held without a tile before this run (older runs, failures): read from the store beside the
+  // import — downlink against its uplink, so the overlap is nearly free. Listed from the plan's snapshot: what this
+  // run uploads gets its tile on the way. The drive's tile list is read before any upload lands.
+  const backfill = lackingThumbs([...plan.byPath.values()]).then((l) => mintLacking(l, (line) => { thumbs = line; paint() })).catch((e) => { thumbs = ""; say(`\nthumbnails: ${e.message} — the next run tries again`) })
   const r = await importTakeout(drive, plan, { items, parallel: 16, thumb: mintThumb, onBundle: ({ done, total, read, sidecars, written }: { done: number; total: number; read: number; sidecars: number; written?: boolean }) => {
     // Sidecars read so far over every bundle, against the rate since the start: what is left, and when.
     const sofar = plan.bundles.slice(0, done).reduce((s: number, b: { jsons: unknown[] }) => s + b.jsons.length, 0) + (written ? 0 : read)
@@ -805,12 +810,13 @@ async function importTakeout(zips: { name: string; size: number; slice: (a?: num
     paint()
   } })
   if (phase >= 0) say(`\n✓ ${kinds[phase]} done · ${tally[phase]![0]} · ${cost(tally[phase]![1]!)} in ${clock((Date.now() - began) / 1000)}`) // the last phase ends when the run does
+  progress = ""
   const leftN = items.length - r.imported - r.restored - r.same - r.linked - r.errors.length
   say(`\n${r.imported} imported · ${pretty(r.bytes)} in ${clock(r.seconds)}${r.restored ? ` · ${r.restored} restored` : ""}${r.same ? ` · ${r.same} same bytes` : ""}${r.linked ? ` · ${r.linked} album links` : ""}${r.bundled ? ` · ${r.bundled} sidecar bundles` : ""}${r.errors.length ? ` · ${r.errors.length} errors` : ""}`)
   for (const e of r.errors.slice(0, 20)) console.error(`  ${e}`)
   if (r.errors.length > 20) console.error(`  … ${r.errors.length - 20} more`)
   if (leftN > 0 || r.errors.length) say(`left to import: ${leftN + r.errors.length} — run the same command again`)
-  await mintLacking(await lackingThumbs(plan.byPath.values())) // what this run and the ones before left without a tile
+  await backfill
 }
 
 // A WebDAV server on the loopback, the drive decrypted on the way through: the OS's own client (Finder, the Windows

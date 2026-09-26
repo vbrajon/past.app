@@ -211,11 +211,10 @@ test("import takeout: local zip photos first, then the export read by range, new
     expect(cookie).toContain("__Secure-1PSID=from-profile")
     expect(cookie).not.toContain("other")
     expect(run.out).toContain("5 items in the export · 2 already on the drive") // b.jpg, its album entry and the video; a.jpg and doc are there
-    expect(run.out.indexOf("→ photos")).toBeLessThan(run.out.indexOf("→ videos")) // 2024's photo before 2023's video
-    // Album entries are the last phase and cost nothing; the phase that precedes them is closed, and so are they.
-    expect(run.out.indexOf("→ videos")).toBeLessThan(run.out.indexOf("→ album entries · 1 · no bytes"))
+    // Albums first, whole: b.jpg (in Vacances) and its entry are one phase, closed before the video's.
+    expect(run.out.indexOf("→ album items · 2 · 1.5 KB")).toBeGreaterThan(-1)
+    expect(run.out.indexOf("✓ album items done · 2 · 1.5 KB")).toBeLessThan(run.out.indexOf("→ videos"))
     expect(run.out).toContain("✓ videos done")
-    expect(run.out).toContain("✓ album entries done · 1 · no bytes")
     expect(run.out).toContain("1 album links")
     expect((await past("ls", "Albums/Vacances")).out.trim()).toBe("1.5 KB  b.jpg")
     expect((await past("get", "photos/2023/v.mp4", join(work, "v.mp4"))).exit).toBe(0)

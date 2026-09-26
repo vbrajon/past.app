@@ -253,7 +253,7 @@ export async function putBundles(drv, plan, onBundle = () => {}) {
   return n
 }
 
-// ---- import: the bundles beside the uploads, then the links ----
+// ---- import: the bundles beside the uploads, each album entry as its photo lands ----
 // The bundles are what the zip can never be asked for twice: an import of 300 GB is hours long and may be stopped
 // (a killed run, an expired session), and everything Google said about the export must be on the drive when it is.
 // They are latency-bound, the uploads bandwidth-bound: run together they cost nothing over the media alone, and the
@@ -315,20 +315,26 @@ export async function importTakeout(drv, plan, { items = plan.items, parallel = 
     }
     step(it.e.name)
   }
+  // An album entry is journaled the moment its photo is on the drive, not after the last upload: a run that puts an
+  // album's photos first has the album whole early. An entry whose photo is on the drive already is written at once;
+  // one whose photo did not land is an error at the end.
+  const waiting = new Map()
+  for (const it of items) if (it.link) (waiting.get(it.src) ?? waiting.set(it.src, []).get(it.src)).push(it)
+  const link = async (src) => {
+    const ls = waiting.get(src), rec = sources.get(src)
+    if (!ls || !rec) return
+    waiting.delete(src)
+    for (const it of ls) { await drv.journal(drv.linkRec(rec, it.path)); linked++; step(it.path) }
+  }
   let bundled = 0
   const bundles = putBundles(drv, plan, onBundle).then((n) => { bundled = n }, (err) => { errors.push(`sidecars: ${err.message}`) })
+  for (const src of [...waiting.keys()]) await link(src)
   const uploads = items.filter((it) => !it.link)
   let next = 0
   await Promise.all([bundles, ...Array.from({ length: Math.min(parallel, uploads.length) }, async () => {
-    while (next < uploads.length) await run(uploads[next++])
+    while (next < uploads.length) { const it = uploads[next++]; await run(it); await link(it.src) }
   })])
-  for (const it of items) {
-    if (!it.link) continue
-    const src = sources.get(it.src)
-    if (src) { await drv.journal(drv.linkRec(src, it.path)); linked++ }
-    else errors.push(`${it.path}: its photo was not imported`)
-    step(it.path)
-  }
+  for (const ls of waiting.values()) for (const it of ls) { errors.push(`${it.path}: its photo was not imported`); step(it.path) }
   return { imported: done - errors.length - restored - same - linked, restored, same, linked, bundled, errors, bytes, seconds: (Date.now() - t0) / 1000 }
 }
 
