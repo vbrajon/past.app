@@ -274,36 +274,34 @@ async function peek(res: Response): Promise<{ manifest: Manifest } | { body: Rea
     cancel() { reader.cancel().catch(() => {}) },
   }) }
 }
-// Bytes [start, end] of a parted object, part by part. Range the part when the store can. One chunk per pull: the
-// reader sets the pace. A whole part pushed in one pull queued up to 64 MB in the worker behind a slow reader
-// (ffmpeg, a disk, a video playing) and Cloudflare killed it for CPU mid-object — a body that just ended short.
+// Bytes [start, end] of a parted object, part by part, each piped whole into one stream. Range the part when the
+// store can. The pipe is Workers' own where it exists: part to client with no JS per chunk. A JS stream costs CPU
+// per chunk, and behind a slow reader (ffmpeg, a disk, a video playing) a 64 MB part passed the free plan's 10 ms
+// — measured at 188 ms, the worker killed and the body cut short. Bun and Node pipe their standard stream alike.
+const Pipe: typeof TransformStream = (globalThis as { IdentityTransformStream?: typeof TransformStream }).IdentityTransformStream ?? TransformStream
 function assemble(store: BlobStore, key: string, m: Manifest, start: number, end: number): ReadableStream<Uint8Array> {
   const first = Math.floor(start / m.psize), last = Math.floor(end / m.psize)
-  let i = first, reader: ReadableStreamDefaultReader<Uint8Array> | null = null, ranged = false, at = 0, from = 0, to = 0
-  return new ReadableStream({
-    async pull(c) {
-      for (;;) {
-        if (!reader) {
-          if (i > last) return c.close()
-          from = i === first ? start - i * m.psize : 0
-          to = i === last ? end - i * m.psize : m.psize - 1
-          const r = await store.get(partKey(key, i + 1), { start: from, end: to })
-          if (!r.ok || !r.body) { c.error(new Error(`part ${i + 1} of ${key}: ${r.status}`)); return }
-          reader = r.body.getReader()
-          ranged = r.status === 206
-          at = 0
-        }
-        if (!ranged && at > to) { reader.cancel().catch(() => {}); reader = null; i++; continue } // a store that ignored the range: the rest of the part is not ours
-        const { value, done } = await reader.read()
-        if (done) { reader = null; i++; continue }
-        if (ranged) { if (value.length) return c.enqueue(value); continue }
-        const a = Math.max(0, from - at), b = Math.min(value.length, to + 1 - at)
-        at += value.length
-        if (b > a) return c.enqueue(value.subarray(a, b))
-      }
-    },
-    cancel() { reader?.cancel().catch(() => {}) },
-  })
+  const { readable, writable } = new Pipe<Uint8Array, Uint8Array>()
+  ;(async () => {
+    for (let i = first; i <= last; i++) {
+      const from = i === first ? start - i * m.psize : 0, to = i === last ? end - i * m.psize : m.psize - 1
+      const r = await store.get(partKey(key, i + 1), { start: from, end: to })
+      if (!r.ok || !r.body) throw new Error(`part ${i + 1} of ${key}: ${r.status}`)
+      // A store that ignored the range sends the whole part: cut to [from, to] here, in JS — the rare case.
+      let at = 0
+      const body = r.status === 206 ? r.body : r.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+        transform(v, c) {
+          const a = Math.max(0, from - at), b = Math.min(v.length, to + 1 - at)
+          at += v.length
+          if (b > a) c.enqueue(v.subarray(a, b))
+          if (at > to) c.terminate()
+        },
+      }))
+      await body.pipeTo(writable, { preventClose: true })
+    }
+    await writable.close()
+  })().catch((e) => writable.abort(e).catch(() => {}))
+  return readable
 }
 export function createObjects(store: BlobStore, capKey: Uint8Array): Objects {
   const mac = (method: string, key: string, e: string) => createHmac("sha256", capKey).update(`${method}\n${key}\n${e}`).digest("base64url")
