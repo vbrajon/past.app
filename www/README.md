@@ -42,6 +42,8 @@ past import ~/Downloads/takeout-*.zip        # --plan says what the drive still 
 
 `past import chrome` (or `brave`, `edge`, `chromium`) reads the session of a browser you already use instead of opening one — not on Windows, where Chrome keeps its cookies to itself since version 127. For anything else, `--session session.json` holding `{"url":"<the part's link>","jar":{"__Secure-1PSID":"…","__Secure-1PSIDTS":"…"}}` from DevTools. Thumbnails are made on the way, by sips on a Mac and ffmpeg elsewhere; without either, your devices make them later.
 
+How long: a 100 GB export is ~6 000 sidecars per 50 GB part and the media. The sidecars (Google's JSON beside each photo: taken time, place, people, albums — kept whole on the drive, so the zips are never needed again) are round trips, not bytes: about two minutes per part, running beside the media. The media is your uplink, and nothing else — every byte read from Google is sealed here and sent to your drive: at 5 MB/s up, 100 GB in 5–6 h; at 20 MB/s, under 1½ h; at 500 KB/s (a 4 Mbit/s line), two and a half days — and it can be stopped and resumed at any point. Album entries are names, not bytes: seconds. Photos go first, so the gallery fills while the videos take their time.
+
 ## Back up a folder, keep a mirror
 
 The two things the page cannot do for you. Both are safe to run again, and from cron:

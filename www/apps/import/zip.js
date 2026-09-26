@@ -59,6 +59,22 @@ export async function zipStream(blob, e) {
   if (e.method === 8) return raw.pipeThrough(new DecompressionStream("deflate-raw"))
   throw new Error(`unsupported method ${e.method}`)
 }
+// A small entry (a sidecar) in one read: the local header, its name and extra, and the bytes, taken together on the
+// central directory's word — with a kilobyte of slack, the local extra being free to differ. Over a signed link a
+// read is a round trip whatever its size: this halves what an export's sidecars cost. A header the slack did not
+// cover falls back to the two reads.
+const SLACK = 1024
+export async function zipText(blob, e) {
+  const span = 30 + new TextEncoder().encode(e.name).length + SLACK + e.comp
+  const buf = new Uint8Array(await blob.slice(e.lho, e.lho + span).arrayBuffer())
+  if (u32(buf, 0) !== 0x04034b50) throw new Error("bad local header")
+  const at = 30 + u16(buf, 26) + u16(buf, 28)
+  if (at + e.comp > buf.length) return new Response(await zipStream(blob, e)).text()
+  const raw = buf.subarray(at, at + e.comp)
+  if (e.method === 0) return new TextDecoder().decode(raw)
+  if (e.method === 8) return new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text()
+  throw new Error(`unsupported method ${e.method}`)
+}
 
 // ---- takeout layout → drive paths ----
 // Google Photos is one tree per year, `Photos from YYYY`; album folders repeat those files and hold
@@ -90,7 +106,7 @@ export function sidecarOf(name) {
 }
 async function sidecarMeta(blob, e) {
   try {
-    const j = JSON.parse(await new Response(await zipStream(blob, e)).text()) // Bun: .json() on a stored slice's stream fails, .text() reads it
+    const j = JSON.parse(await zipText(blob, e))
     const out = {}
     const t = Number(j.photoTakenTime?.timestamp) * 1000
     if (t > Date.UTC(1980, 0) && t < Date.now() + 86400e3) out.t = t
@@ -190,21 +206,33 @@ export async function planTakeout(drv, blobs) {
 // Photos, `{ name, json }` — sidecars with their people, description, device, views, and each album's
 // metadata.json. A later pass (a tool, a meta record) can mine them; the records stay lean.
 // Read many at a time: a sidecar is a few hundred bytes, so over a signed link the cost is the round trip and
-// nothing else. Serially, an export's 26 000 of them take an hour before the first photo moves (measured: 2 000
-// at 60 ms = 246 s); sixteen in flight make that minutes. Order is kept — the bundle reads like the zip.
-const SIDECARS = 16
+// nothing else — one read each (zipText). Serially, an export's 14 000 per part take a quarter of an hour; forty-eight
+// in flight make that a minute or two. A host that says 429 or 503 halves the lanes and the read is asked again.
+// Order is kept — the bundle reads like the zip.
+const SIDECARS = 48
 export async function putBundles(drv, plan, onBundle = () => {}) {
   let n = 0
   for (const b of plan.bundles) {
     const lines = [JSON.stringify({ zip: b.blob.name, size: b.blob.size, files: b.listed.filter((e) => !e.name.endsWith("/")).map((e) => [e.name, e.size, e.mtime]) })]
     const read = async (e) => {
-      const text = await new Response(await zipStream(b.blob, e)).text()
+      const text = await zipText(b.blob, e)
       try { return JSON.stringify({ name: e.name, json: JSON.parse(text) }) } catch { return JSON.stringify({ name: e.name, json: { raw: text } }) }
     }
     const rows = new Array(b.jsons.length)
-    let next = 0, got = 0 // sixteen in flight finish out of order: the index claimed would make the count go backwards
-    await Promise.all(Array.from({ length: Math.min(SIDECARS, b.jsons.length) }, async () => {
-      while (next < b.jsons.length) { const i = next++; rows[i] = await read(b.jsons[i]); onBundle({ done: n, total: plan.bundles.length, name: b.path, read: ++got, sidecars: b.jsons.length }) }
+    let next = 0, got = 0, lanes = SIDECARS // forty-eight finish out of order: the index claimed would make the count go backwards
+    await Promise.all(Array.from({ length: Math.min(SIDECARS, b.jsons.length) }, async (_, lane) => {
+      while (next < b.jsons.length && lane < lanes) {
+        const i = next++
+        for (let tries = 0; ; tries++) {
+          try { rows[i] = await read(b.jsons[i]); break }
+          catch (err) {
+            if (tries >= 3 || !(err?.status === 429 || err?.status === 503)) throw err
+            lanes = Math.max(4, lanes >> 1) // the host asked for air: fewer in flight from here, this one again in a moment
+            await new Promise((r) => setTimeout(r, 2000 * (tries + 1)))
+          }
+        }
+        onBundle({ done: n, total: plan.bundles.length, name: b.path, read: ++got, sidecars: b.jsons.length })
+      }
     }))
     lines.push(...rows)
     const plain = new TextEncoder().encode(lines.join("\n"))
@@ -217,10 +245,11 @@ export async function putBundles(drv, plan, onBundle = () => {}) {
   return n
 }
 
-// ---- import: the bundles first, then the uploads pooled over `items`, then the links ----
-// The bundles come first because they are what the zip can never be asked for twice: an import of 300 GB is hours
-// long and may be stopped (a killed run, an expired session), and everything Google said about the export must
-// already be on the drive when it is. They cost a few MB against hours of media. The web path does the same.
+// ---- import: the bundles beside the uploads, then the links ----
+// The bundles are what the zip can never be asked for twice: an import of 300 GB is hours long and may be stopped
+// (a killed run, an expired session), and everything Google said about the export must be on the drive when it is.
+// They are latency-bound, the uploads bandwidth-bound: run together they cost nothing over the media alone, and the
+// bundles are on the drive within minutes, well before the media is through. The web path does the same.
 // `thumb(id, name, stream)` — a runtime that can make a thumbnail (the CLI: sips, ffmpeg) gets the plaintext a second
 // time, teed, and answers { ph, tk } once t/<id> is on the store; the record carries both, as a web import's does.
 export async function importTakeout(drv, plan, { items = plan.items, parallel = 4, onProgress = () => {}, onBundle = () => {}, thumb = null } = {}) {
@@ -266,12 +295,12 @@ export async function importTakeout(drv, plan, { items = plan.items, parallel = 
     step(e.name)
   }
   let bundled = 0
-  try { bundled = await putBundles(drv, plan, onBundle) } catch (err) { errors.push(`sidecars: ${err.message}`) }
+  const bundles = putBundles(drv, plan, onBundle).then((n) => { bundled = n }, (err) => { errors.push(`sidecars: ${err.message}`) })
   const uploads = items.filter((it) => !it.link)
   let next = 0
-  await Promise.all(Array.from({ length: Math.min(parallel, uploads.length) }, async () => {
+  await Promise.all([bundles, ...Array.from({ length: Math.min(parallel, uploads.length) }, async () => {
     while (next < uploads.length) await run(uploads[next++])
-  }))
+  })])
   for (const it of items) {
     if (!it.link) continue
     const src = sources.get(it.src)
