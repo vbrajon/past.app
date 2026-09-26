@@ -745,15 +745,20 @@ async function importTakeout(zips: { name: string; size: number; slice: (a?: num
   const cost = (b: number) => (b ? pretty(b) : "no bytes") // an album entry is a name, not a copy: the same words as the plan
   let phase = -1, began = t0, said = 0
   say(`\nCtrl-C is safe at any point: the next run skips what is already on the drive`)
-  // The bundles go first and take minutes on a 26 000-sidecar export: unannounced, the run looks dead right here,
-  // which is exactly where a user decides whether it is working. So the count moves with every sidecar read, not
-  // once per finished bundle — eight bundles would be eight signs of life in an hour, which is none.
-  if (plan.bundles.length) say(`→ sidecars · ${plan.bundles.length} bundles · everything Google said about the export, so the zips are never needed again`)
+  // The bundles run beside the media and take minutes on a 14 000-sidecar part: their count moves with every read on
+  // the same live line as the phase, not once per finished bundle — eight bundles would be eight signs of life, which
+  // is none. Their end is said once; the media's line then stands alone.
+  if (plan.bundles.length) say(`→ sidecars · ${plan.bundles.length} bundles, beside the media · everything Google said about the export, so the zips are never needed again`)
+  let bundle = "", progress = ""
+  const paint = () => {
+    const line = [progress, bundle].filter(Boolean).join(" · ")
+    if (live) { const w = (process.stdout.columns || 120) - 1; process.stdout.write(`\r${line.slice(0, w).padEnd(w)}`) } // wider than the terminal it would wrap, and scroll instead of rewrite
+    else if (Date.now() - said > 60_000) { said = Date.now(); say(line) }
+  }
   const r = await importTakeout(drive, plan, { items, parallel: 16, thumb: mintThumb, onBundle: ({ done, total, read, sidecars, written }: { done: number; total: number; read: number; sidecars: number; written?: boolean }) => {
-    const line = `  bundle ${Math.min(done + 1, total)}/${total} · ${read}/${sidecars} sidecars · ${clock((Date.now() - t0) / 1000)}`
-    if (live) process.stdout.write(`\r${line.padEnd(110)}`)
-    else if (written || Date.now() - said > 60_000) { said = Date.now(); say(line) }
-    if (written && done === total) { began = Date.now(); say(`${live ? "\n" : ""}✓ sidecars done · ${total} bundles in ${clock((Date.now() - t0) / 1000)}`) }
+    bundle = `bundle ${Math.min(done + 1, total)}/${total} · ${read}/${sidecars} sidecars`
+    if (written && done === total) { bundle = ""; say(`${live ? "\n" : ""}✓ sidecars done · ${total} bundles in ${clock((Date.now() - t0) / 1000)}`); return }
+    paint()
   }, onProgress: ({ done, total, bytes, name }: { done: number; total: number; bytes: number; name: string }) => {
     const p = phaseOf(name)
     if (p > phase) {
@@ -764,9 +769,8 @@ async function importTakeout(zips: { name: string; size: number; slice: (a?: num
     }
     const s = (Date.now() - t0) / 1000
     const rate = bytes / Math.max(s, 1)
-    const line = `${kinds[p]} ${done}/${total} · ${pretty(bytes)} / ${pretty(want)} · ${Math.round((bytes / Math.max(want, 1)) * 100)} % · ${pretty(rate)}/s · ${rate > 0 ? clock((want - bytes) / rate) : "…"} left · ${name.split("/").pop()?.slice(0, 32)}`
-    if (live) process.stdout.write(`\r${line.padEnd(110)}`)
-    else if (Date.now() - said > 60_000) { said = Date.now(); say(line) }
+    progress = `${kinds[p]} ${done}/${total} · ${pretty(bytes)} / ${pretty(want)} · ${Math.round((bytes / Math.max(want, 1)) * 100)} % · ${pretty(rate)}/s · ${rate > 0 ? clock((want - bytes) / rate) : "…"} left · ${name.split("/").pop()?.slice(0, 32)}`
+    paint()
   } })
   if (phase >= 0) say(`\n✓ ${kinds[phase]} done · ${tally[phase]![0]} · ${cost(tally[phase]![1]!)} in ${clock((Date.now() - began) / 1000)}`) // the last phase ends when the run does
   const leftN = items.length - r.imported - r.restored - r.same - r.linked - r.errors.length
