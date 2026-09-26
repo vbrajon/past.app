@@ -9,3 +9,5 @@ node_modules/
 *.test.ts
 package.json
 bun.lock
+README.md
+LICENSE

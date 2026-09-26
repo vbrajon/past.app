@@ -74,14 +74,14 @@ async function serve() {
   // www/ (code, tests, config, anything local and untracked) stays on the disk; the hosted copy has .assetsignore.
   const PUBLIC = /^(index\.html|icon\.svg|app\.(js|css)|drive\.js|sw\.js|apps\/(?:[\w-]+\/)?[\w-]+\.js|design\/(deck|board|marketing)\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*)$/
   async function serveWww(pathname: string) {
-    if (isPage(pathname)) pathname = "/"
-    if (pathname.endsWith("/")) pathname += "index.html" // /design/deck/, /design/marketing/
-    const rel = decodeURIComponent(pathname.slice(1))
-    if (!PUBLIC.test(rel)) return null
-    const file = Bun.file(`${WWW}${rel}`)
-    if (!(await file.exists())) return null
+    // A public file on the disk first (/design/deck/ is its index.html); what is left and reads as a page is the app's.
+    let rel = decodeURIComponent((pathname.endsWith("/") ? pathname + "index.html" : pathname).slice(1))
+    if (!PUBLIC.test(rel) || !(await Bun.file(`${WWW}${rel}`).exists())) {
+      if (!isPage(pathname)) return null
+      rel = "index.html"
+    }
     const ext = rel.split(".").pop() ?? ""
-    return new Response(file, { headers: { "content-type": MIME[ext] ?? "application/octet-stream", "cache-control": "no-cache" } })
+    return new Response(Bun.file(`${WWW}${rel}`), { headers: { "content-type": MIME[ext] ?? "application/octet-stream", "cache-control": "no-cache" } })
   }
   const { fetch } = await createAuthz({ store, origins: ORIGINS, serveWww })
   const server = Bun.serve({
