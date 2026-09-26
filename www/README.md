@@ -28,7 +28,7 @@ past mount
 
 ## Import Google Takeout
 
-Your export read straight from Google, by range: nothing lands on this disk, and Google counts one click per part, not five. A window opens on takeout.google.com — sign in, click Download once on the smallest part, done.
+Your export read straight from Google, by range: nothing lands on this disk, and Google counts one click per part, not five. A window opens on takeout.google.com — Past's own, on whatever Chromium this machine has — sign in, click Download once on the smallest part, and it closes itself. The session stays sealed under your drive's key for the next run.
 
 ```sh
 past import --takeout
@@ -40,7 +40,7 @@ Photos come before videos (`--no-videos` leaves them out); an export half import
 past import ~/Downloads/takeout-*.zip        # --plan says what the drive still lacks, per zip
 ```
 
-The window and its session are Chrome, Brave, Edge or Arc on a Mac for now; anywhere else, hand the session over — `--session session.json` holding `{"url":"<the part's link>","jar":{"__Secure-1PSID":"…","__Secure-1PSIDTS":"…"}}` — and your devices make the thumbnails later.
+To reuse the session of a browser you already use: `past import --takeout chrome` (or `brave`, `edge`, `chromium`; on Windows, Chrome keeps its cookies to itself since version 127 — the window above is the way). For anything else, `--session session.json` holding `{"url":"<the part's link>","jar":{"__Secure-1PSID":"…","__Secure-1PSIDTS":"…"}}` from DevTools. Thumbnails are made on the way, by sips on a Mac and ffmpeg elsewhere; without either, your devices make them later.
 
 ## Back up a folder, keep a mirror
 

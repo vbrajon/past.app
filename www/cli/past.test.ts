@@ -12,6 +12,7 @@ import { drive } from "../drive.js"
 const ROOT = join(import.meta.dir, "..")
 // The CLI as Bun runs the source, or — RUNTIME=node, after `bun run prepack` — as Node runs the built bin users get.
 const PAST = process.env.RUNTIME === "node" ? ["node", join(ROOT, "cli/past.js")] : [process.execPath, join(ROOT, "cli/past.ts")]
+const CHROME = process.env.CHROME || ["Brave Browser", "Google Chrome", "Chromium", "Microsoft Edge"].map((n) => `/Applications/${n}.app/Contents/MacOS/${n}`).find((p) => existsSync(p))
 const root = mkdtempSync(join(tmpdir(), "past-cli-"))
 const cfg = mkdtempSync(join(tmpdir(), "past-cfg-"))
 const work = mkdtempSync(join(tmpdir(), "past-work-"))
@@ -294,6 +295,49 @@ test("the same drive on a WebDAV store: login, put, get, ls, rm through the auth
     expect([keys.some((k) => k.startsWith("o/")), keys.some((k) => k.startsWith("j/")), keys.includes(".auth/state.json")]).toEqual([true, true, true])
   } finally { server.kill(); box.stop(true); for (const d of [cfg2, cache2]) rmSync(d, { recursive: true, force: true }) }
 })
+
+// `past import --takeout` alone: Past's own window. Here a headless one, told to reach a takeout.google.com that is this
+// test's (host rules, a fixed https port, a self-signed cert): the page sets the two cookies and "clicks" Download itself,
+// a redirect to a part on the files host. The CLI takes the pair over the window's DevTools socket, cancels the download,
+// closes the window and keeps the pair sealed under the drive's key: the second run opens no window at all.
+test.skipIf(!CHROME)("import --takeout: Past's own window, the pair over DevTools, kept sealed for the next run", async () => {
+  const server = Bun.spawn([...PAST, "serve"], { cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
+  while (true) { try { if ((await fetch(`${origin}/health`)).ok) break } catch {} }
+  const dir = mkdtempSync(join(tmpdir(), "takeout-own-"))
+  mkdirSync(join(dir, "Takeout/Google Photos/Photos from 2022"), { recursive: true })
+  writeFileSync(join(dir, "Takeout/Google Photos/Photos from 2022/w.jpg"), crypto.getRandomValues(new Uint8Array(1200)))
+  expect(Bun.spawnSync(["zip", "-r", "-q", "part.zip", "Takeout"], { cwd: dir }).exitCode).toBe(0)
+  const part = join(dir, "part.zip")
+  let cookie = ""
+  const files = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch(req) {
+    cookie = req.headers.get("cookie") ?? ""
+    const u = new URL(req.url)
+    if (u.searchParams.get("i") !== "0" || basename(u.pathname) !== "takeout-001.zip") return new Response(null, { status: 500 })
+    const f = Bun.file(part), m = req.headers.get("range")?.match(/^bytes=(\d+)-(\d*)$/)
+    if (!m) return new Response(f, { headers: { "content-disposition": `attachment; filename="takeout-001.zip"` } }) // the browser's own download: whole
+    const a = Number(m[1]), b = m[2] ? Number(m[2]) + 1 : f.size
+    return new Response(f.slice(a, b), { status: 206, headers: { "content-range": `bytes ${a}-${b - 1}/${f.size}`, "content-disposition": `attachment; filename="takeout-001.zip"` } })
+  } })
+  expect(Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem"), "-subj", "/CN=takeout.google.com", "-days", "1"], { stdout: "ignore", stderr: "ignore" }).exitCode).toBe(0)
+  const google = Bun.serve({ port: 0, hostname: "127.0.0.1", tls: { cert: Bun.file(join(dir, "cert.pem")), key: Bun.file(join(dir, "key.pem")) }, fetch(req) {
+    const u = new URL(req.url)
+    if (u.pathname === "/manage") return new Response(`<meta http-equiv="refresh" content="0;url=/settings/takeout/download?i=0&j=x">`, { headers: [["content-type", "text/html"], ["set-cookie", "__Secure-1PSID=from-window; Domain=.google.com; Path=/; Secure; HttpOnly"], ["set-cookie", "__Secure-1PSIDTS=ts; Domain=.google.com; Path=/; Secure; HttpOnly"]] })
+    if (u.pathname === "/settings/takeout/download") return Response.redirect(`http://127.0.0.1:${files.port}/download/takeout-001.zip?j=x&i=0&user=7`, 302)
+    return new Response(null, { status: 404 })
+  } })
+  const launches = join(dir, "launches"), browser = join(dir, "browser.sh")
+  writeFileSync(browser, `#!/bin/sh\necho x >> ${JSON.stringify(launches)}\nexec ${JSON.stringify(CHROME)} --headless=new --host-resolver-rules="MAP takeout.google.com 127.0.0.1" --testing-fixed-https-port=${google.port} --ignore-certificate-errors "$@"\n`, { mode: 0o755 })
+  const own = async (...args: string[]) => { const p = Bun.spawn([...PAST, "import", "--takeout", ...args], { cwd: work, env: { ...process.env, XDG_CONFIG_HOME: cfg, XDG_CACHE_HOME: cache, PAST_BROWSER: browser }, stdout: "pipe", stderr: "pipe" }); const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]); return { out: out.trim(), err: err.trim(), exit: await p.exited } }
+  try {
+    const first = await own("--plan")
+    expect([first.exit, first.err.includes("a browser window is opening"), first.err.includes("1 parts"), first.out.includes("takeout-001.zip")]).toEqual([0, true, true, true])
+    expect(cookie).toContain("__Secure-1PSID=from-window")
+    expect([existsSync(join(cfg, "past/browser/session")), readFileSync(launches, "utf8").trim()]).toEqual([true, "x"])
+    expect(readFileSync(join(cfg, "past/browser/session")).includes("from-window")).toBe(false) // sealed, not plain
+    const again = await own("--plan")
+    expect([again.exit, again.err.includes("1 parts"), again.err.includes("a browser window"), readFileSync(launches, "utf8").trim()]).toEqual([0, true, false, "x"])
+  } finally { server.kill(); files.stop(true); google.stop(true); rmSync(dir, { recursive: true, force: true }) }
+}, 60_000)
 
 // `past mount`: the drive as a volume, through macOS's own WebDAV client (mount_webdav) — the one that will be picky
 // about HEAD, Range, LOCK and content-length. A real mount in a temp dir; Ctrl-C (SIGINT) unmounts and cleans up.

@@ -8,10 +8,11 @@
 //   past sync <dir>              a local mirror of the drive, decrypted; run again for the changes. What Leaving promises
 //   past backup <dir> [prefix]   a local folder into the drive; run again for the new and changed files
 //   past import <zip…>           Takeout archives already on this disk into the drive; --plan says, per zip, what the drive still lacks.
-//                                Thumbnails are made here (sips; ffmpeg for films) as the bytes go by, and for whatever the drive holds without one
-//   past import --takeout [browser [profile]]  the export itself, read from Google by range: nothing lands on disk. Click Download once, on the
-//                                smallest part, in that browser; files first, then photos newest year first, then videos (--no-videos: not at all).
-//                                --url <link> when that browser's history cannot be read; --session <file> for cookies taken elsewhere ({ url, jar })
+//                                Thumbnails are made here (sips on a Mac, ffmpeg elsewhere) as the bytes go by, and for whatever the drive holds without one
+//   past import --takeout [browser [profile]]  the export itself, read from Google by range: nothing lands on disk. Alone: Past's own window (any
+//                                Chromium, any OS) — sign in, click Download once, it closes itself, the pair is kept sealed. With a browser named:
+//                                its profile's cookies and download history. --url <link> when a history cannot be read; --session <file> for
+//                                cookies taken elsewhere ({ url, jar }). Files first, then photos newest year first, then videos (--no-videos: not at all).
 //   past mount [dir]             the drive as a local WebDAV volume: Finder, Explorer, Nautilus. macOS mounts it at dir (a temp dir, removed on Ctrl-C).
 //                                Whole reads stay in ~/.cache/past, sealed: with the authorizer unreachable the volume still opens, read-only, on what is there
 //   past trash [--empty]         what waits in the trash (30 days); --empty deletes it for good
@@ -22,7 +23,7 @@
 // The code is a recovery code tied to the passkey that minted it: full access, like an ssh key. Tokens last an hour;
 // drive.js re-mints them from the code on 401 (`_deviceCode`), so a long sync never stops.
 // `serve` never reaches the hosting layer: what past.app adds (accounts, fleet, signup) is a directory this binary does not know.
-import { accessSync, chmodSync, closeSync, constants, createReadStream, existsSync, mkdirSync, openAsBlob, openSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs"
+import { accessSync, chmodSync, closeSync, constants, createReadStream, existsSync, mkdirSync, mkdtempSync, openAsBlob, openSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs"
 import { lookup } from "node:dns/promises"
 import { homedir, hostname, tmpdir } from "node:os"
 import { createDecipheriv, createHash, pbkdf2Sync } from "node:crypto"
@@ -52,7 +53,7 @@ function sink(path: string) {
   return { write: (b: Uint8Array) => { writeSync(fd, b) }, end: async () => { closeSync(fd) } }
 }
 const fileStream = (p: string) => Readable.toWeb(createReadStream(p))
-const which = (bin: string) => (process.env.PATH ?? "").split(delimiter).map((d) => join(d, bin)).find((p) => { try { accessSync(p, constants.X_OK); return statSync(p).isFile() } catch { return false } })
+const onPath = (bin: string) => (process.env.PATH ?? "").split(delimiter).map((d) => join(d, bin)).find((p) => { try { accessSync(p, constants.X_OK); return statSync(p).isFile() } catch { return false } })
 const run = (cmd: string[]) => {
   const { promise, resolve } = Promise.withResolvers<boolean>()
   spawn(cmd[0]!, cmd.slice(1), { stdio: "ignore" }).on("exit", (code) => resolve(code === 0)).on("error", () => resolve(false))
@@ -270,13 +271,16 @@ async function upload(body: ReadableStream<Uint8Array>, path: string, mtime: num
 
 // ---- thumbnails, made here so no device has to read the originals for them ----
 // The tile of a photo (384 px JPEG, t/<id>, sealed like everything) and the 8 px blur the grid paints before it (`ph`, on
-// the record): what the page mints from an upload, made at import instead. Stills by sips (every Mac has it; JPEG, PNG,
-// HEIC, RAW — the pixels stay as shot, the EXIF orientation rides the JPEG as browsers read it), a film's frame by
-// ffmpeg where it is installed (it turns the frame itself). Without either the device makes them later, from the originals.
+// the record): what the page mints from an upload, made at import instead. Stills by sips on a Mac (JPEG, PNG, HEIC,
+// RAW — the pixels stay as shot, the EXIF orientation rides the JPEG as browsers read it), by ffmpeg elsewhere (JPEG,
+// PNG, WebP; HEIC only where it was built with libheif; it turns the picture itself); a film's frame by ffmpeg
+// anywhere. Without either the device makes them later, from the originals.
 type Thumb = { ph: string; tk: string } | null
 const MEDIA = /\.(jpe?g|png|gif|webp|heic|heif|tiff?|bmp|dng|cr2|nef|mov|mp4|m4v|avi|3gp|mkv|webm)$/i
 const SIPS = process.platform === "darwin" && existsSync("/usr/bin/sips")
-const FFMPEG = which("ffmpeg")
+const FFMPEG = onPath("ffmpeg")
+const FF = [FFMPEG!, "-nostdin", "-loglevel", "error", "-y"]
+const FIT = "scale=w=384:h=384:force_original_aspect_ratio=decrease"
 // Width and height from a JPEG's SOF frame: what the blur is sized from.
 function jpegSize(b: Uint8Array) {
   for (let i = 2; i + 9 <= b.length && b[i] === 0xff; i += 2 + ((b[i + 2]! << 8) | b[i + 3]!)) {
@@ -301,22 +305,26 @@ function phOfBmp(bmp: Uint8Array) {
 }
 async function mintThumb(id: string, name: string, body: ReadableStream<Uint8Array>): Promise<Thumb> {
   const video = VIDEO.test(name)
-  if (video ? !FFMPEG : !SIPS) { await body.cancel(); return null }
+  if (video ? !FFMPEG : !SIPS && !FFMPEG) { await body.cancel(); return null }
   const tmp = join(tmpdir(), `past-${crypto.randomUUID()}`), out = `${tmp}.jpg`, bmp = `${tmp}.bmp`
   try {
     const whole = sink(tmp) // the whole file: a MOV's index sits at its end, and sips reads files
     for await (const chunk of body) whole.write(chunk)
     await whole.end()
     const made = video
-      ? await run([FFMPEG!, "-nostdin", "-loglevel", "error", "-y", "-ss", "1", "-i", tmp, "-frames:v", "1", "-vf", "scale=w=384:h=384:force_original_aspect_ratio=decrease", "-q:v", "4", out]) && existsSync(out)
-        || await run([FFMPEG!, "-nostdin", "-loglevel", "error", "-y", "-i", tmp, "-frames:v", "1", "-vf", "scale=w=384:h=384:force_original_aspect_ratio=decrease", "-q:v", "4", out]) // shorter than a second
-      : await run(["/usr/bin/sips", "-Z", "384", "-s", "format", "jpeg", "-s", "formatOptions", "70", tmp, "--out", out])
+      ? await run([...FF, "-ss", "1", "-i", tmp, "-frames:v", "1", "-vf", FIT, "-q:v", "4", out]) && existsSync(out)
+        || await run([...FF, "-i", tmp, "-frames:v", "1", "-vf", FIT, "-q:v", "4", out]) // shorter than a second
+      : SIPS
+        ? await run(["/usr/bin/sips", "-Z", "384", "-s", "format", "jpeg", "-s", "formatOptions", "70", tmp, "--out", out])
+        : await run([...FF, "-i", tmp, "-frames:v", "1", "-vf", FIT, "-q:v", "4", out])
     if (!made || !existsSync(out)) return null
     const bytes = new Uint8Array(readFileSync(out))
     const { w, h } = jpegSize(bytes)
     if (!w || !h) return null
-    const s = 8 / Math.max(w, h) // the size before the turn: sips turns the BMP itself, and its header says what came out
-    if (!await run(["/usr/bin/sips", "-z", String(Math.max(1, Math.round(h * s))), String(Math.max(1, Math.round(w * s))), "-s", "format", "bmp", out, "--out", bmp])) return null
+    // The blur, an 8 px BMP: sips turns the picture as the JPEG's tag says and its header holds the size that came out;
+    // ffmpeg's frame is already turned, bottom-up, 24 bits — phOfBmp reads either.
+    const s = 8 / Math.max(w, h), bw = String(Math.max(1, Math.round(w * s))), bh = String(Math.max(1, Math.round(h * s)))
+    if (!await run(SIPS ? ["/usr/bin/sips", "-z", bh, bw, "-s", "format", "bmp", out, "--out", bmp] : [...FF, "-i", out, "-vf", `scale=${bw}:${bh}`, "-pix_fmt", "bgr24", bmp])) return null
     const tk = await drive.put(`/t/${id}`, bytes)
     return { ph: phOfBmp(new Uint8Array(readFileSync(bmp))), tk }
   } catch { return null }
@@ -366,47 +374,112 @@ const clock = (s: number) => (s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.roun
 type Jar = Record<string, string>
 const UC = "https://takeout-download.usercontent.google.com/download/"
 
-// The browser's cookie store is SQLite, its values AES-128-CBC under a password: the Keychain's for a browser the
-// user installed, the constant Chromium documents for a profile kept with `--password-store=basic`. Recent Chromium
-// prefixes the plaintext with a 32-byte domain hash. The history's redirect chain is where the one click is kept.
-// The Keychain is asked once: the re-read that follows every hour must not stop for a prompt, or a dialog per hour.
+// The browser's cookie store is SQLite, its values sealed the way each OS does it: macOS, AES-128-CBC under the
+// Keychain's password (1003 rounds), "peanuts" for a profile kept with --password-store=basic; Linux, the same under the
+// keyring's password (`v11`, 1 round) or "peanuts" (`v10`); Windows, AES-256-GCM under a key DPAPI wrapped in Local
+// State — and since Chrome 127 an app-bound one (`v20`) no other program may open. Recent Chromium prefixes the
+// plaintext with a 32-byte domain hash. The history's redirect chain is where the one click is kept. A keyring is
+// asked once: the re-read that follows every hour must not stop for a prompt, or a dialog per hour.
 const cookieKeys = new Map<string, Buffer>()
 let quiet = false // the minute-by-minute re-read says nothing; the first read reports what it found
-const BROWSERS: Record<string, string> = { brave: "BraveSoftware/Brave-Browser", chrome: "Google/Chrome", chromium: "Chromium", edge: "Microsoft Edge", arc: "Arc/User Data" }
-async function fromBrowser(which: string, profile: string, at = "") {
-  const app = BROWSERS[which] ?? which
-  const dir = at || (app.startsWith("/") ? join(app, profile) : join(homedir(), "Library/Application Support", app, profile))
-  if (!existsSync(dir)) throw new Error(`no ${which} profile at ${dir}. Browsers this machine has: ${Object.entries(BROWSERS).filter(([, a]) => existsSync(join(homedir(), "Library/Application Support", a, profile))).map(([n]) => n).join(", ") || "none with a profile named " + profile}`)
-  const service = `${app.split("/").pop()!.replace("-Browser", "")} Safe Storage`
-  let key = cookieKeys.get(service)
-  if (!key) {
+// Where each Chromium keeps its profiles, and its binary, per OS. `PAST_BROWSER` names a binary outright.
+const OS = process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : "linux"
+const CHROMIUMS: Record<string, { profiles: Record<string, string>; bin: Record<string, string[]> }> = {
+  chrome: { profiles: { mac: "Google/Chrome", linux: "google-chrome", win: "Google/Chrome/User Data" }, bin: { mac: ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"], linux: ["google-chrome", "google-chrome-stable"], win: ["Google/Chrome/Application/chrome.exe"] } },
+  brave: { profiles: { mac: "BraveSoftware/Brave-Browser", linux: "BraveSoftware/Brave-Browser", win: "BraveSoftware/Brave-Browser/User Data" }, bin: { mac: ["/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"], linux: ["brave-browser", "brave"], win: ["BraveSoftware/Brave-Browser/Application/brave.exe"] } },
+  chromium: { profiles: { mac: "Chromium", linux: "chromium", win: "Chromium/User Data" }, bin: { mac: ["/Applications/Chromium.app/Contents/MacOS/Chromium"], linux: ["chromium", "chromium-browser"], win: ["Chromium/Application/chrome.exe"] } },
+  edge: { profiles: { mac: "Microsoft Edge", linux: "microsoft-edge", win: "Microsoft/Edge/User Data" }, bin: { mac: ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"], linux: ["microsoft-edge", "microsoft-edge-stable"], win: ["Microsoft/Edge/Application/msedge.exe"] } },
+  arc: { profiles: { mac: "Arc/User Data" }, bin: {} },
+}
+const profileRoot = (which: string) => {
+  const rel = CHROMIUMS[which]?.profiles[OS]
+  if (!rel) return null
+  return OS === "mac" ? join(homedir(), "Library/Application Support", rel) : OS === "win" ? join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData/Local"), rel) : join(homedir(), ".config", rel)
+}
+function browserBinary(which?: string) {
+  if (process.env.PAST_BROWSER) return process.env.PAST_BROWSER
+  const roots = OS === "win" ? [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA].filter((r): r is string => !!r) : []
+  for (const [name, c] of Object.entries(CHROMIUMS)) {
+    if (which && name !== which) continue
+    for (const b of c.bin[OS] ?? []) {
+      const found = OS === "mac" ? (existsSync(b) ? b : null) : OS === "linux" ? onPath(b) : roots.map((r) => join(r, b)).find(existsSync)
+      if (found) return found
+    }
+  }
+  throw new Error(`no Chromium-based browser found (${Object.keys(CHROMIUMS).filter((n) => CHROMIUMS[n]!.bin[OS]?.length).join(", ")}): name its binary in PAST_BROWSER, or pass the cookies yourself with --session <file>`)
+}
+// One profile's password, per OS: the Keychain (macOS), the keyring through secret-tool (Linux) — or nothing, and the
+// documented constant does. Windows keeps a wrapped key in Local State instead; DPAPI unwraps it for this user.
+const SAFE: Record<string, string> = { chrome: "Chrome", brave: "Brave", chromium: "Chromium", edge: "Microsoft Edge", arc: "Arc" }
+function profilePassword(which: string, ring: boolean) {
+  const service = `${SAFE[which] ?? basename(which).replace("-Browser", "")} Safe Storage` // a browser named by its path: its folder's name
+  const at = `${OS}:${service}:${ring}`
+  let pw = cookieKeys.get(at)
+  if (pw) return pw
+  if (!ring) pw = Buffer.from("peanuts")
+  else if (OS === "mac") {
     say(`reading ${which}'s cookies: allow "${service}" when macOS asks (it waits for that click)`)
     const asked = spawnSync("security", ["find-generic-password", "-w", "-s", service], { encoding: "utf8" })
-    const pw = (asked.stdout ?? "").trim()
     const missing = (asked.stderr ?? "").includes("could not be found") // no item at all: a profile kept with --password-store=basic
-    if (!pw && !missing) throw new Error(`the Keychain refused "${service}": its cookies cannot be read without it. Run this again and choose Allow — or Always Allow, to stop being asked — or pass the cookies yourself with --session`)
-    cookieKeys.set(service, (key = pbkdf2Sync(pw || "peanuts", "saltysalt", 1003, 16, "sha1")))
+    if (!asked.stdout?.trim() && !missing) throw new Error(`the Keychain refused "${service}": its cookies cannot be read without it. Run this again and choose Allow — or Always Allow, to stop being asked — or pass the cookies yourself with --session`)
+    pw = Buffer.from(asked.stdout?.trim() || "peanuts")
+  } else {
+    const asked = spawnSync("secret-tool", ["lookup", "application", which === "edge" ? "microsoft-edge" : which], { encoding: "utf8" })
+    if (!asked.stdout?.trim()) throw new Error(`the keyring has no password for ${which} (secret-tool lookup application ${which}): a browser started with --password-store=basic keeps readable cookies, or pass them yourself with --session`)
+    pw = Buffer.from(asked.stdout.trim())
+  }
+  cookieKeys.set(at, pw)
+  return pw
+}
+function windowsKey(dir: string) {
+  const at = `win:${dir}`
+  let key = cookieKeys.get(at)
+  if (key) return key
+  const wrapped = Buffer.from(JSON.parse(readFileSync(join(dir, "..", "Local State"), "utf8")).os_crypt.encrypted_key, "base64").subarray(5) // "DPAPI", then the blob
+  const out = spawnSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", `Add-Type -AssemblyName System.Security; [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String('${wrapped.toString("base64")}'), $null, 'CurrentUser'))`], { encoding: "utf8" })
+  if (!out.stdout?.trim()) throw new Error(`DPAPI would not unwrap the browser's key: ${(out.stderr ?? "").trim().slice(0, 200)}`)
+  cookieKeys.set(at, (key = Buffer.from(out.stdout.trim(), "base64")))
+  return key
+}
+async function fromBrowser(which: string, profile: string, at = "") {
+  const root = profileRoot(which)
+  const dir = at || (which.startsWith("/") || /^[A-Za-z]:[\\/]/.test(which) ? join(which, profile) : root ? join(root, profile) : "")
+  if (!dir || !existsSync(dir)) throw new Error(`no ${which} profile at ${dir || which}. Browsers this machine has: ${Object.keys(CHROMIUMS).filter((n) => { const r = profileRoot(n); return r && existsSync(join(r, profile)) }).join(", ") || "none with a profile named " + profile}`)
+  const open = (blob: Buffer, host: string) => {
+    const tag = blob.subarray(0, 3).toString()
+    let out: Buffer
+    if (OS === "win") {
+      if (tag !== "v10") return tag === "v20" ? "v20" : null // v20: app-bound, this process may not
+      const d = createDecipheriv("aes-256-gcm", windowsKey(dir), blob.subarray(3, 15))
+      d.setAuthTag(blob.subarray(-16))
+      out = Buffer.concat([d.update(blob.subarray(15, -16)), d.final()])
+    } else {
+      if (tag !== "v10" && tag !== "v11") return null
+      const key = pbkdf2Sync(profilePassword(which, OS === "mac" || tag === "v11"), "saltysalt", OS === "mac" ? 1003 : 1, 16, "sha1")
+      const d = createDecipheriv("aes-128-cbc", key, Buffer.alloc(16, " "))
+      out = Buffer.concat([d.update(blob.subarray(3)), d.final()])
+    }
+    const hash = createHash("sha256").update(host).digest() // Chromium ≥ 130 binds the value to its domain
+    return (out.subarray(0, 32).equals(hash) ? out.subarray(32) : out).toString()
   }
   // Loaded here, not at the top: Node 24 still flags node:sqlite experimental on import, and only this path reads a database.
   const { DatabaseSync } = await import("node:sqlite")
   // A copy, with the write-ahead log the browser has not folded in yet: the live file is locked and behind.
-  const copy = (name: string) => {
-    const to = join(tmpdir(), `past-${basename(name)}-${process.pid}`)
-    writeFileSync(to, readFileSync(join(dir, name)))
-    for (const ext of ["-wal", "-shm"]) if (existsSync(join(dir, name + ext))) writeFileSync(to + ext, readFileSync(join(dir, name + ext)))
+  const copy = (file: string) => {
+    const to = join(tmpdir(), `past-${basename(file)}-${process.pid}`)
+    writeFileSync(to, readFileSync(join(dir, file)))
+    for (const ext of ["-wal", "-shm"]) if (existsSync(join(dir, file + ext))) writeFileSync(to + ext, readFileSync(join(dir, file + ext)))
     return new DatabaseSync(to)
   }
   const cookies = copy(existsSync(join(dir, "Network/Cookies")) ? "Network/Cookies" : "Cookies"), history = copy("History")
   const jar: Jar = {}
+  let bound = false
   const rows = cookies.prepare("select host_key, name, encrypted_value from cookies where host_key like '%google.com'").all() as { host_key: string; name: string; encrypted_value: Uint8Array }[] // the columns the select names
-  for (const { host_key, name, encrypted_value } of rows) {
-    const blob = Buffer.from(encrypted_value)
-    if (blob.subarray(0, 3).toString() !== "v10") continue
-    const d = createDecipheriv("aes-128-cbc", key, Buffer.alloc(16, " "))
-    let out: Buffer
-    try { out = Buffer.concat([d.update(blob.subarray(3)), d.final()]) } catch { continue }
-    const hash = createHash("sha256").update(host_key).digest() // Chromium ≥ 130 binds the value to its domain
-    jar[name] = (out.subarray(0, 32).equals(hash) ? out.subarray(32) : out).toString()
+  for (const { host_key, name: k, encrypted_value } of rows) {
+    let v: string | null
+    try { v = open(Buffer.from(encrypted_value), host_key) } catch { continue }
+    if (v === "v20") bound = true
+    else if (v != null) jar[k] = v
   }
   // A click on Download is a download, not a visit: the chain of redirects it followed is what names the signed host.
   // A profile whose history this cannot read (a fresh one, a browser that keeps it elsewhere) is fine: --url says it.
@@ -420,41 +493,94 @@ async function fromBrowser(which: string, profile: string, at = "") {
   const newest = cookies.prepare("select max(last_update_utc) / 1000 m from cookies where host_key like '%google.com'").get() as { m: number | null } | undefined
   const last = newest?.m ?? 0
   cookies.close(); history.close()
-  if (!jar["__Secure-1PSID"]) throw new Error(`no Google session in ${which} (${profile}): sign in to Google there first`)
+  if (!jar["__Secure-1PSID"]) throw new Error(bound ? `${which} keeps its cookies for itself on Windows (app-bound since Chrome 127): run this with no browser named, and Past opens its own window — or pass them yourself with --session` : `no Google session in ${which} (${profile}): sign in to Google there first`)
   const mins = Math.round((Date.now() - (last - 11644473600e3)) / 60_000)
   if (!quiet) { quiet = true; say(`${which} (${profile}) · ${Object.keys(jar).length} google.com cookies, last used ${mins < 60 ? `${mins} min` : `${Math.round(mins / 60)} h`} ago${mins > 60 ? " — too old to work: that window must be reopened, or its cookies never reach the disk" : ""}`) }
   return { jar, url: click }
 }
 
 // The simplest thing that can work, and the only one asking nothing of the user but the click Google demands: an
-// ordinary Chromium window whose profile belongs to Past. They sign in to Google there, click Download on one part,
-// close it. Its cookie store is a file this can read and re-mint from, with no browser of theirs awake to race the
-// rotation — the single-owner rule the rest of this rests on, true by construction instead of by instruction.
-// A profile, not a copy of theirs: nothing of their browsing is touched, and revoking it is `rm -rf`.
-const APPS: Record<string, string> = { brave: "/Applications/Brave Browser.app", chrome: "/Applications/Google Chrome.app", chromium: "/Applications/Chromium.app", edge: "/Applications/Microsoft Edge.app" }
-const OWN = join(homedir(), ".config/past/browser")
-function installed() {
-  const found = Object.keys(APPS).find((n) => existsSync(APPS[n]!))
-  if (!found) throw new Error(`no Chromium-based browser in /Applications (${Object.keys(APPS).join(", ")}): pass the cookies yourself with --session <file>`)
-  return found
+// ordinary Chromium window whose profile belongs to Past. They sign in to Google there and click Download on one part;
+// the window is asked over its own DevTools socket for the cookies and the link that click resolved to (the download
+// itself is cancelled: nothing lands), then closed — so no browser of theirs is awake to race the rotation, the
+// single-owner rule the rest of this rests on, true by construction on every OS. The pair is kept sealed under the
+// drive's key beside the profile; `rm -rf` on that folder revokes both. A profile, not a copy of theirs.
+const OWN = join(HOME, "browser")
+const OWN_SESSION = join(OWN, "session")
+async function keepSession(s: { url: string; jar: Jar }) { mkdirSync(OWN, { recursive: true }); writeFileSync(OWN_SESSION, await drive.encrypt(new TextEncoder().encode(JSON.stringify(s))), { mode: 0o600 }) }
+async function keptSession(): Promise<{ url: string; jar: Jar } | null> {
+  if (!existsSync(OWN_SESSION)) return null
+  try { return JSON.parse(new TextDecoder().decode(await drive.decrypt(new Uint8Array(readFileSync(OWN_SESSION))))) } catch { return null }
 }
-async function signIn(which: string, known?: string, minutes = 20) {
-  const url = "https://takeout.google.com/manage"
-  spawn("open", ["-na", APPS[which]!, "--args", `--user-data-dir=${OWN}`, "--no-first-run", "--no-default-browser-check", url], { stdio: "ignore", detached: true }).unref()
-  say(`\na ${which} window is opening on takeout.google.com — Past's own, signed into nothing yet. In it:`)
+// DevTools over its WebSocket: one connection to the browser itself, flat commands, events to whoever listens.
+function devtools(url: string) {
+  const ws = new WebSocket(url)
+  const opened = Promise.withResolvers<void>()
+  ws.onopen = () => opened.resolve()
+  ws.onerror = () => opened.reject(new Error("the browser's DevTools socket refused"))
+  let seq = 0
+  const waits = new Map<number, { ok: (v: unknown) => void; ko: (e: Error) => void }>()
+  const listeners = new Map<string, (params: Record<string, unknown>) => void>()
+  ws.onmessage = (m) => {
+    const d = JSON.parse(String(m.data)) as { id?: number; method?: string; params?: Record<string, unknown>; result?: unknown; error?: { message: string } }
+    if (d.id) { const w = waits.get(d.id); waits.delete(d.id); if (w) d.error ? w.ko(new Error(d.error.message)) : w.ok(d.result); return }
+    if (d.method) listeners.get(d.method)?.(d.params ?? {})
+  }
+  return {
+    ready: opened.promise,
+    send<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}) {
+      const { promise, resolve, reject } = Promise.withResolvers<T>()
+      waits.set(++seq, { ok: resolve as (v: unknown) => void, ko: reject })
+      ws.send(JSON.stringify({ id: seq, method, params }))
+      return promise
+    },
+    on: (method: string, fn: (params: Record<string, unknown>) => void) => { listeners.set(method, fn) },
+    close: () => ws.close(),
+  }
+}
+async function signIn(known?: string, minutes = 20) {
+  const bin = browserBinary()
+  mkdirSync(OWN, { recursive: true })
+  rmSync(join(OWN, "DevToolsActivePort"), { force: true })
+  spawn(bin, [`--user-data-dir=${OWN}`, "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "about:blank"], { stdio: "ignore", detached: true }).unref()
+  say(`\na browser window is opening on takeout.google.com — Past's own, signed into nothing yet. In it:`)
   say(`  1. Sign in to Google (the account holding the export).`)
-  if (known) say(`  2. Close the window. The link was already given, so the session was the only thing missing.\n`)
+  if (known) say(`  2. That is all: the link was already given, the session was the only thing missing. The window closes itself.\n`)
   else {
-    say(`  2. Open your export, click Download on any part, pass the passkey, then cancel the save.`)
-    say(`     That click is the one request Google counts, and the only thing this cannot do for you.`)
-    say(`  3. Close the window. Everything after that happens here.\n`)
+    say(`  2. Open your export, click Download on any part, pass the passkey. Nothing is saved: the click is the one`)
+    say(`     request Google counts, and the only thing this cannot do for you. The window closes itself after it.\n`)
   }
   const until = Date.now() + minutes * 60_000
-  for (let n = 0; Date.now() < until; n++) {
-    await sleep(3000)
-    try { const { jar, url: click } = await fromBrowser(which, "Default", join(OWN, "Default")); if (known ?? click) return { jar, url: known ?? click! } } catch {}
-    if (n % 20 === 19) say(`  still waiting${known ? "" : " for that Download click"}… ${Math.round((until - Date.now()) / 60_000)} min left`)
+  // DevToolsActivePort: the port and the browser's own socket path, written by the browser once it is up.
+  let socket = ""
+  while (!socket && Date.now() < until) {
+    try { const [port, path] = readFileSync(join(OWN, "DevToolsActivePort"), "utf8").trim().split("\n"); if (port && path) socket = `ws://127.0.0.1:${port}${path}` } catch {}
+    if (!socket) await sleep(500)
   }
+  if (!socket) throw new Error(`the browser never came up (${bin}): name another in PAST_BROWSER, or pass the cookies yourself with --session <file>`)
+  const cdp = devtools(socket)
+  await cdp.ready
+  const downloads = mkdtempSync(join(tmpdir(), "past-download-"))
+  let click = known
+  cdp.on("Browser.downloadWillBegin", (p) => { click ??= String(p.url); void cdp.send("Browser.cancelDownload", { guid: p.guid }).catch(() => {}) })
+  await cdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: downloads, eventsEnabled: true })
+  // The page only now, with downloads watched: a click can never come before this listens. The blank tab it opened on goes.
+  const { targetInfos } = await cdp.send<{ targetInfos: { targetId: string; type: string; url: string }[] }>("Target.getTargets")
+  await cdp.send("Target.createTarget", { url: "https://takeout.google.com/manage" })
+  for (const t of targetInfos) if (t.type === "page" && t.url === "about:blank") await cdp.send("Target.closeTarget", { targetId: t.targetId }).catch(() => {})
+  try {
+    for (let n = 0; Date.now() < until; n++) {
+      const { cookies } = await cdp.send<{ cookies: { domain: string; name: string; value: string }[] }>("Storage.getCookies")
+      const jar: Jar = {}
+      for (const c of cookies) if (c.domain.endsWith("google.com")) jar[c.name] = c.value
+      if (jar["__Secure-1PSID"] && click) {
+        await cdp.send("Browser.close").catch(() => {})
+        return { jar, url: click }
+      }
+      if (n % 20 === 19) say(`  still waiting${known ? "" : " for that Download click"}… ${Math.round((until - Date.now()) / 60_000)} min left`)
+      await sleep(3000)
+    }
+  } finally { cdp.close(); rmSync(downloads, { recursive: true, force: true }) }
   throw new Error(`nothing signed in after ${minutes} min. Run this again when you have a moment${known ? "" : ", or paste the link with --url <link>"}`)
 }
 
@@ -465,7 +591,8 @@ async function signIn(which: string, known?: string, minutes = 20) {
 // `RotateCookies` is asked only when re-reading brings nothing new, which is to say when no browser is awake to do
 // it. A session neither can revive is fatal: 20 000 items failing one by one on it is not a result.
 class Gone extends Error { constructor(readonly status: number, message: string) { super(message) } }
-function session(jar: Jar, reread: () => Jar) {
+// `reread` asks the source again (a browser's profile, a file); `keep`, when given, is told of every fresher pair.
+function session(jar: Jar, reread: () => Promise<Jar>, keep?: (jar: Jar) => Promise<void>) {
   let flight: Promise<boolean> | null = null
   const cookie = () => Object.entries(jar).map(([k, v]) => `${k}=${v}`).join("; ")
   const adopt = (fresh: Jar) => { const had = jar["__Secure-1PSIDTS"]; Object.assign(jar, fresh); return jar["__Secure-1PSIDTS"] !== had }
@@ -490,8 +617,8 @@ function session(jar: Jar, reread: () => Jar) {
     say("session: the host refused it — looking for a fresher one (up to 4 min)")
     for (let round = 0; round < 8; round++) {
       if (round) { say(`session: waiting for the browser to rotate it… ${round}/8`); await sleep(30_000) }
-      try { if (adopt(reread())) { say("session: the browser had a newer one, carrying on"); return true } } catch {}
-      if (await mint()) { say("session: re-minted here, carrying on"); return true }
+      try { if (adopt(await reread())) { say("session: the browser had a newer one, carrying on"); await keep?.(jar); return true } } catch {}
+      if (await mint()) { say("session: re-minted here, carrying on"); await keep?.(jar); return true }
     }
     return false
   })().finally(() => { flight = null }))
@@ -533,13 +660,13 @@ function forgetHost(j: string | null) {
 // The parts of one export, as zips the planner can read: the clicked URL with another `i=`, until one is not a part
 // of it. Past the last part the host answers 500, and at `i=` the part count it serves the export's little report
 // zip under its own name: the name it sends back, not the status, is what says the part asked for exists.
-async function takeoutZips(link: string, jar: Jar, reread: () => Jar) {
+async function takeoutZips(link: string, jar: Jar, reread: () => Promise<Jar>, keep?: (jar: Jar) => Promise<void>) {
   const part = (u: URL) => /\d{3}\.zip$/.test(u.pathname) && !!u.searchParams.get("j") && !!u.searchParams.get("user")
   const url = part(new URL(link)) ? link : await signedHost(link, jar)
   const u = new URL(url), j = u.searchParams.get("j"), user = u.searchParams.get("user")
   const stem = u.pathname.replace(/\d{3}\.zip$/, "")
   if (!part(u)) throw new Error(`not a Takeout link: ${link}\n  wanted either the Download button's link (takeout.google.com/settings/takeout/download?i=…&j=…) or the one it redirects to (${UC}…zip?j=…&i=…&user=…)`)
-  const get = session(jar, reread)
+  const get = session(jar, reread, keep)
   const zips = []
   say(`export ${j} · finding its parts…`)
   for (let i = 0; ; i++) {
@@ -1091,24 +1218,30 @@ switch (cmd) {
       break
     }
     // The one click on Download is the only step Google counts and the only one needing the passkey. What it leaves
-    // behind — the signed URL, in the browser's download history, and the session cookies — is all the rest needs.
-    // The same source is read again whenever the host stops answering: the session may have been rotated since.
-    // Three sources, in order of how little they ask: Past's own browser profile (the default, and it will open a
-    // window to make one), a browser of theirs named on the command line, or a session file for anything else.
+    // behind — the signed URL and the session cookies — is all the rest needs. The same source is read again whenever
+    // the host stops answering: the session may have been rotated since. Three sources, in order of how little they
+    // ask: Past's own window (the default: a pair kept sealed from the last time, else a window opened for one), a
+    // browser of theirs named on the command line, or a session file for anything else.
     const at = args.indexOf("--session")
     const file = at < 0 ? "" : args[at + 1] ?? usage()
     const profile = srcs[1] ?? "Default"
     const own = !file && !srcs[0]
-    const which = own ? installed() : srcs[0] ?? Object.entries(BROWSERS).find(([, a]) => existsSync(join(homedir(), "Library/Application Support", a, profile)))?.[0] ?? "chrome"
+    const which = srcs[0] ?? Object.keys(CHROMIUMS).find((n) => { const r = profileRoot(n); return r && existsSync(join(r, profile)) }) ?? "chrome"
     const given = args.includes("--url") ? args[args.indexOf("--url") + 1] ?? usage() : undefined
-    const source = file
+    await open() // the drive first: the own pair is sealed under its key
+    const source: () => Promise<{ jar: Jar; url?: string } | null> = file
       // A session file is either what this wrote ({url, jar}) or just the two cookies copied out of DevTools.
-      ? () => { const j = JSON.parse(readFileSync(file, "utf8")); const jar = (j.jar ?? j) as Jar; return { jar, url: given ?? (j.url ? String(j.url) : undefined) } }
-      : async () => { const { jar, url } = await fromBrowser(which, profile, own ? join(OWN, "Default") : ""); return { jar, url: given ?? url } }
+      ? async () => { const j = JSON.parse(readFileSync(file, "utf8")); const jar = (j.jar ?? j) as Jar; return { jar, url: given ?? (j.url ? String(j.url) : undefined) } }
+      : own
+        ? async () => { const kept = await keptSession(); return kept && { jar: kept.jar, url: given ?? kept.url } }
+        : async () => { const { jar, url } = await fromBrowser(which, profile); return { jar, url: given ?? url } }
     let jar: Jar | undefined, url: string | undefined
-    try { ({ jar, url } = await source()) } catch (e) { if (!own) { console.error(e instanceof Error ? e.message : String(e)); process.exit(1) } }
+    try { const s = await source(); jar = s?.jar; url = s?.url } catch (e) { if (!own) { console.error(e instanceof Error ? e.message : String(e)); process.exit(1) } }
     // Nothing to go on and nothing was named: open the window and wait for the one click, rather than explain it.
-    if (own && (!jar || !url)) try { ({ jar, url } = await signIn(which, given)) } catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(1) }
+    if (own && (!jar || !url)) {
+      try { ({ jar, url } = await signIn(given)) } catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(1) }
+      await keepSession({ jar, url })
+    }
     if (!jar || !url) {
       console.error([
         file ? `no link: put the export's link in ${file} as {"url":"…"} next to the cookies, or pass --url <link>.\nIt is the one a part's Download leaves behind, once per export:` : `no Takeout download in ${which} (${profile})'s history yet. Three steps, once per export:`,
@@ -1120,11 +1253,11 @@ switch (cmd) {
       ].join("\n"))
       process.exit(1)
     }
-    await open()
-    const zips = await takeoutZips(url, jar, () => source().jar!)
+    const link = url
+    const zips = await takeoutZips(url, jar, async () => (await source())?.jar ?? {}, own ? (fresh) => keepSession({ jar: fresh, url: link }) : undefined)
     say(`${new URL(url).pathname.split("/").pop()}: ${zips.length} parts, ${pretty(zips.reduce((s, z) => s + z.size, 0))}, read by range — no download counted`)
     say(own
-      ? `the session is Past's own (${OWN}) and is kept alive from here: nothing else to leave open, and \`rm -rf\` on that path revokes it`
+      ? `the session is Past's own (${OWN}, sealed under the drive's key) and is kept alive from here: nothing else to leave open, and \`rm -rf\` on that path revokes it`
       : `the session is read back from ${file || `${which} (${profile})`} every minute: leave that browser signed in and the run needs nothing else`)
     await importTakeout(zips, opts)
     break
