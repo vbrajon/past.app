@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { drive } from "../../drive.js"
-import { destPath, importTakeout, nativePlan, planTakeout, resolveLinks, sidecarOf, zipList } from "./zip.js"
+import { destPath, importTakeout, mineBundles, nativePlan, planTakeout, resolveLinks, sidecarOf, zipList } from "./zip.js"
 
 // In-memory store behind drive.xfer/ls/url: engine + DRV1 + journal run for real. `url` is the delta's presign
 // batch (journalSince): unstubbed it reaches for /sign, backs off, and the next put queues "offline".
@@ -19,7 +19,7 @@ function mockStore() {
     }
     if (method === "GET") {
       const b = store.get(path)
-      return b ? { ok: true, status: 200, arrayBuffer: async () => b.buffer } : { ok: false, status: 404 }
+      return b ? { ok: true, status: 200, arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) } : { ok: false, status: 404 }
     }
     if (method === "DELETE") { store.delete(path); return { ok: true, status: 204 } }
     throw new Error(`xfer ${method}`)
@@ -142,6 +142,34 @@ test("renamed twins skipped by h, same-size strangers uploaded", async () => {
   // The twin's name is remembered on the entry that holds its bytes: the next run plans nothing, reads nothing.
   expect(byPath["/photos/2023/a.jpg"].aka).toEqual(["/photos/2024/renamed.jpg"])
   expect((await planTakeout(drive, [zip])).items).toEqual([])
+})
+
+// A sidecar's caption, star, people and origin land on the photo and on every album that names it — once, at import.
+// A drive imported before the records carried them gets them from the bundle instead, and only what it lacks: an
+// unstar in the app (`fav: false`) is the user's, and a second pass writes nothing.
+test("sidecar fields: caption, star, people, origin on the photo and its albums; a backfill fills only what is absent", async () => {
+  mockStore()
+  const a = crypto.getRandomValues(new Uint8Array(3000))
+  const side = JSON.stringify({ photoTakenTime: { timestamp: String(Date.UTC(2023, 5, 1) / 1000) }, description: "  by the lake  ", favorited: true, googlePhotosOrigin: { fromPartnerSharing: {} }, people: [{ name: "Hana" }], title: "IMG_0001.JPG" })
+  const zip = makeTakeoutZip({
+    "Takeout/Google Photos/Photos from 2023/a.jpg": a,
+    "Takeout/Google Photos/Photos from 2023/a.jpg.json": side,
+    "Takeout/Google Photos/Vacances/a.jpg": a,
+    "Takeout/Google Photos/Vacances/a.jpg.json": side,
+  })
+  await imp(zip)
+  const pick = (e) => ({ desc: e.desc, fav: e.fav, from: e.from, people: e.people, title: e.title })
+  const want = { desc: "by the lake", fav: true, from: "partner", people: ["Hana"], title: "IMG_0001.JPG" }
+  const { byPath, entries } = await replay()
+  expect(pick(byPath["/photos/2023/a.jpg"])).toEqual(want)
+  expect(pick(byPath["/Albums/Vacances/a.jpg"])).toEqual(want)
+
+  for (const e of Object.values(entries)) if (e.path.startsWith("/photos/") || e.path.startsWith("/Albums/")) { delete e.desc; delete e.from; delete e.people; delete e.title; e.fav = false }
+  const first = await mineBundles(drive, entries)
+  expect(first.bundles).toBe(1)
+  for (const e of Object.values(entries)) if (e.path.startsWith("/photos/") || e.path.startsWith("/Albums/")) expect({ ...pick(e), fav: e.fav }).toEqual({ ...want, fav: false })
+  expect(Object.values(entries).find((e) => e.path.startsWith("/takeout/sidecars/")).mined).toBe(1)
+  expect((await mineBundles(drive, entries)).bundles).toBe(0) // already mined: not read, not written
 })
 
 async function replay() {

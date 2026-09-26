@@ -36,7 +36,7 @@ function mediaOf(entries) {
     const image = IMAGE.test(name)
     const video = VIDEO.test(name)
     if ((!image && !video) || e.trash) continue
-    const p = { id, o: e.o, path, size: e.size, k: e.k, mtime: e.mtime, t: e.t, cam: e.cam, lens: e.lens, city: e.city, state: e.state, country: e.country, by: e.by, dur: e.dur, ph: e.ph, name, image, video }
+    const p = { id, o: e.o, path, size: e.size, k: e.k, mtime: e.mtime, t: e.t, cam: e.cam, lens: e.lens, city: e.city, state: e.state, country: e.country, by: e.by, dur: e.dur, ph: e.ph, desc: e.desc, fav: e.fav, from: e.from, people: e.people, title: e.title, name, image, video }
     if (video) clips.push(p)
     else { stills.set(path.replace(/\.[^.]+$/, "").toLowerCase(), p); items.push(p) }
   }
@@ -508,14 +508,20 @@ let cached = null // Settings › Photos: { here, store, bytes, toMake, makeByte
 const repaintSettings = () => { if (state.app === "settings" && state.path === "/") { painted.app = ""; render() } }
 setInterval(() => { if (backfillBusy || thumbsFetching()) repaintSettings() }, 2000)
 let counting = false
-// Metadata predicates: "2013", "june 2013", "2013-06", "redmi", "video", "italy", "monterosso al mare", "IMG_2193" —
-// pure local filter on index fields (t, cam, lens, place, by, name, kind), instant, works without the model.
+// Metadata predicates: "2013", "june 2013", "2013-06", "sep 26" (that day in every year: a memory's link), "redmi",
+// "video", "italy", "monterosso al mare", "IMG_2193", "favourites", "partner", "anna", a word of a caption — pure local
+// filter on index fields (t, cam, lens, place, by, name, kind, and a Takeout's fav, from, people, desc, title), instant,
+// works without the model.
 // Unrecognized tokens hand the query to the vector search untouched.
 // A filename token has to start the name or be one of its segments: "vacation.jpg" is no hit
 // for "cat" — that one is the model's job.
 const nameHit = (name, tok) => name.startsWith(tok) || name.split(/[^a-z0-9]+/).includes(tok)
 const KIND = { photo: "image", photos: "image", image: "image", images: "image", video: "video", videos: "video", clip: "video", clips: "video" }
 const placeOf = (p) => [p.city, p.state, p.country].filter(Boolean).join(" ").toLowerCase()
+// Where Google Photos says a picture came from (a Takeout's `from`), as the Origin chips name it.
+const FROM = { partner: "Partner", phone: "Phone", web: "Web", picasa: "Picasa", drive: "Drive", creation: "Creations" }
+// A caption or a name is words: a token is a hit on a word it starts, typed as far as it goes.
+const wordHit = (text, tok) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).some((w) => w.startsWith(tok))
 function metaHits(query) {
   const ph = gallery()
   let year = null, month = null, kind = null
@@ -530,7 +536,8 @@ function metaHits(query) {
   }
   if (year == null && month == null && kind == null && !toks.length) return null
   const matches = (p, tok) => (p.cam || "").toLowerCase().includes(tok) || (p.lens || "").toLowerCase().includes(tok) || placeOf(p).includes(tok) || (p.by ? deviceName(p.by).toLowerCase().includes(tok) : false) || nameHit(p.name.toLowerCase(), tok)
-  // Every leftover token must name a camera, a place or a file here, else it's a semantic query ("cat").
+    || (p.fav === true && /^favou?rites?$/.test(tok)) || FROM[p.from]?.toLowerCase() === tok || (p.people || []).some((n) => wordHit(n, tok)) || (p.desc ? wordHit(p.desc, tok) : false) || (p.title ? nameHit(p.title.toLowerCase(), tok) : false)
+  // Every leftover token must name a camera, a place, a file, a person, an origin or a caption word here, else it's a semantic query ("cat").
   for (const tok of toks) {
     if (!ph.months.some((mo) => mo.items.some((p) => matches(p, tok)))) return null
   }
@@ -546,16 +553,20 @@ function metaHits(query) {
   }
   return ids
 }
-// What the library holds, as chips: kind, cameras, places, years — a tap types the filter. Counts come from the
-// index alone; nothing is fetched.
+// What the library holds, as chips: kind, favourites, origins, people, cameras, places, years — a tap types the filter.
+// Counts come from the index alone; nothing is fetched.
 function facetsHTML() {
   const ph = gallery()
   const all = ph.months.flatMap((mo) => mo.items)
-  const top = (key, n = 8) => { const c = {}; for (const p of all) { const v = key(p); if (v) c[v] = (c[v] || 0) + 1 } return Object.entries(c).sort((a, b) => b[1] - a[1]).slice(0, n) }
+  const top = (key, n = 8) => { const c = {}; for (const p of all) for (const v of [key(p)].flat()) if (v) c[v] = (c[v] || 0) + 1; return Object.entries(c).sort((a, b) => b[1] - a[1]).slice(0, n) }
   const chips = (title, rows, q = (v) => v) => rows.length ? `<div class="facet"><div class="meta">${title}</div><div class="chips">${rows.map(([v, n]) => `<button class="chip" data-act="pq-set" data-q="${esc(q(v))}">${esc(v)} <span>${n}</span></button>`).join("")}</div></div>` : ""
   const videos = all.filter((p) => p.video).length
+  const favs = all.filter((p) => p.fav === true).length
   return `<div class="facets">
     ${chips("Type", [["Photos", all.length - videos], ["Videos", videos]].filter(([, n]) => n))}
+    ${chips("", favs ? [["Favourites", favs]] : [])}
+    ${chips("Origin", top((p) => FROM[p.from]))}
+    ${chips("People", top((p) => p.people))}
     ${chips("Camera", top((p) => p.cam))}
     ${chips("Device", top((p) => p.by && deviceName(p.by)))}
     ${chips("Place", top((p) => p.country))}
@@ -572,7 +583,7 @@ function schedulePhotoSeek() {
   if (!q) return
   const meta = metaHits(q)
   if (meta) {
-    photoSeek = { q, ids: meta }
+    photoSeek = { q, ids: meta, lib: gallery() }
     paintSeekPane()
     return
   }
@@ -619,8 +630,11 @@ function paintSeekPane() {
     if (pane.dataset.key !== "facets") { pane.dataset.key = "facets"; pane.innerHTML = facetsHTML() }
     return
   }
+  // Metadata hits are the gallery's as it was: a gallery the sync has since filled (a memory's link opens before the
+  // drive is in) takes them again. A metadata query paints itself as it is scheduled: this pass has nothing to add.
+  const stale = photoSeek.q === q && photoSeek.lib && photoSeek.lib !== gallery()
+  if (stale || (photoSeek.q !== q && asked !== q)) { schedulePhotoSeek(); if (photoSeek.q === q) return }
   const fresh = photoSeek.q === q
-  if (!fresh && asked !== q) schedulePhotoSeek()
   if (!seek?.enabled() && !fresh) {
     pane.dataset.key = "off"
     pane.innerHTML = seek
@@ -725,6 +739,8 @@ const app = {
   },
   act(act, el) {
     // The index's acts come from Settings as well as the gallery; everything else is the gallery's own.
+    // Memories: the shells' "N years ago" (ios/Drive/Memories.swift, android Memories.kt). On plans now and notifies
+    // once a day; the hour steps 6, 9, 12, 18. Off while background is off: the plan needs the key.
     if (act === "seek-on") { seekOn(); painted.app = ""; render(); return true }
     if (act === "seek-index-now") { indexNow(); return true }
     if (act === "seek-pause") { seek.pause(true); painted.app = ""; render(); return true }
