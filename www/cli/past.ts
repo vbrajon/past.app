@@ -139,12 +139,13 @@ async function open(): Promise<State> {
   if (!res.hadIndex || res.delta >= 50 || res.maintAt !== today) {
     await drive.compact({ entries: res.entries, tomb: res.tomb, shares: res.shares, trash: res.trash, devices: res.devices, maintAt: res.maintAt }, res.version).catch(() => {})
   }
-  // This computer's row, once, again when its hostname changed; the name the owner gave it on the page stays.
+  // This computer's row, once, again when its hostname changed; the name the owner gave it on the page stays. A drive
+  // that refuses the write (the public demo, a read-only code) is still one to list and read: say so, carry on.
   const cur = res.devices[device]
   if (cur?.model !== hostname()) {
     const rec = { op: "meta", d: { [device]: { model: hostname(), ...(cur?.name ? { name: cur.name } : {}) } } }
-    await drive.journal(rec)
-    drive.apply(res, rec)
+    try { await drive.journal(rec); drive.apply(res, rec) }
+    catch (e) { if (!(e instanceof Error && "status" in e && e.status === 403)) throw e; console.error(`${origin} refuses writes: read-only from here`) }
   }
   await remember(res)
   return res
