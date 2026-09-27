@@ -292,6 +292,9 @@ function paintLock() {
   painted.shell = "lock"
   painted.app = ""
   $app.className = "root"
+  // An unlock under way that needs no one (the shell's keychain, a passkey enrolled here, a ?code= link): nothing yet,
+  // the page's own background, as the launch screen was. The lock and its buttons only once it did not open.
+  if (state.session === "unlocking") { $app.innerHTML = `<div class="lock"></div>`; return }
   const code = state.session === "code"
   $app.innerHTML = `<div class="lock">
     ${slot()}
@@ -493,6 +496,7 @@ async function doUnlock(auto = false) {
     }
   } finally {
     unlocking = false
+    if (auto && state.session === "unlocking") dispatch({ type: "session", session: "locked" }) // it did not open on its own: the lock, buttons and all
   }
 }
 
@@ -1754,6 +1758,8 @@ async function start() {
     if (drive.hasFiles() || (drive.credId() && !framed)) queueMicrotask(() => { void doUnlock(true) })
   }
 }
+const silent = !linkSid && deckQ.get("scene") !== "lock" && (bootCode || drive.hasFiles() || (drive.credId() && !framed))
+if (silent) state.session = "unlocking"
 render() // the URL's app, locked or not, before the session answers
 void start()
 // Offline shell (sw.js): once installed, the page and its modules come from the device. Resolves under <base>,
