@@ -128,11 +128,14 @@ register("members", {
   footer: () => (drive.token && !drive.link ? gauge() : ""),
   act(act, el) {
     if (act === "measure") { load(true); return true }
-    // Leftovers an hour old go now: the objects from the store's own truth (never the device cache: a young cache
-    // lacks records), the parts by a walk of the box.
+    // Leftovers an hour old go now. The box first — the parts of dead uploads are the bulk, and the walk runs on the
+    // server whatever the device does next (closed, offline) — then the objects nothing names, from the store's own
+    // truth (never the device cache: a young cache lacks records). The row says Measuring… until the walk lands.
     if (act === "clean-up") {
       dispatch({ type: "busy", text: "Cleaning up…" })
-      drive.loadDrive(null).then((t) => drive.maintain(t, 3600e3)).then(() => { listing = null; return api("members?fresh=1&clean=1") }).then(() => load(), (e) => alert(e.message)).then(() => dispatch({ type: "busy", text: "" }))
+      api("members?fresh=1&clean=1").then(() => { listing = null; load() }, (e) => alert(e.message))
+        .then(() => drive.loadDrive(null)).then((t) => drive.maintain(t, 3600e3)).catch((e) => alert(e.message))
+        .then(() => dispatch({ type: "busy", text: "" }))
       return true
     }
     if (act === "invite") { api("invite", "POST").then(load, (e) => alert(e.message)); return true }
