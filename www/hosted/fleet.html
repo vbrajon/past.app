@@ -78,12 +78,12 @@
           </tr></table>
           <h2>Accounts</h2>
           <table>
-            <tr><th>handle</th><th>sub-account</th><th class="n">bytes</th><th class="n">files</th><th>measured</th><th></th></tr>
+            <tr><th>handle</th><th>sub-account</th><th class="n">bytes</th><th class="n">objects</th><th>measured</th><th></th></tr>
             ${mine.map((a) => {
               if (!a.account) return `<tr><td class="flag">${esc(a.handle)}</td><td class="muted">${esc(a.username)}</td><td colspan=4 class="flag">not an account: name ≠ home</td></tr>`
               const left = a.claim ? Math.ceil((a.claim + CLAIM_MS - Date.now()) / 86400e3) : 0
               const claim = a.claim ? `<span class="flag">${left > 0 ? `unclaimed · ${left} d left` : "claim expired"}</span> <button data-claim="${esc(a.handle)}">New claim link</button>` : ""
-              return `<tr><td><a href="https://past.app/${esc(a.handle)}/">${esc(a.handle)}</a></td><td class="muted">${esc(a.username)}</td><td class="n">${a.usage ? size(a.usage.bytes) : "<span class=flag>unmeasured</span>"}</td><td class="n">${a.usage ? a.usage.files : ""}</td><td class="muted">${a.usage ? ago(a.usage.at) : ""}</td>
+              return `<tr><td><a href="https://past.app/${esc(a.handle)}/">${esc(a.handle)}</a></td><td class="muted">${esc(a.username)}</td><td class="n">${a.usage?.at ? size(a.usage.bytes) : "<span class=flag>unmeasured</span>"}</td><td class="n">${a.usage?.at ? a.usage.objects : ""}</td><td class="muted">${a.usage?.measuring ? "measuring…" : a.usage ? ago(a.usage.at) : ""}</td>
                  <td class="acts">${claim}<button data-reset="${esc(a.handle)}">Reset password</button><button data-remove="${esc(a.handle)}">Remove</button></td></tr>`
             }).join("")}
           </table>

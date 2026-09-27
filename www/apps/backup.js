@@ -45,11 +45,11 @@ const doBackup = (auto = false) => exclusive(async () => {
     await Promise.all(Array.from({ length: Math.min(CONC, todo.length) }, async () => {
       while (started < todo.length) {
         const a = todo[started++]
-        try { await backupOne(a) } catch (e) {
+        try { await backupOne(a); backup.left-- } catch (e) { // a failure stays owed: the gauge keeps counting it
           if (cancelled(e)) throw e
           failed.push(`${a.name}: ${e.message}`) // flaky network: keep going, report at the end
         }
-        backup.left = todo.length - ++done
+        done++
         dispatch({ type: "busy", text: `Backing up ${done}/${todo.length}` })
         if (done % 8 === 0) adopt({ ...owned, ...batch })
       }
@@ -114,7 +114,7 @@ const N = (n) => n.toLocaleString()
 register("backup", {
   opened() { if (drive.hasFiles()) drive.nativeCall("backgroundGet").then((r) => { bgOn = !!r.on }, () => {}) },
   tick() { autoMedia().catch(() => {}) }, // never awaited: a pass runs for minutes, the tick must not hold the sync
-  status: () => (backup.at ? (backup.left ? `${backup.left} of ${backup.total} photos to back up` : `${backup.total} photos backed up`) : ""),
+  status: () => (backup.left ? { text: `${N(backup.left)} photos to back up`, act: "backup" } : null),
   // Settings: the rows of Drive and Advanced this device has a part in (a phone with a camera roll, a shell).
   settings: () => [
     ...(drive.hasPhotos() ? [{ title: "Drive", rows: [

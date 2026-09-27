@@ -37,7 +37,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   return new Response("no route", { status: 404 })
 }) as typeof fetch
 
-const usage = { ann: { bytes: 42, files: 3, at: 1000 } }
+const usage = { ann: { bytes: 42, objects: 3, at: 1000 } }
 const dos: Record<string, string[]> = {}
 const env = {
   ASSETS: {} as Fetcher, APEX: "past.app", HETZNER_TOKEN: "rw", ACCESS_TEAM: "acme", ACCESS_AUD: "aud-1",
@@ -70,7 +70,7 @@ test("the view joins Hetzner boxes and sub-accounts with each account's usage; a
   const f = await r.json() as { boxes: unknown[]; accounts: unknown[] }
   expect(f.boxes).toEqual([{ id: 7, name: "drive", location: "fsn1", server: "u7.box", status: "active", cap: 100, used: 90, snapshots: 1, limit: 100, plan: false, protected: true }])
   expect(f.accounts).toEqual([
-    { handle: "ann", box: 7, username: "u7-sub1", account: true, usage: { bytes: 42, files: 3, at: 1000 }, claim: null },
+    { handle: "ann", box: 7, username: "u7-sub1", account: true, usage: { bytes: 42, objects: 3, at: 1000 }, claim: null },
     { handle: "x", box: 7, username: "u7-sub2", account: false, usage: null, claim: null },
   ])
   const fresh = await (await at("/api/fleet?fresh", { headers: { "cf-access-jwt-assertion": await jwt(good) } })).json() as { accounts: { usage: { at: number } }[] }

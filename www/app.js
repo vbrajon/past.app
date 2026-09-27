@@ -24,7 +24,7 @@ const healthReady = fetch(`${BASE}/health`).then((r) => r.json()).then((h) => {
 // had over the page: a viewer; Esc first, and the lock), extra() → after every shell paint,
 // commands() → search chips (acts of the moment), actions() → every row of Settings and its pages as { name, meta, act, label }: the search finds them under a query,
 // settings() → { title, rows } or an array of them for the Settings screen (a title Settings has merges into it), pages() → { id: { title, meta(), html(), fill(main), open(), acts } } behind it,
-// footer() → html under the Files root (the drive's gauge), status() → a line of what it is up to (the gauge's), warm() → the search is about to open,
+// footer() → html under the Files root (the drive's gauge), status() → { text, act } of what it still owes, or null (a tap on the gauge's line starts it), warm() → the search is about to open,
 // sheet(s) → html for its own sheet kinds, find(id) → its record for an entry, tick(force) → after each sync tick,
 // flags() → page-side state the shells honour (publishDisk, with the journal version the File Provider pulls from),
 // opening() → the drive is unlocked and its index on the way, opened() → painted and in sync, every path into a drive ends there,
