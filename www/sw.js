@@ -6,7 +6,7 @@
 // whole, when the page asks (`precache`: at launch and hourly, app.js `update`) — and the page reloads on it.
 // Pages go network-first — redirects and cookies stay the server's — and the shell page stands in when the network
 // is gone. Objects (/o/), API calls, other origins, and a `no-store` fetch (the version check) pass by untouched;
-// the drive's own caches (drv-*) belong to app.js.
+// the drive's own caches (drv-*) belong to app.js. `stream/<token>` is a film, opened by the page (`stream` below).
 const SCOPE = self.registration.scope
 const ROOT = new URL(SCOPE).pathname
 
@@ -94,9 +94,29 @@ self.addEventListener("fetch", (e) => {
   if (req.method !== "GET" || !req.url.startsWith(SCOPE) || req.cache === "no-store") return
   if (req.mode === "navigate") return e.respondWith(page(e))
   const path = new URL(req.url).pathname
+  if (path.startsWith(`${ROOT}stream/`)) return e.respondWith(stream(e, path.slice(ROOT.length + 7)))
   if (path.startsWith(`${ROOT}o/`) || !/\.\w+$/.test(path)) return
   e.respondWith(asset(e))
 })
+
+// A film, as the platform's own <video> reads one: byte ranges of `stream/<token>`, every codec it plays, a seek
+// read where it lands. The bytes are sealed on the store; the page that named the token opens them (media.js
+// `streamTo`), STREAM_PART at most per answer — an open-ended range is answered short, and the player asks on from
+// where it stopped (WebKit and Chromium both), so neither side ever holds more than a part per range in flight.
+const STREAM_PART = 2 << 20
+async function stream(e, token) {
+  const m = /bytes=(\d+)-(\d*)/.exec(e.request.headers.get("range") || "")
+  const ask = { type: "stream", token, from: m ? Number(m[1]) : 0, to: m?.[2] ? Number(m[2]) + 1 : null, max: STREAM_PART }
+  const own = e.clientId && (await self.clients.get(e.clientId))
+  for (const client of own ? [own] : await self.clients.matchAll({ type: "window" })) {
+    const got = await new Promise((ok) => { const ch = new MessageChannel(); ch.port1.onmessage = (ev) => ok(ev.data); client.postMessage(ask, [ch.port2]) })
+    if (!got) continue // not this page's film
+    if (!got.bytes) return new Response(null, { status: got.status, headers: got.status === 416 ? { "content-range": `bytes */${got.size}` } : {} })
+    const end = ask.from + got.bytes.length - 1
+    return new Response(got.bytes, { status: 206, headers: { "content-type": got.type, "accept-ranges": "bytes", "content-length": String(got.bytes.length), "content-range": `bytes ${ask.from}-${end}/${got.size}` } })
+  }
+  return new Response(null, { status: 404 })
+}
 
 // Network first, nothing opened before the request goes out: online the page costs what the server costs. The OS
 // saying offline is certain (drive.js says the same): no request to wait on then, the shell at once.

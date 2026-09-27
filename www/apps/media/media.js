@@ -6,7 +6,6 @@ import { drive } from "../../drive.js"
 import { IMAGE, VIDEO, adopt, applyRec, catchup, clock, contributions, diag, esc, icon, objOf, owned, register, state, wide } from "../../app.js"
 import { concat, movie, pickThumbs, videoTrack } from "./mp4.js"
 import { exifThumb, heifThumb } from "./embed.js"
-import { playBlob, playStream, videoType } from "./video.js"
 
 // --- § thumbs: the sealed cache, the blur, the mint, the warm pass ---
 // Thumb cache: sealed under the MK like the index, disposable, wiped with the account. The first open is timed:
@@ -514,7 +513,7 @@ async function capturePoster(el, p) {
   try {
     if (await thumbOnlyBytes(p)) return
     const bmp = await createImageBitmap(el)
-    const t = await scaleBlob(picture(bmp, Number(el.dataset.rotate) || 0).src, 384, 0.7) // the element turns; its frames do not
+    const t = await scaleBlob(bmp, 384, 0.7) // the platform's player shows the track turned: its frame is the picture
     bmp.close()
     const bytes = new Uint8Array(await t.arrayBuffer())
     await storeThumb(p, bytes)
@@ -609,87 +608,79 @@ function bindScrubVideo(overlay, v) {
     if (v.paused) v.play().catch(() => {}) // a picked frame is a picked moment: the film runs from there, even after it ended
   })
 }
-// Playback starts on the first fragments and keeps reading behind the picture; a seek reads
-// where it lands. Only a codec MSE refuses falls back to the whole object (playStream says so).
-async function playVideo(overlay, id, e, name, warm, signal) {
+// --- § the player: the platform's own <video>, fed by the service worker ---
+// The page names a film to the worker as `stream/<token>`; the element asks for byte ranges as it would of any film on
+// the web, the worker asks this page for each (sw.js `stream`), and the page reads and opens them (drive.plainRange: the
+// cap, the parts, a pinned copy offline). Every codec the platform plays plays — HEVC, HDR, a phone's MOV — a seek
+// reads where it lands, and no more than the ranges in flight is ever in the page.
+const streams = new Map() // token → { path, size, k, type, error }
+navigator.serviceWorker?.addEventListener("message", (ev) => {
+  if (ev.data?.type !== "stream") return
+  const port = ev.ports[0], s = streams.get(ev.data.token)
+  if (!s) { port.postMessage(null); return }
+  const { from } = ev.data, to = Math.min(s.size, ev.data.to ?? s.size, from + ev.data.max)
+  if (from >= s.size) { port.postMessage({ status: 416, size: s.size }); return }
+  drive.plainRange(s.path, from, to, { size: s.size, k: s.k })
+    .then((bytes) => port.postMessage({ bytes, size: s.size, type: s.type }), (err) => { s.error = err; port.postMessage({ status: err?.status || 502 }) })
+})
+const videoType = (name) => (/\.mov$/i.test(name) ? "video/quicktime" : /\.m4v$/i.test(name) ? "video/x-m4v" : /\.avi$/i.test(name) ? "video/x-msvideo" : "video/mp4")
+// A film for this <video>, until `signal` says its viewer went: synchronous, so the tap that opened it is still the
+// gesture WebKit asks of play(). The record answers what a failed read said (`error`), the element only its code.
+function streamTo(v, { path, size, k, name }, signal) {
+  if (!navigator.serviceWorker?.controller) throw new Error("The player is still installing: open the video again in a moment")
+  const token = drive.randId(), s = { path, size, k, type: videoType(name), error: null }
+  streams.set(token, s)
+  signal?.addEventListener("abort", () => streams.delete(token), { once: true })
+  v.src = `stream/${token}`
+  v.play().catch(() => {})
+  return s
+}
+// The viewer's film: the picture as soon as it has a frame, the strip after (playback reads first; the drive's stored
+// sheet when it has one, else the keyframes decoded now and kept).
+function playVideo(overlay, id, e, name, warm, signal) {
   const p = { id, o: e.o, size: e.size, k: e.k, name }
   const live = () => overlay.isConnected && overlay.dataset.id === id && !signal?.aborted
   const bar = overlay.querySelector(".playbar")
-  const load = overlay.querySelector(".playbar .load")
-
   const v = document.createElement("video")
   v.playsInline = true
   v.setAttribute("playsinline", "")
   if (warm?.url) v.poster = warm.url
-  v.onerror = () => { if (live()) note(overlay, v.error) }
+  let s = null
+  v.onerror = () => { if (live()) note(overlay, s?.error ?? v.error) }
   v.onloadeddata = () => {
     if (!live()) return
     v.classList.add("on")
     v.play().catch(() => {})
     bindScrubVideo(overlay, v)
     if (!warm?.url && !p.url) capturePoster(v, p)
+    void fillStrip(p, bar, signal, live)
   }
   v.addEventListener("click", (ev) => {
     ev.stopPropagation()
     if (v.paused) v.play().catch(() => {}); else v.pause()
   })
   overlay.querySelector(".media")?.append(v)
-  const progress = (got, n) => { if (load && n) load.style.width = `${Math.min(100, (got / n) * 100)}%` }
-  const opts = { path: `/o/${e.o}`, size: e.size, k: e.k, signal, onProgress: progress }
-  try {
-    try {
-      const stream = playStream(v, opts) // the MediaSource src is attached synchronously, so the tap that opened the viewer is still live here
-      if (v.src) v.play().catch(() => {}) // WebKit grants playback to a gesture, never to the loadeddata that lands seconds later
-      await stream
-    } catch (err) {
-      if (!err?.fallback) throw err
-      if (!live()) return
-      // Not an MSE codec: the whole object, with the poster and the progress bar standing in.
-      console.error(`video ${name}: whole file (${err.message})`) // console.error: the iOS shell forwards it to its log
-      await playBlob(v, { ...opts, type: videoType(name) })
-    }
-    if (!live()) return
-    if (load) load.style.width = "0"
-    // The strip only once the picture is up: playback reads first. Stored sheet if the drive
-    // has one (one read, every cell at once), else decode the keyframes now and keep them.
-    void fillStrip(p, bar, signal, live)
-  } catch (err) {
-    if (err?.name === "AbortError" || !live()) return
-    note(overlay, err)
-  }
+  s = streamTo(v, { path: `/o/${e.o}`, size: e.size, k: e.k, name }, signal)
 }
 
 // A Live Photo's motion: the clip plays once over its still, silent, and hands the picture back
 // when it ends. No playbar, no storyboard — three seconds are not a film.
-async function playLive(overlay, id, clip, signal) {
-  const live = () => overlay.isConnected && overlay.dataset.id === id && !signal?.aborted
+function playLive(overlay, clip, signal) {
   const v = document.createElement("video")
   v.className = "live" // its own layer: opaque from the start (no frames yet, nothing to hide) and deaf to taps
   v.playsInline = true
   v.setAttribute("playsinline", "")
   v.muted = true
-  v.onended = () => v.remove()
+  v.onended = v.onerror = () => v.remove() // no motion here: the still is the photo
   overlay.querySelector(".media")?.append(v)
-  try {
-    const stream = playStream(v, { path: `/o/${clip.o}`, size: clip.size, k: clip.k, signal })
-    if (v.src) v.play().catch(() => {})
-    await stream
-    if (!live()) v.remove()
-  } catch {
-    v.remove() // no motion this browser can fragment: the still is the photo
-  }
+  try { streamTo(v, { path: `/o/${clip.o}`, size: clip.size, k: clip.k, name: clip.path }, signal) } catch { v.remove() }
 }
-// The player's own fullscreen button fullscreens the <video>, where the UA sheet undoes the turn a clip needs
-// (video.js data-rotate): the box goes fullscreen instead, the clip turned inside it. A phone follows the picture:
-// a landscape film locks the screen landscape, a portrait one portrait, until fullscreen ends.
+// A phone follows the picture in fullscreen: a landscape film locks the screen landscape, a portrait one portrait,
+// until fullscreen ends.
 function bindFullscreen(box, v) {
   box.addEventListener("fullscreenchange", () => {
-    const on = document.fullscreenElement
-    if (on === v && v.dataset.rotate) { document.exitFullscreen().then(() => box.requestFullscreen()).catch(() => {}); return }
-    if (!on) { screen.orientation?.unlock?.(); return }
-    const turned = v.dataset.rotate === "90" || v.dataset.rotate === "270"
-    const landscape = turned ? v.videoHeight > v.videoWidth : v.videoWidth > v.videoHeight
-    screen.orientation?.lock?.(landscape ? "landscape" : "portrait").catch(() => {})
+    if (!document.fullscreenElement) { screen.orientation?.unlock?.(); return }
+    screen.orientation?.lock?.(v.videoWidth > v.videoHeight ? "landscape" : "portrait").catch(() => {})
   })
 }
 // Lightbox for any image/video entry (kind derived from the path; an app's `find` contributes the warm thumb URL and
@@ -738,7 +729,7 @@ async function openPhoto(id, overlay) {
   const warm = found(id)
   const when = warm?.t || e.mtime
   const poster = warm?.url ? `<img class="warm" src="${warm.url}" alt="">` : ""
-  const playbar = `<div class="playbar"><div class="load"></div><div class="scrub"></div><div class="t"></div></div>`
+  const playbar = `<div class="playbar"><div class="scrub"></div><div class="t"></div></div>`
   const reuse = overlay?.isConnected
   if (reuse) {
     overlay.querySelectorAll("video").forEach((v) => { v.pause(); v.removeAttribute("src"); v.load(); v.remove() })
@@ -782,7 +773,7 @@ async function openPhoto(id, overlay) {
     }).catch(() => {})
   }
   try {
-    if (video) { await playVideo(overlay, id, e, name, warm, signal); return }
+    if (video) { playVideo(overlay, id, e, name, warm, signal); return }
     const bytes = await drive.get(`/o/${objOf(id)}`)
     if (!overlay.isConnected || overlay.dataset.id !== id) return
     const media = overlay.querySelector("img.full")
@@ -794,7 +785,7 @@ async function openPhoto(id, overlay) {
       try { media.src = URL.createObjectURL(new Blob([await drive.get(`/t/${objOf(id)}`)], { type: "image/jpeg" })) } catch {}
     }
     media.src = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
-    if (warm?.live) void playLive(overlay, id, warm.live, signal) // the still is in: its motion can have the bandwidth now
+    if (warm?.live) playLive(overlay, warm.live, signal) // the still is in: its motion can have the bandwidth now
   } catch (err) {
     if (err?.name === "AbortError") return
     note(overlay, err)
@@ -825,20 +816,19 @@ async function preview(root, id, kind) {
   const b = body(root, id)
   if (!b) return true
   const name = (e.path || "").split("/").pop() || ""
-  // WebKit paints nothing from a MediaSource until playback is asked for: the stored thumb stands in as the
-  // poster until the first frame (playStream drops it when the clip turns: it would turn with it).
+  // The stored thumb stands in as the poster until the first frame. Settled once the film answers: its metadata, or
+  // what the read that failed said.
   b.innerHTML = `<div class="pv-video"><video class="pv-player" controls autoplay playsinline preload="metadata"></video></div>`
   const box = b.firstElementChild, v = box.firstElementChild
   const gone = new AbortController()
   new MutationObserver((_, mo) => { if (!v.isConnected) { mo.disconnect(); gone.abort(); v.pause(); v.removeAttribute("src"); v.load() } }).observe(root, { childList: true, subtree: true })
-  thumbOnlyBytes({ id, o: e.o }).then((t) => { if (t && v.isConnected && !v.dataset.rotate && v.paused) v.poster = URL.createObjectURL(new Blob([t], { type: "image/jpeg" })) }).catch(() => {})
+  thumbOnlyBytes({ id, o: e.o }).then((t) => { if (t && v.isConnected && v.paused) v.poster = URL.createObjectURL(new Blob([t], { type: "image/jpeg" })) }).catch(() => {})
   bindFullscreen(box, v)
-  const opts = { path: `/o/${e.o}`, size: e.size, k: e.k, type: videoType(name), signal: gone.signal }
-  try {
-    const stream = playStream(v, opts) // the MediaSource src is attached synchronously: the tap that selected the file is still the gesture
-    if (v.src) v.play().catch(() => {})
-    await stream
-  } catch (err) { if (err?.fallback) await playBlob(v, opts); else throw err }
+  const s = streamTo(v, { path: `/o/${e.o}`, size: e.size, k: e.k, name }, gone.signal)
+  await new Promise((ok, ko) => {
+    v.addEventListener("loadedmetadata", ok, { once: true })
+    v.addEventListener("error", () => ko(s.error ?? new Error(why(v.error))), { once: true })
+  })
   return true
 }
 
