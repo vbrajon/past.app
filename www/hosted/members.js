@@ -130,12 +130,16 @@ register("members", {
     if (act === "measure") { load(true); return true }
     // Leftovers an hour old go now. The box first — the parts of dead uploads are the bulk, and the walk runs on the
     // server whatever the device does next (closed, offline) — then the objects nothing names, from the store's own
-    // truth (never the device cache: a young cache lacks records). The row says Measuring… until the walk lands.
+    // truth (never the device cache: a young cache lacks records). That second pass is thousands of requests from a
+    // phone and the daily maintenance does it again: a dropped one ends it quietly. The row says Measuring… until the
+    // walk lands.
     if (act === "clean-up") {
-      dispatch({ type: "busy", text: "Cleaning up…" })
-      api("members?fresh=1&clean=1").then(() => { listing = null; load() }, (e) => alert(e.message))
-        .then(() => drive.loadDrive(null)).then((t) => drive.maintain(t, 3600e3)).catch((e) => alert(e.message))
-        .then(() => dispatch({ type: "busy", text: "" }))
+      const pill = (text, hold = 3000) => { dispatch({ type: "busy", text }); if (hold) setTimeout(() => dispatch({ type: "busy", text: "" }), hold) }
+      pill("Cleaning up…", 0)
+      api("members?fresh=1&clean=1").then(() => {
+        listing = null; load(); pill("Clean up running on the box")
+        drive.loadDrive(null).then((t) => drive.maintain(t, 3600e3)).catch(() => {})
+      }, () => pill("Clean up could not reach the box: try again"))
       return true
     }
     if (act === "invite") { api("invite", "POST").then(load, (e) => alert(e.message)); return true }
