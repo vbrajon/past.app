@@ -22,7 +22,7 @@ Today, from code. Then the ideal, per persona. Then what to test. Every "today" 
 1. Fresh install opens `drive.past.app/` → demo drive, unlocked, strangers' photos (`worker.ts:135-139,169`; `app.js:14-17`). No signup, no "paste your link".
 2. Claim link from Mail → universal link → app adopts the handle (`App.swift:21-26`). Same lock screen.
 3. Face ID prompt reads "Unlock your drive." while creating (`project.yml:27`).
-4. ~1 s after unlock, `autoMedia` asks Photos permission with no context (`app.js:510,1897`; `Bridges.swift:201`). Backup starts silently.
+4. ~1 s after unlock, `autoBackup` asks Photos permission with no context (`app.js:510,1897`; `Bridges.swift:201`). Backup starts silently.
 5. Free-up runs monthly, deletes originals after verify, OS dialog only (`app.js:1863-1904`).
 6. Files app integration appears on first `publishDisk`, unannounced (`Files.swift:289-311`).
 7. Android: no quick unlock (`FilesBridge.kt:71`), no cross-device passkey fallback (`ExplorerActivity.kt:78`).

@@ -6,7 +6,7 @@ Pitch: Your files, safe, synced on every device. Camera roll uploads, folder bac
 
 Features: Storage, Encryption, Sync, Mount, Apps
 
-Pieces: authorizer (`www/server/`), hosting layer (`www/hosted/`), CLI (`www/cli/`), client (`www/drive.js`), file explorer core (`www/app.js`), apps (`www/apps/`: media, photos, backup, folders, history, import, transfer, settings — each deletable; an app with libraries of its own is a folder), design (`www/design/`), iOS/Android shells.
+Pieces: authorizer (`www/server/`), hosting layer (`www/hosted/`), CLI (`www/cli/`), client (`www/drive.js`), file explorer core (`www/app.js`), apps (`www/apps/`: media, photos, backup, history, import, transfer, settings — each deletable; an app with libraries of its own is a folder), design (`www/design/`), iOS/Android shells.
 
 Products: Past Drive, Past Photos, Past Copy / Past Voice, Past Launcher
 

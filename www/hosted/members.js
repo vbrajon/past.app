@@ -2,7 +2,7 @@
 // the household — who is on the plan, which invitation links are out — invites, removes,
 // opens Stripe's billing portal. A member sees who pays. A page behind Settings; served from
 // the worker bundle, and the routes it calls (`members`, `invite`, `billing`) are the worker's too, never the core's.
-import { contributions, dispatch, esc, owned, painted, register, render, state } from "./app.js"
+import { contributions, dispatch, driveLine, esc, owned, painted, register, render, state } from "./app.js"
 import { BASE, drive } from "./drive.js"
 
 const DAY = 86400e3
@@ -32,10 +32,10 @@ function load(fresh = false) {
 }
 const TB = 2 ** 40
 const INCLUDED = TB
-// The gauge: the drive's files and bytes against the terabyte included — the track fades out on the right past
+// The gauge: the household's stored bytes against the terabyte included — the track fades out on the right past
 // where a full terabyte ends: more is a price, not a wall — one segment per drive, this one bright. A member sees
-// their own drive alone (the worker tells them nothing else). What the apps still owe (the camera roll, the synced
-// folders) follows on the same line, each a tap that starts the work.
+// their own drive alone (the worker tells them nothing else). The line under it is Settings' Drive row, word for
+// word; what the apps still owe (the camera roll, the synced folders) follows, each a tap that starts the work.
 const FULL = 0.7 // the terabyte ends where the fade starts: nothing of a drive's bytes dissolves
 function gauge() {
   if (!household?.data) { if (!household) load(); return "" }
@@ -44,7 +44,7 @@ function gauge() {
   const me = BASE.slice(1)
   // This drive first, so the bar starts bright; the others follow at a lower opacity, 2 px apart.
   const segs = all.filter((m) => m.usage?.bytes).sort((a, b) => (b.handle === me) - (a.handle === me)).map((m) => `<i style="width:${(100 * FULL * m.usage.bytes / Math.max(total, INCLUDED)).toFixed(2)}%" class="${m.handle === me ? "me" : ""}" title="${esc(m.handle)} · ${size(m.usage.bytes)}"></i>`).join("")
-  const line = `${Object.keys(owned).length.toLocaleString()} files · ${size(total)} stored of 1 TB${all.length > 1 ? ` · ${all.length} drives` : ""}${total > INCLUDED ? ` · ${size(total - INCLUDED)} over, $4 a month per TB` : ""}`
+  const line = `${driveLine(owned)}${all.length > 1 ? ` · ${all.length} drives` : ""}${total > INCLUDED ? ` · ${Math.round((total - INCLUDED) / 2 ** 30)} GB over, $4 a month per TB` : ""}`
   const owed = contributions("status").filter(Boolean).map((s) => ` · <button class="link" data-act="${esc(s.act)}">${esc(s.text)}</button>`).join("")
   return `<div class="gauge"><div class="track">${segs}</div><div class="meta">${line}${owed}</div></div>`
 }

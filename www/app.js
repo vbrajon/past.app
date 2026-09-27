@@ -217,6 +217,12 @@ export function pretty(n) {
   if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB"
   return (n / 1073741824).toFixed(1) + " GB"
 }
+// The drive in one line, Settings' and the gauge's: what my journal holds — whole gigabytes, a plain count. The box
+// holds more (thumbs, journal, index): Members says how much, per drive.
+export function driveLine(entries) {
+  const n = Object.values(entries).reduce((s, e) => s + (e.size || 0), 0)
+  return `${n >= 1073741824 ? `${Math.round(n / 1073741824)} GB` : `${Math.round(n / 1048576)} MB`} · ${Object.keys(entries).length} files`
+}
 
 export function tint(id) {
   let h = 2166136261
@@ -264,12 +270,12 @@ function paletteHits(query, entries) {
     if (files.length >= 100) break // a screenful and more; the pane scrolls, a narrower word finds the rest
   }
   // Three kinds, in the order a hand reaches for them: what applies to the folder in view, where to go, then what
-  // the drive can do anywhere. `here` is the folder's own name, so its acts read as sentences about it.
+  // the drive can do anywhere. The folder is named once, in the facet's title; its acts are bare verbs.
   const here = state.app === "files" && state.path !== "/" ? state.path.split("/").pop() : ""
   const byName = (x) => !q || x.name.toLowerCase().includes(q)
   const mine = drive.link || state.past || !here ? [] : [
-    ...(readOnlyAt(state.path) ? [] : [{ name: `Share ${here}`, act: "share-folder" }, { name: `Delete ${here}`, act: "rm-folder" }]),
-    pins().includes(state.path) ? { name: `Stop keeping ${here} offline`, act: "unpin" } : { name: `Keep ${here} offline`, act: "pin" },
+    ...(readOnlyAt(state.path) ? [] : [{ name: "Share", act: "share-folder" }, { name: "Delete", act: "rm-folder" }]),
+    pins().includes(state.path) ? { name: "Stop keeping offline", act: "unpin" } : { name: "Keep offline", act: "pin" },
   ].filter(byName)
   // A Settings row as a chip: its name when the button only opens it, else name · button ("Trash · Empty trash").
   const rows = q ? Object.values(apps).flatMap((a) => a.actions?.() ?? []) : []
@@ -403,7 +409,7 @@ function paintPalette(overlay) {
   }
   const h = paletteHits(state.query, state.entries)
   const chips = (title, rows) => rows.length ? `<div class="facet"><div class="meta">${title}</div><div class="chips">${rows.map((x) => `<button class="chip" data-act="${esc(x.act ?? "go")}"${x.app ? ` data-app="${esc(x.app)}"` : ""}>${esc(x.name)}${x.n ? ` <span>${x.n}</span>` : ""}</button>`).join("")}</div></div>` : ""
-  const hits = `<div class="facets">${chips(h.here ? `In ${h.here}` : "", h.mine)}${h.mine.length ? `<hr>` : ""}${chips("Go to", h.go)}${chips("Do", h.cmds)}</div>
+  const hits = `<div class="facets">${chips(h.here ? `In ${esc(h.here)} · Folder actions` : "", h.mine)}${h.mine.length ? `<hr>` : ""}${chips("Go to", h.go)}${chips("Do", h.cmds)}</div>
     ${h.files.length ? `<div class="grp">Files</div>` : ""}
     ${h.files.map((f) => `<button class="hit" data-act="open-file" data-id="${esc(f.id)}" data-name="${esc(f.name)}"><span>${esc(f.name)}<span class="in">${f.path.split("/").slice(1, -1).map(esc).join(`<span class="sep">›</span>`)}</span></span><span class="k">${pretty(f.size)}</span></button>`).join("")}`
   const n = overlay.parentNode.querySelector(".hdr .bar .n")
@@ -1137,7 +1143,7 @@ export async function syncTick(force = false) {
   try {
     if (await drive.queue.size()) { await drive.queue.flush(); await queued() } // what was written offline goes up first, then its records come back with everyone else's
     await refreshDrive()
-    for (const a of Object.values(apps)) await a.tick?.(force) // a layer's own per-tick work (import progress, pending links, synced folders)
+    for (const a of Object.values(apps)) await a.tick?.(force) // a layer's own per-tick work (import progress, pending links, the backup)
     if (force || Date.now() - followedAt > 60_000) {
       followedAt = Date.now()
       await mountFollows()

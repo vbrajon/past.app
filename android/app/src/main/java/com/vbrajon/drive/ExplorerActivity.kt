@@ -327,8 +327,11 @@ class ExplorerActivity : Activity() {
         root.setBackgroundColor(bg)
         web.setBackgroundColor(bg)
         root.addView(web)
+        // Edge-to-edge is enforced from Android 15 (targetSdk 35): the WebView sits between the status and the
+        // navigation bars, so the page's footer rests on the nav bar, never under it (the WebView's env() reports 0).
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
-            v.setPadding(0, insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.statusBars()).top, 0, 0)
+            val bars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.statusBars() or androidx.core.view.WindowInsetsCompat.Type.navigationBars())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
         web.webChromeClient = object : WebChromeClient() {
