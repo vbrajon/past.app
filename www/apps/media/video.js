@@ -14,6 +14,9 @@ const BEHIND = 15 // seconds kept behind the playhead
 // what playback needs; bytes are what the process pays, so the window is whichever is smaller.
 const BUDGET = 96 << 20 // bytes of media held across both directions
 const FLOOR = 4 // seconds ahead, however fat the stream: below this playback starves
+// The whole-file path holds every byte in the page: past this, a phone's WebContent process is killed (the shell then
+// reloads the page — what looks like a crash). A file this size that cannot stream is refused, not loaded.
+const WHOLE_MAX = 256 << 20
 const HYST = 3 // seconds of slack before a trim: one remove per few seconds, not per timeupdate
 const SAMPLES = 60 // samples per fragment handed to the SourceBuffer
 const LEAD = 12 // the fragment a start or a seek lands on: a quarter second of 4K beats two seconds of it
@@ -252,7 +255,11 @@ export function playStream(video, { path, size, k, signal, onProgress }) {
         }
         pump()
       } catch (e) {
-        fail(Object.assign(e, { fallback: true }))
+        // A read that failed (offline, a busy store, a missing object, the viewer closed) is the network's: the whole
+        // file would fail the same way, or worse, load gigabytes into the page. Only what the MediaSource itself
+        // refused falls back.
+        const network = e?.name === "AbortError" || e?.name === "TypeError" || e?.status != null
+        fail(network ? e : Object.assign(e, { fallback: true }))
       }
     }
     const onSeek = () => {
@@ -290,6 +297,7 @@ export function playStream(video, { path, size, k, signal, onProgress }) {
 }
 
 export async function playBlob(video, { path, size, k, type, signal, onProgress }) {
+  if (size > WHOLE_MAX) throw new Error("This video can't stream here and is too big to load whole: download it to watch")
   const parts = []
   let at = 0
   while (at < size) {
