@@ -7,7 +7,6 @@ import { BASE, drive } from "./drive.js"
 
 const DAY = 86400e3
 const size = (n) => (n >= 2 ** 40 ? `${(n / 2 ** 40).toFixed(1)} TB` : n >= 2 ** 30 ? `${Math.round(n / 2 ** 30)} GB` : `${Math.round(n / 2 ** 20)} MB`)
-const sum = (entries) => Object.values(entries).reduce((s, e) => s + (e.size || 0), 0)
 
 async function api(path, method = "GET") {
   const r = await fetch(`${BASE}/${path}`, { method, headers: { authorization: `Bearer ${drive.token}` } })
@@ -50,21 +49,54 @@ function gauge() {
   return `<div class="gauge"><div class="track">${segs}</div><div class="meta">${line}${owed}</div></div>`
 }
 
-// What the box holds: for this drive, split into what Settings counts (the files), what waits in the Trash for 30
-// days, and the rest — thumbs, the journal and index, and objects the drive no longer names until `maintain` reaps
-// them. Another drive's bytes are known whole only.
-function measured(u, mine) {
-  if (!u) return "Not measured yet"
-  if (u.measuring) return `Measuring…${u.at ? ` · ${size(u.bytes)} on ${new Date(u.at).toLocaleDateString()}` : ""}`
-  const files = sum(owned), trashed = sum(trash)
-  const parts = mine ? [`${size(u.bytes)} on the box`, `${size(files)} in files`, trashed ? `${size(trashed)} in Trash` : "", `${size(Math.max(0, u.bytes - files - trashed))} thumbs, index, leftovers`] : [size(u.bytes)]
-  return `${parts.filter(Boolean).join(" · ")} · measured ${new Date(u.at).toLocaleDateString()}`
+// This drive's box, listed: every key under it (`/ls`, a big object's manifest sized by the walk's `parts`) sorted
+// into what the files name, what the Trash still names, thumbnails, the journal and index and search chunks, and
+// objects nothing names any more — the daily maintenance drops those once 30 days old (drive.maintain), and Clean
+// up runs it now. A link names its source's object: one object, counted once, however many entries name it.
+let listing = null // { at, rows } | { at, error }: the box as listed for the measure taken at `at`
+let listingBusy = false
+const DIRS = { t: "Thumbnails", j: "Journal", x: "Journal", s: "Search index", f: "Search index", ocr: "Search index" }
+async function list(u) {
+  listingBusy = true
+  try {
+    const named = new Set(Object.values(owned).map((e) => e.o)), kept = new Set(Object.values(trash).map((e) => e.o))
+    const rows = { files: [0, 0], trash: [0, 0], orphan: [0, 0], old: [0, 0], Thumbnails: [0, 0], Journal: [0, 0], "Search index": [0, 0] }
+    const cut = Date.now() - drive.RETENTION
+    for (const o of await drive.ls("/")) {
+      const [, dir, id] = o.path.split("/")
+      const bytes = dir === "o" && o.size < 120 && u.parts?.[id] ? u.parts[id] : o.size
+      const k = dir === "o" ? (named.has(id) ? "files" : kept.has(id) ? "trash" : o.mtime && o.mtime < cut ? "old" : "orphan") : DIRS[dir]
+      if (k) { rows[k][0] += bytes; rows[k][1]++ }
+    }
+    listing = { at: u.at, rows }
+  } catch (e) { listing = { at: u.at, error: e.message } }
+  listingBusy = false
+  if (onPage()) { painted.app = ""; render() }
+}
+function box(u) {
+  const line = (name, meta, act, label) => `<div class="row"><div class="body"><div class="name">${name}</div><div class="meta">${meta}</div></div>${act ? `<button class="alt" data-act="${act}">${label}</button>` : ""}</div>`
+  if (!u) return line("On the box", "Not measured yet", "measure", "Measure")
+  if (u.measuring) return line("On the box", `Measuring…${u.at ? ` · ${size(u.bytes)} on ${new Date(u.at).toLocaleDateString()}` : ""}`)
+  const head = line("On the box", `${size(u.bytes)} · ${u.objects} objects · measured ${new Date(u.at).toLocaleDateString()}`, "measure", "Measure")
+  if (listing?.at !== u.at) { if (!listingBusy) list(u); return head + line("Listing…", "") }
+  if (listing.error) return head + line("Listing failed", esc(listing.error))
+  const r = listing.rows, n = (k) => `${size(r[k][0])} · ${r[k][1]} objects`
+  const rest = u.bytes - Object.values(r).reduce((s, [b]) => s + b, 0)
+  return head
+    + line("Files", `${n("files")} · ${driveLine(owned)}`)
+    + line("Trash", r.trash[1] ? `${n("trash")} · gone 30 days after deletion` : "Empty")
+    + line("Thumbnails", n("Thumbnails"))
+    + line("Journal, snapshots", `${n("Journal")} · 30 days of history`)
+    + line("Search index", n("Search index"))
+    + line("Named by nothing", `${n("orphan")} under 30 days old · ${n("old")} older${r.old[1] ? " · the daily maintenance drops these" : ""}`, r.old[1] ? "clean-up" : "", "Clean up")
+    + line("Index, keys, hidden", size(Math.max(0, rest)))
 }
 function row(m) {
   const me = m.handle === BASE.slice(1)
-  return `<div class="row"><div class="body"><div class="name">${esc(m.handle)}${me ? " · you" : ""}</div>
-      <div class="meta">${measured(m.usage, me)}${m.claimed ? "" : " · not unlocked yet"}</div></div>
-    ${me ? "" : `<button class="alt" data-act="member-remove" data-handle="${esc(m.handle)}">Remove</button>`}</div>`
+  if (me) return box(m.usage)
+  return `<div class="row"><div class="body"><div class="name">${esc(m.handle)}</div>
+      <div class="meta">${!m.usage ? "Not measured yet" : m.usage.measuring ? "Measuring…" : `${size(m.usage.bytes)} · measured ${new Date(m.usage.at).toLocaleDateString()}`}${m.claimed ? "" : " · not unlocked yet"}</div></div>
+    <button class="alt" data-act="member-remove" data-handle="${esc(m.handle)}">Remove</button></div>`
 }
 function link(i) {
   const left = Math.max(1, Math.ceil((i.at + 7 * DAY - Date.now()) / DAY))
@@ -78,12 +110,12 @@ function html() {
   if (household.error) return note(esc(household.error))
   const d = household.data
   if (d.payer) return `${note(`${esc(d.payer)} pays. Storage counts together; each drive stays its owner's.`)}
-    <div class="section"><h2>Your drive</h2><div class="row"><div class="body"><div class="name">${esc(BASE.slice(1))}</div><div class="meta">${measured(d.usage, true)}</div></div><button class="alt" data-act="measure">Measure</button></div></div>`
+    <div class="section wrap"><h2>Your drive · ${esc(BASE.slice(1))}</h2>${box(d.usage)}</div>`
   const total = d.members.reduce((n, m) => n + (m.usage?.bytes ?? 0), 0)
   const gone = d.ended ? new Date(d.ended + 14 * DAY).toLocaleDateString(undefined, { dateStyle: "long" }) : ""
   return `${gone ? note(`<b>Subscription ended.</b> Read-only; deleted on ${gone}. Download what you keep.`) : ""}
-    <div class="section"><h2>${d.members.length} of 10 · ${size(total)} together</h2>${d.members.map(row).join("")}${d.invites.map(link).join("")}
-      <div class="row"><div class="body"><div class="meta">1 TB included · $4 a month per TB after</div></div><button class="alt" data-act="measure">Measure</button>${gone ? "" : `<button class="alt" data-act="invite">Invite</button>`}${d.plan ? `<button class="alt" data-act="billing">Billing</button>` : ""}</div></div>`
+    <div class="section wrap"><h2>${d.members.length} of 10 · ${size(total)} together</h2>${d.members.map(row).join("")}${d.invites.map(link).join("")}
+      <div class="row"><div class="body"><div class="meta">1 TB included · $4 a month per TB after</div></div>${gone ? "" : `<button class="alt" data-act="invite">Invite</button>`}${d.plan ? `<button class="alt" data-act="billing">Billing</button>` : ""}</div></div>`
 }
 
 register("members", {
@@ -91,6 +123,12 @@ register("members", {
   footer: () => (drive.token && !drive.link ? gauge() : ""),
   act(act, el) {
     if (act === "measure") { load(true); return true }
+    // The daily retention pass, now: from the store's own truth, never the device cache (a young cache lacks records).
+    if (act === "clean-up") {
+      dispatch({ type: "busy", text: "Cleaning up…" })
+      drive.loadDrive(null).then((t) => drive.maintain(t)).then(() => { listing = null; load(true) }, (e) => alert(e.message)).then(() => dispatch({ type: "busy", text: "" }))
+      return true
+    }
     if (act === "invite") { api("invite", "POST").then(load, (e) => alert(e.message)); return true }
     if (act === "member-remove") {
       const h = el.dataset.handle

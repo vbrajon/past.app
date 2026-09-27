@@ -154,13 +154,15 @@ async function webhook(env: SignupEnv, req: Request): Promise<Response> {
 }
 
 // What the members sheet paints. A member sees who pays; a payer (or an operator-made account) sees the household.
-// `fresh`: every drive walked now, not the day's cached figure — the user asked to measure.
+// `fresh`: every drive walked now, not the day's cached figure — the user asked to measure. Only one's own drive
+// comes with its `parts` (the page sizes its own objects with them); another's is a figure.
 async function members(env: SignupEnv, hh: Household, handle: string, fresh: boolean): Promise<Response> {
   const mine = env.AUTHZ.get(env.AUTHZ.idFromName(handle))
   if (hh.payer) return Response.json({ payer: hh.payer, usage: await mine.usage(fresh).catch(() => null) }) // a member sees who pays and their own drive, nobody else's
   const people = await Promise.all([handle, ...hh.members].map(async (h) => {
     const a = env.AUTHZ.get(env.AUTHZ.idFromName(h))
-    return { handle: h, usage: await a.usage(fresh).catch(() => null), claimed: (await a.claim()) === null }
+    const u = await a.usage(fresh).catch(() => null)
+    return { handle: h, usage: u && h !== handle ? { ...u, parts: undefined } : u, claimed: (await a.claim()) === null }
   }))
   const invites = Object.entries(hh.invites).filter(([, i]) => !i.handle && Date.now() - i.at <= CLAIM_MS).map(([token, i]) => ({ url: `https://${env.APEX}/join/${handle}?invite=${token}`, at: i.at }))
   return Response.json({ plan: !!hh.plan, ended: hh.ended, members: people, invites })

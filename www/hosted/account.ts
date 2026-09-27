@@ -20,7 +20,8 @@ export type Env = {
 }
 
 // Bytes on the box: every object (sealed originals and their parts, thumbs, journal, index), not the drive's files.
-export type Usage = { bytes: number; objects: number; at: number }
+// `parts`: the bytes under `o/.p/<id>/` per big object — `/ls` shows only its manifest, the page needs its size.
+export type Usage = { bytes: number; objects: number; at: number; parts: Record<string, number> }
 type Claim = { token: string; at: number }
 // The Stripe subscription paying for this account and the accounts it invited.
 export type Plan = { sub: string; customer: string }
@@ -29,7 +30,7 @@ export type Invite = { at: number; handle?: string }
 export type Household = { plan: Plan | null; payer: string | null; members: string[]; invites: Record<string, Invite>; ended: number | null }
 const USAGE_MS = 3600_000 // a figure older than this is walked again when someone asks
 const DIRS_PER_STEP = 8 // PROPFINDs per alarm, well under the invocation's subrequest cap
-type Measure = { queue: string[]; bytes: number; objects: number; at: number } // a walk in progress
+type Measure = { queue: string[]; bytes: number; objects: number; at: number; parts: Record<string, number> } // a walk in progress
 export const CLAIM_MS = 7 * 86400_000
 export const GRACE_MS = 14 * 86400_000 // subscription over → read-only this long, then the bytes go
 export const MEMBERS_MAX = 9 // the payer and nine more: "up to ten people"
@@ -213,11 +214,11 @@ export class Authz extends DurableObject<Env> {
     // A walk the box refused counts as an attempt for the hour: a page polling every 2 s must not restart it.
     const tried = Math.max(cached?.at ?? 0, (await this.ctx.storage.get<number>("failed")) ?? 0)
     if ((fresh || Date.now() - tried >= USAGE_MS) && !measuring) {
-      await this.ctx.storage.put("measure", { queue: [""], bytes: 0, objects: 0, at: Date.now() } satisfies Measure)
+      await this.ctx.storage.put("measure", { queue: [""], bytes: 0, objects: 0, at: Date.now(), parts: {} } satisfies Measure)
       await this.ctx.storage.setAlarm(Date.now())
       measuring = true
     }
-    return cached ? { ...cached, measuring } : measuring ? { bytes: 0, objects: 0, at: 0, measuring } : null
+    return cached ? { ...cached, measuring } : measuring ? { bytes: 0, objects: 0, at: 0, parts: {}, measuring } : null
   }
   async alarm(): Promise<void> {
     const [p, m] = await Promise.all([this.ctx.storage.get<Placement>("placement"), this.ctx.storage.get<Measure>("measure")])
@@ -225,13 +226,15 @@ export class Authz extends DurableObject<Env> {
     const store = webdavStore({ ...p, info: { kind: "fs" } })
     try {
       for (let i = 0; i < DIRS_PER_STEP && m.queue.length; i++) {
-        const { files, dirs } = await store.step(m.queue.pop()!)
-        for (const e of files) { m.bytes += e.size; m.objects++ }
+        const dir = m.queue.pop()!
+        const { files, dirs } = await store.step(dir)
+        const id = dir.match(/^o\/\.p\/([^/]+)$/)?.[1]
+        for (const e of files) { m.bytes += e.size; m.objects++; if (id) m.parts[id] = (m.parts[id] ?? 0) + e.size }
         m.queue.push(...dirs)
       }
     } catch { await this.ctx.storage.put("failed", Date.now()); await this.ctx.storage.delete("measure"); return } // the box did not answer: an hour, or Measure, before the next try
     if (m.queue.length) { await this.ctx.storage.put("measure", m); await this.ctx.storage.setAlarm(Date.now() + 100); return }
-    await this.ctx.storage.put("usage", { bytes: m.bytes, objects: m.objects, at: m.at } satisfies Usage)
+    await this.ctx.storage.put("usage", { bytes: m.bytes, objects: m.objects, at: m.at, parts: m.parts } satisfies Usage)
     await this.ctx.storage.delete("measure")
   }
 }

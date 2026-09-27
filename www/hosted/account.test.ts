@@ -239,12 +239,12 @@ test("usage: the alarm walks every directory of the box, parts under o/.p/ inclu
     expect(await authz.usage()).toBeNull() // unplaced
     await authz.place(P, { handle: "u" })
     const t0 = Date.now()
-    expect(await authz.usage()).toEqual({ bytes: 0, objects: 0, at: 0, measuring: true }) // nothing yet: a walk starts
+    expect(await authz.usage()).toEqual({ bytes: 0, objects: 0, at: 0, parts: {}, measuring: true }) // nothing yet: a walk starts
     let steps = 0
     while (await ctx.storage.get("measure")) { await authz.alarm(); steps++ }
     expect([steps, asked.sort()]).toEqual([2, ["", ".auth", "j", "o", "o/.p", "o/.p/v", "t", "x", "x/y", "x/y/z"]]) // eight directories a step
     const u = await authz.usage()
-    expect(u).toEqual({ bytes: 1760, objects: 8, at: expect.any(Number), measuring: false })
+    expect(u).toEqual({ bytes: 1760, objects: 8, at: expect.any(Number), parts: { v: 1600 }, measuring: false })
     expect(u!.at).toBeGreaterThanOrEqual(t0)
     dav["o/b"] = 50
     expect(await authz.usage()).toEqual(u) // within the hour: as is, no walk
@@ -252,7 +252,7 @@ test("usage: the alarm walks every directory of the box, parts under o/.p/ inclu
     expect(await authz.usage(true)).toEqual({ ...u!, measuring: true }) // asked: the old figure while the walk runs
     while (await ctx.storage.get("measure")) await authz.alarm()
     const u2 = await authz.usage()
-    expect(u2).toEqual({ bytes: 1810, objects: 9, at: expect.any(Number), measuring: false })
+    expect(u2).toEqual({ bytes: 1810, objects: 9, at: expect.any(Number), parts: { v: 1600 }, measuring: false })
     // The box refuses: the walk ends, the old figure stays, and a page polling usage() does not restart it — Measure does.
     down = true
     expect(await authz.usage(true)).toEqual({ ...u2!, measuring: true })
