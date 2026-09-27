@@ -31,10 +31,13 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         UIBackgroundModes: [processing, fetch]
-        BGTaskSchedulerPermittedIdentifiers: [com.vbrajon.drive.backup, com.vbrajon.drive.import, com.vbrajon.drive.index]
+        BGTaskSchedulerPermittedIdentifiers: [com.vbrajon.drive.backup, com.vbrajon.drive.import, com.vbrajon.drive.index, com.vbrajon.drive.memories]
     dependencies:
       - sdk: FileProvider.framework
       - target: DriveFileProvider
+        embed: true
+        codeSign: true
+      - target: DriveWidget
         embed: true
         codeSign: true
   DriveFileProvider:
@@ -64,6 +67,30 @@ targets:
       path: FileProvider/FileProvider.entitlements
       properties:
         com.apple.security.application-groups: [group.com.vbrajon.drive]
+  DriveWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Widget
+      - Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.vbrajon.drive.widget
+        DEVELOPMENT_TEAM: WM79663592
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Widget/Widget.entitlements
+        SWIFT_VERSION: "5.9"
+        IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+    info:
+      path: Widget/Info.plist
+      properties:
+        CFBundleDisplayName: Past
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: Widget/Widget.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.vbrajon.drive] # plan.json and the photos, from the app
 schemes:
   Drive:
     build:

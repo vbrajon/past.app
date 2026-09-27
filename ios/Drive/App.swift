@@ -45,19 +45,18 @@ struct DriveApp: App {
         Backup.register()
         Import.register()
         Index.register()
+        Memories.register()
     }
     var body: some Scene {
         WindowGroup {
             WebShell(url: Drive.url)
                 .ignoresSafeArea(.container) // the page bleeds under the status bar and home indicator (it pads with env(safe-area-inset-*)); the keyboard still shrinks it, so a bottom bar rides above it
                 .background(Color(uiColor: driveBg).ignoresSafeArea())
-                .onOpenURL { link in
-                    if let url = Drive.adopt(link) { WebShell.current?.webView?.load(URLRequest(url: url)) }
-                }
+                .onOpenURL { WebShell.open($0) }
         }
         .onChange(of: phase) { _, now in
             Diag.note("scene \(now)")
-            if now == .background { Backup.schedule(); Import.schedule(); Index.schedule() } // refresh the requests each time we leave
+            if now == .background { Backup.schedule(); Import.schedule(); Index.schedule(); Memories.schedule(); Memories.kick() } // refresh the requests each time we leave
         }
     }
 }
@@ -65,6 +64,19 @@ struct DriveApp: App {
 struct WebShell: UIViewRepresentable {
     let url: URL
     static weak var current: Coordinator?
+    private static var pending: URL? // a link that came before the view: the view loads it instead of the drive
+
+    /// A link into the drive (a universal link, a widget, a memory's notification): into the page already open when
+    /// it takes it (app.js driveOpen: a search of its own drive, routed in place — a load would keep the old page in
+    /// memory beside the new one, and WebContent dies of two drives), else loaded now, or by the view to come.
+    static func open(_ link: URL) {
+        guard let url = Drive.adopt(link) else { return }
+        guard let view = current?.webView else { pending = url; return }
+        view.callAsyncJavaScript("return window.driveOpen?.(href) === true", arguments: ["href": url.absoluteString], in: nil, in: .page) { r in
+            if case .success(let v) = r, v as? Bool == true { return }
+            view.load(URLRequest(url: url))
+        }
+    }
 
     func makeCoordinator() -> Coordinator { let c = Coordinator(); WebShell.current = c; return c }
 
@@ -102,7 +114,8 @@ struct WebShell: UIViewRepresentable {
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, _, _, _ in
             DispatchQueue.main.async { WebShell.current?.webView?.evaluateJavaScript("window.dispatchEvent(new Event('drive-journal'))") }
         }, DiskSession.journalChanged as CFString, nil, .deliverImmediately)
-        view.load(URLRequest(url: url))
+        view.load(URLRequest(url: WebShell.pending ?? url))
+        WebShell.pending = nil
         return view
     }
 

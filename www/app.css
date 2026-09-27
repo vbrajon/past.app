@@ -264,6 +264,10 @@ audio.pv-player { width: min(100%, 480px); }
 .settings .meta { font-size: 12px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .settings .section.wrap .meta { white-space: normal; overflow-wrap: anywhere; }
 .settings .row .alt { flex: none; height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: transparent; font-size: 13px; white-space: nowrap; }
+.settings .row.pick { flex-wrap: wrap; row-gap: 8px; }
+.settings .row.pick .body { flex: 1 1 160px; } /* the name keeps its room: too many choices go under it */
+.settings .choices { display: flex; flex-wrap: wrap; gap: 6px; }
+.settings .row .alt.on { background: var(--btn); border-color: var(--btn); color: var(--on-btn); }
 .settings pre.diag { margin: 8px 0 0; font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; color: var(--muted); user-select: text; -webkit-user-select: text; }
 /* the drive's gauge under the Files root: the household's bytes against what is included, a segment per drive, this one
    bright. It sits on the safe area's edge — right above the home indicator — with room on the sides */

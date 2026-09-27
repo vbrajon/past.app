@@ -160,8 +160,13 @@ export default {
     const rest = url.pathname.slice(handle.length + 1) || "/"
     if (env.DEMO && handle === env.DEMO) {
       // Public demo: its recovery code rides the page URL, and nothing on it can be written, household routes included.
-      // A deck scene (`?scene=lock` on the marketing page) drives its own unlock state: no code appended.
-      if (isPage(rest) && !HOUSEHOLD.test(rest) && env.DEMO_CODE && !url.searchParams.has("code") && !url.searchParams.has("scene")) return Response.redirect(`https://${env.APEX}/${handle}${rest === "/" ? "" : rest}?code=${env.DEMO_CODE}`, 302)
+      // A deck scene (`?scene=lock` on the marketing page) drives its own unlock state: no code appended. The rest of the
+      // query rides along (a memory's `?q=`).
+      if (isPage(rest) && !HOUSEHOLD.test(rest) && env.DEMO_CODE && !url.searchParams.has("code") && !url.searchParams.has("scene")) {
+        const to = new URL(`https://${env.APEX}/${handle}${rest === "/" ? "" : rest}${url.search}`)
+        to.searchParams.set("code", env.DEMO_CODE)
+        return Response.redirect(to.href, 302)
+      }
       if (!(await readOnly(req, rest))) return Response.json({ error: "the demo is read-only" }, { status: 403 })
     }
     if (rest === "/members.js") return new Response(members, { headers: { "content-type": "text/javascript; charset=utf-8" } })

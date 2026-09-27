@@ -34,6 +34,7 @@ val DEFAULT_URL = if (Build.HARDWARE in setOf("goldfish", "ranchu")) "http://loc
 // First path segments that are not a handle on past.app: RESERVED in server/hosted/account.ts, plus the demo.
 val NOT_A_DRIVE = setOf("marketing", "board", "design", "importer", "import", "vendor", "photos", "files", "drive", "s", "o", "t", "j", "x", "health", "store", "challenge", "register", "enroll", "login", "envelope", "creds", "cred", "recovery", "recover", "sign", "share", "ls", "www", "box", "copy", "img", "variants", "api", "models", "welcome", "join", "stripe", "ideas", "demo")
 const val BROWSER = "browser"
+const val OPEN = "open" // an intent extra: a page of this drive to load as given (a memory's search, Memories.kt)
 
 /** Shell: the E2EE gallery (served by the authorizer) in a WebView — one UI for every OS.
  *  WebView has no WebAuthn: the DriveShell bridge delegates the ceremony to
@@ -286,7 +287,7 @@ class ExplorerActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val link = adopt(intent)
+        val link = intent.getStringExtra(OPEN) ?: adopt(intent)
         if (link == BROWSER) { finish(); return }
         val base = getSharedPreferences("drive", Context.MODE_PRIVATE).getString("url", DEFAULT_URL)!!.trimEnd('/')
         web = WebView(this)
@@ -371,6 +372,7 @@ class ExplorerActivity : Activity() {
         web.loadUrl(link ?: (base + "/"))
         BackupJob.schedule(this)
         Import.schedule(this) // a plan the service left unfinished
+        Memories.schedule(this)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

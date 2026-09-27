@@ -231,6 +231,31 @@ test.skipIf(!CHROME)("photos: the star journals fav on every entry of the object
   expect(await a.until(`${favs}.then((f) => f.length === 2 && f.every((v) => v === false))`)).toBe(true)
 }, 90_000)
 
+// A memory's link, as the shells' widget and notification open it (ios/Shared/MemoriesPlan.swift, android Memories.kt):
+// /photos?q=<month> <day> searches that day in every year, and the query leaves the URL. Another day is none of this one.
+// Into a page already open, the shell routes it in place (driveOpen): the same document, the search on its day; a link
+// with anything more than q, or to another drive, is left to the shell to load.
+test.skipIf(!CHROME)("photos: a memory's link opens the search on its day in every year, and leaves the URL; an open page routes it in place", async () => {
+  const a = await firstDevice(await serve())
+  await a.pick(await picture(a, "today.jpg"))
+  expect(await a.until(`${record("today.jpg")}.then((e) => !!e?.tk)`)).toBe(true)
+  const day = (ms: number) => a.ev<string>(`(() => { const d = new Date(${ms}); return d.toLocaleString("en-US", { month: "short" }).toLowerCase() + " " + d.getDate() })()`) // the page's clock: bun test runs in UTC
+  const hits = "document.querySelectorAll('#seekpane .th[data-act=photo]').length"
+  await a.open(`/photos?q=${encodeURIComponent(await day(Date.now()))}`)
+  expect(await a.until(`${hits} === 1`)).toBe(true)
+  expect(await a.ev("location.pathname + location.search")).toBe("/photos")
+  await a.open(`/photos?q=${encodeURIComponent(await day(Date.now() + 864e5))}`)
+  expect(await a.until("!!document.querySelector('#seekpane .seek-note')")).toBe(true)
+  expect(await a.ev(hits)).toBe(0)
+
+  await a.ev("import('/app.js').then((m) => { window.__samePage = true; m.dispatch({ type: 'go', app: 'files', path: '/' }); return 1 })")
+  const route = (href: string) => a.ev<boolean>(`window.driveOpen(${JSON.stringify(href)})`)
+  expect([await route(`/photos?q=${encodeURIComponent(await day(Date.now()))}&claim=x`), await route("http://example.com/photos?q=sep%201")]).toEqual([false, false])
+  expect(await route(`/photos?q=${encodeURIComponent(await day(Date.now()))}`)).toBe(true)
+  expect(await a.until(`${hits} === 1`)).toBe(true)
+  expect(await a.ev("import('/app.js').then((m) => [window.__samePage, location.pathname + location.search, m.state.app])")).toEqual([true, "/photos", "photos"])
+}, 60_000)
+
 // The core alone (no apps/ loads): a picture lands in the folder in view, nothing rides its record; Files previews it
 // from the original; a URL naming an app nobody registered is a dead address, and Files answers it.
 test.skipIf(!CHROME)("core alone: a picture lands where Files is, previews from the original; /photos falls back to Files", async () => {

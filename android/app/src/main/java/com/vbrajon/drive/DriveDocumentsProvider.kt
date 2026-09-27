@@ -149,6 +149,31 @@ class DriveDocumentsProvider : DocumentsProvider() {
                 putFile(ctx, ses, "/j/$key", tmp)
             } finally { tmp.delete() }
         }
+
+        // GET + decrypt into `dest`; false on 404 (a thumb not minted yet).
+        fun fetch(ctx: Context, ses: JSONObject, path: String, dest: File): Boolean {
+            val conn = URL(sign(ctx, ses, "GET", path)).openConnection() as HttpURLConnection
+            auth(ses, conn)
+            if (conn.responseCode == 404) { conn.disconnect(); return false }
+            conn.inputStream.use { inn -> FileOutputStream(dest).use { out -> DriveCrypto.decrypt(b64u(ses.getString("mk")), inn, out) } }
+            return true
+        }
+
+        // A bitmap of about `px` on its long side: a video's frame, or the image sampled down and turned as its EXIF says.
+        fun frame(f: File, mime: String, px: Int): Bitmap? {
+            if (mime.startsWith("video/")) { val r = MediaMetadataRetriever(); try { r.setDataSource(f.path); return r.getFrameAtTime(-1) } finally { r.release() } }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.path, bounds)
+            val sample = BitmapFactory.Options().apply { inSampleSize = maxOf(1, maxOf(bounds.outWidth, bounds.outHeight) / px) }
+            val bmp = BitmapFactory.decodeFile(f.path, sample) ?: return null
+            val turn = when (ExifInterface(f.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> return bmp
+            }
+            return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(turn) }, true)
+        }
     }
 
     override fun onCreate(): Boolean = true
@@ -204,15 +229,6 @@ class DriveDocumentsProvider : DocumentsProvider() {
         return c
     }
 
-    // GET + decrypt into `dest`; false on 404 (a thumb not minted yet).
-    private fun fetch(ses: JSONObject, path: String, dest: File): Boolean {
-        val conn = URL(sign(context!!, ses, "GET", path)).openConnection() as HttpURLConnection
-        auth(ses, conn)
-        if (conn.responseCode == 404) { conn.disconnect(); return false }
-        conn.inputStream.use { inn -> FileOutputStream(dest).use { out -> DriveCrypto.decrypt(b64u(ses.getString("mk")), inn, out) } }
-        return true
-    }
-
     // The picker's grid: the drive's own thumb (t/<o>, minted by the page) when there is one, else a frame decoded from
     // the original — one whole download, then a JPEG kept in the cache dir under the object name.
     override fun openDocumentThumbnail(documentId: String, sizeHint: Point, signal: CancellationSignal?): AssetFileDescriptor {
@@ -224,9 +240,9 @@ class DriveDocumentsProvider : DocumentsProvider() {
         if (!thumb.exists()) {
             val tmp = File(dir, "$o.tmp")
             try {
-                if (fetch(ses, "/t/$o", tmp)) tmp.renameTo(thumb)
+                if (fetch(context!!, ses, "/t/$o", tmp)) tmp.renameTo(thumb)
                 else {
-                    if (!fetch(ses, "/o/$o", tmp)) throw FileNotFoundException(documentId)
+                    if (!fetch(context!!, ses, "/o/$o", tmp)) throw FileNotFoundException(documentId)
                     val bmp = frame(tmp, mimeOf(e.getString("_name")), maxOf(sizeHint.x, sizeHint.y, 256)) ?: throw FileNotFoundException(documentId)
                     FileOutputStream(thumb).use { bmp.compress(Bitmap.CompressFormat.JPEG, 80, it) }
                 }
@@ -235,28 +251,12 @@ class DriveDocumentsProvider : DocumentsProvider() {
         return AssetFileDescriptor(ParcelFileDescriptor.open(thumb, ParcelFileDescriptor.MODE_READ_ONLY), 0, AssetFileDescriptor.UNKNOWN_LENGTH)
     }
 
-    // A bitmap of about `px` on its long side: a video's frame, or the image sampled down and turned as its EXIF says.
-    private fun frame(f: File, mime: String, px: Int): Bitmap? {
-        if (mime.startsWith("video/")) { val r = MediaMetadataRetriever(); try { r.setDataSource(f.path); return r.getFrameAtTime(-1) } finally { r.release() } }
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(f.path, bounds)
-        val sample = BitmapFactory.Options().apply { inSampleSize = maxOf(1, maxOf(bounds.outWidth, bounds.outHeight) / px) }
-        val bmp = BitmapFactory.decodeFile(f.path, sample) ?: return null
-        val turn = when (ExifInterface(f.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-            else -> return bmp
-        }
-        return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(turn) }, true)
-    }
-
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
         val ses = session() ?: throw IllegalStateException("unlock Past first")
         if (!mode.contains("w")) {
             val e = find(ses, documentId) ?: throw IllegalArgumentException(documentId)
             val tmp = File.createTempFile("drv", null, context!!.cacheDir)
-            if (!fetch(ses, "/o/${e.getString("o")}", tmp)) throw FileNotFoundException(documentId)
+            if (!fetch(context!!, ses, "/o/${e.getString("o")}", tmp)) throw FileNotFoundException(documentId)
             return ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY)
         }
         val tmp = File.createTempFile("up", null, context!!.cacheDir)
