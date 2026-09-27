@@ -5,42 +5,38 @@ import { join } from "node:path"
 
 const ROOT = join(import.meta.dir, "..")
 const PAST = process.env.RUNTIME === "node" ? ["node", join(ROOT, "cli/past.js")] : [process.execPath, join(ROOT, "cli/past.ts")] // RUNTIME=node: the built bin, after `bun run prepack`
-type Child = { kill(): void; exited: Promise<number> }
-const children: Child[] = []
-// A port the OS hands out, not a guess in a range: two files guessing the same range talked to each other's server.
-const freePort = () => { const p = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() }); const port = p.port; p.stop(true); return port }
+const children: { kill(): void }[] = []
 
-async function waitHealth(port: number, proc: Child) {
-  const health = (async () => {
-    while (true) {
-      try {
-        const r = await fetch(`http://127.0.0.1:${port}/health`)
-        if (r.status === 200) return await r.json() as { ok: boolean; creds: number; store: string }
-      } catch {}
-    }
-  })()
-  const died = proc.exited.then((code) => {
-    throw new Error(`server exited ${code} before health 200 on :${port}`)
-  })
-  return await Promise.race([health, died])
-}
-
-function spawnServer(opts: { port: number; driveRoot: string; tls?: { cert: string; key: string } }) {
+// PORT=0: the server binds a port the OS picks and prints it ("listening on :N"); stdout keeps draining after it, since
+// a full pipe stalls the server. A port probed then freed for it raced every other process on the machine (another
+// suite, a connection's local port): the server lost it and never came up.
+async function spawnServer(opts: { driveRoot: string; tls?: { cert: string; key: string } }) {
   const proc = Bun.spawn([...PAST, "serve"], {
     cwd: ROOT,
     env: {
       ...process.env,
       STORE: "fs",
       DRIVE_ROOT: opts.driveRoot,
-      PORT: String(opts.port),
+      PORT: "0",
       TLS_CERT: opts.tls?.cert ?? "",
       TLS_KEY: opts.tls?.key ?? "",
     },
-    stdout: "ignore",
+    stdout: "pipe",
     stderr: "ignore",
   })
   children.push(proc)
-  return proc
+  const port = Promise.withResolvers<number>()
+  void (async () => {
+    let said = "", found = false
+    for await (const chunk of proc.stdout) {
+      if (found) continue
+      said += new TextDecoder().decode(chunk)
+      const m = said.match(/listening on :(\d+)/)
+      if (m) { found = true; port.resolve(Number(m[1])) }
+    }
+    port.reject(new Error(`past serve exited ${await proc.exited} before listening: ${said}`))
+  })()
+  return port.promise
 }
 
 afterAll(() => {
@@ -56,9 +52,7 @@ writeFileSync(
   JSON.stringify({ dummy: { pub: "AA", label: "t", counter: 0, at: 0 } }),
 )
 
-const portSeeded = freePort()
-const seeded = spawnServer({ port: portSeeded, driveRoot: seededRoot })
-await waitHealth(portSeeded, seeded)
+const portSeeded = await spawnServer({ driveRoot: seededRoot })
 
 test("POST /register {} is 401 once a credential exists", async () => {
   const r = await fetch(`http://127.0.0.1:${portSeeded}/register`, {
@@ -85,9 +79,7 @@ test("GET /health reports creds === 1", async () => {
 
 test("POST /register {} is not 401 against empty DRIVE_ROOT", async () => {
   const emptyRoot = mkdtempSync(join(tmpdir(), "drive-authz-empty-"))
-  const portEmpty = freePort()
-  const empty = spawnServer({ port: portEmpty, driveRoot: emptyRoot })
-  await waitHealth(portEmpty, empty)
+  const portEmpty = await spawnServer({ driveRoot: emptyRoot })
   const r = await fetch(`http://127.0.0.1:${portEmpty}/register`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -112,9 +104,8 @@ function seedDummyAndRecovery() {
   return root
 }
 
-async function spawnLoggedIn(driveRoot: string, port: number, proof = origProof) {
-  const proc = spawnServer({ port, driveRoot })
-  await waitHealth(port, proc)
+async function spawnLoggedIn(driveRoot: string, proof = origProof) {
+  const port = await spawnServer({ driveRoot })
   const r = await fetch(`http://127.0.0.1:${port}/recover`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -122,13 +113,12 @@ async function spawnLoggedIn(driveRoot: string, port: number, proof = origProof)
   })
   const body = await r.json() as { token?: string }
   if (!body.token) throw new Error("recover did not mint a token")
-  return body.token
+  return { port, token: body.token }
 }
 
 test("POST /recovery is 409 on a slot another session owns", async () => {
   const root = seedDummyAndRecovery()
-  const port = freePort()
-  const token = await spawnLoggedIn(root, port, otherProof)
+  const { port, token } = await spawnLoggedIn(root, otherProof)
   const r = await fetch(`http://127.0.0.1:${port}/recovery`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
@@ -142,9 +132,8 @@ test("POST /recovery is 409 on a slot another session owns", async () => {
 
 test("own slot: DELETE is 409, POST /recovery rotates it and re-mints the session", async () => {
   const root = seedDummyAndRecovery()
-  const port = freePort()
+  const { port, token } = await spawnLoggedIn(root)
   const base = `http://127.0.0.1:${port}`
-  const token = await spawnLoggedIn(root, port)
   const del = await fetch(`${base}/cred?id=recovery`, { method: "DELETE", headers: { authorization: `Bearer ${token}` } })
   expect(del.status).toBe(409)
   expect(await del.json()).toEqual({ error: "in use: rotate instead" })
@@ -171,9 +160,8 @@ test("own slot: DELETE is 409, POST /recovery rotates it and re-mints the sessio
 
 test("revoked credential: its token dies at once, its device codes go with it", async () => {
   const root = seedDummyAndRecovery()
-  const port = freePort()
+  const { port, token } = await spawnLoggedIn(root)
   const base = `http://127.0.0.1:${port}`
-  const token = await spawnLoggedIn(root, port)
   const owner = { "content-type": "application/json", authorization: `Bearer ${token}` }
   const made = await fetch(`${base}/recovery`, { method: "POST", headers: owner, body: JSON.stringify({ label: "device-x", envelope: "e", proof: "dev-proof", for: "dummy" }) })
   expect(await made.json()).toEqual({ ok: true, id: "code:device-x" })
@@ -190,8 +178,7 @@ test("revoked credential: its token dies at once, its device codes go with it", 
 
 test("POST /recovery labeled slots 409 on the same label", async () => {
   const root = seedDummyAndRecovery()
-  const port = freePort()
-  const token = await spawnLoggedIn(root, port)
+  const { port, token } = await spawnLoggedIn(root)
   const headers = { "content-type": "application/json", authorization: `Bearer ${token}` }
   const first = await fetch(`http://127.0.0.1:${port}/recovery`, {
     method: "POST",
@@ -218,8 +205,7 @@ test("POST /recovery labeled slots 409 on the same label", async () => {
 
 test("concurrent rotation of the own slot: one 200, one 409, one proof persisted", async () => {
   const root = seedDummyAndRecovery()
-  const port = freePort()
-  const token = await spawnLoggedIn(root, port)
+  const { port, token } = await spawnLoggedIn(root)
   const headers = { "content-type": "application/json", authorization: `Bearer ${token}` }
   const [a, b] = await Promise.all([
     fetch(`http://127.0.0.1:${port}/recovery`, {
@@ -265,9 +251,8 @@ test("self-host carries no hosting: the bundle is hosted-free", async () => {
 
 test("share scope: GET on listed ids only, Range slices, expiry and revoke close it", async () => {
   const root = seedDummyAndRecovery()
-  const port = freePort()
+  const { port, token } = await spawnLoggedIn(root)
   const base = `http://127.0.0.1:${port}`
-  const token = await spawnLoggedIn(root, port)
   const owner = { authorization: `Bearer ${token}`, "content-type": "application/json" }
   const sid = "0123456789abcdef0123456789abcdef"
   const bytes = new TextEncoder().encode("DRV1-header-then-body")
@@ -325,9 +310,8 @@ test("share scope: GET on listed ids only, Range slices, expiry and revoke close
 
 // Every account's objects come from the app's origin: a key named like a page must not become one.
 test("an object named like a page comes back inert: no sniffing, sandboxed, a download", async () => {
-  const port = freePort()
+  const { port, token } = await spawnLoggedIn(seedDummyAndRecovery())
   const origin = `http://127.0.0.1:${port}`
-  const token = await spawnLoggedIn(seedDummyAndRecovery(), port)
   const sign = async (method: string) => ((await (await fetch(`${origin}/sign?method=${method}&path=/page.html`, { headers: { authorization: `Bearer ${token}` } })).json()) as { url: string }).url
   expect((await fetch(origin + await sign("PUT"), { method: "PUT", body: "<!doctype html><script>1</script>" })).status).toBe(204)
   const r = await fetch(origin + await sign("GET"))
@@ -336,8 +320,7 @@ test("an object named like a page comes back inert: no sniffing, sandboxed, a do
 })
 
 test("past serve hands out the app, never its source, config or tests; a design page is its own, not the app's", async () => {
-  const port = freePort()
-  await waitHealth(port, spawnServer({ port, driveRoot: mkdtempSync(join(tmpdir(), "drive-authz-www-")) }))
+  const port = await spawnServer({ driveRoot: mkdtempSync(join(tmpdir(), "drive-authz-www-")) })
   const paths = ["/", "/files", "/app.js", "/apps/photos/photos.js", "/sw.js", "/design/deck/", "/design/marketing/site.css", "/server/authz.ts", "/cli/past.ts", "/package.json", "/hosted/wrangler.jsonc", "/apps/photos/seek.test.js", "/design/tools/seek.py", "/.assetsignore"]
   const got = Object.fromEntries(await Promise.all(paths.map(async (p) => { const r = await fetch(`http://127.0.0.1:${port}${p}`); await r.arrayBuffer(); return [p, r.status] })))
   expect(got).toEqual({ "/": 200, "/files": 200, "/app.js": 200, "/apps/photos/photos.js": 200, "/sw.js": 200, "/design/deck/": 200, "/design/marketing/site.css": 200, "/server/authz.ts": 404, "/cli/past.ts": 404, "/package.json": 404, "/hosted/wrangler.jsonc": 404, "/apps/photos/seek.test.js": 404, "/design/tools/seek.py": 404, "/.assetsignore": 404 })
@@ -351,14 +334,9 @@ test("past serve with TLS_CERT/TLS_KEY answers over https, page and API alike", 
   const dir = mkdtempSync(join(tmpdir(), "drive-authz-tls-"))
   const cert = join(dir, "cert.pem"), key = join(dir, "key.pem")
   expect(Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", key, "-out", cert, "-subj", "/CN=localhost", "-days", "1"], { stdout: "ignore", stderr: "ignore" }).exitCode).toBe(0)
-  const port = freePort()
-  const proc = spawnServer({ port, driveRoot: dir, tls: { cert, key } })
+  const port = await spawnServer({ driveRoot: dir, tls: { cert, key } })
   const https = (p: string) => fetch(`https://127.0.0.1:${port}${p}`, { tls: { rejectUnauthorized: false } })
-  const health = await Promise.race([
-    (async () => { while (true) { try { const r = await https("/health"); if (r.ok) return r.json() } catch {} } })(),
-    proc.exited.then((code) => { throw new Error(`server exited ${code} before https health`) }),
-  ])
-  expect(health).toEqual({ ok: true, creds: 0, recovery: false, store: "fs" })
+  expect(await (await https("/health")).json()).toEqual({ ok: true, creds: 0, recovery: false, store: "fs" })
   const app = await https("/app.js")
   expect([app.status, app.headers.get("content-type"), (await app.text()).startsWith("import")]).toEqual([200, "text/javascript; charset=utf-8", true])
 })

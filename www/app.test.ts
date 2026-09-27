@@ -17,28 +17,40 @@ const dir = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); tmp.push(
 const procs: { kill(): void }[] = []
 afterAll(() => { for (const p of procs) try { p.kill() } catch {} for (const d of tmp) rmSync(d, { recursive: true, force: true }) })
 
-// Ports the OS hands out, not guesses in a range: the authorizer suite runs beside this one. One server, one drive per test.
-const freePort = () => { const p = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() }); const port = p.port; p.stop(true); return port }
+// Ports the OS hands out and the process names: `past serve` with PORT=0 prints the one it bound, Chromium with
+// --remote-debugging-port=0 its DevTools socket. A port probed then freed for the process raced every other one on
+// the machine (a suite beside this one, a connection's local port): the server lost it and never came up.
+// `said` is the first line matching `re`; the pipe keeps draining after it, since a full one stalls the child.
+function said(stream: ReadableStream<Uint8Array>, re: RegExp, what: string) {
+  const hit = Promise.withResolvers<RegExpMatchArray>()
+  void (async () => {
+    let text = "", found = false
+    for await (const chunk of stream) {
+      if (found) continue
+      text += new TextDecoder().decode(chunk)
+      const m = text.match(re)
+      if (m) { found = true; hit.resolve(m) }
+    }
+    hit.reject(new Error(`${what} ended before saying ${re}: ${text.slice(-500)}`))
+  })()
+  return hit.promise
+}
 const health = (port: number) => fetch(`http://127.0.0.1:${port}/health`).then((r) => r.json())
 async function serve() {
-  const port = freePort()
-  procs.push(Bun.spawn([...(process.env.RUNTIME === "node" ? ["node", join(import.meta.dir, "cli/past.js")] : [process.execPath, join(import.meta.dir, "cli/past.ts")]), "serve"], { cwd: import.meta.dir, env: { ...process.env, STORE: "fs", DRIVE_ROOT: dir("past-app-drive-"), PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })) // RUNTIME=node: the built bin, after `bun run prepack`
-  expect(await ready(`http://127.0.0.1:${port}/health`)).toEqual({ ok: true, creds: 0, recovery: false, store: "fs" })
+  const p = Bun.spawn([...(process.env.RUNTIME === "node" ? ["node", join(import.meta.dir, "cli/past.js")] : [process.execPath, join(import.meta.dir, "cli/past.ts")]), "serve"], { cwd: import.meta.dir, env: { ...process.env, STORE: "fs", DRIVE_ROOT: dir("past-app-drive-"), PORT: "0", TLS_CERT: "", TLS_KEY: "" }, stdout: "pipe", stderr: "ignore" }) // RUNTIME=node: the built bin, after `bun run prepack`
+  procs.push(p)
+  const port = Number((await said(p.stdout, /listening on :(\d+)/, "past serve"))[1])
+  expect(await health(port)).toEqual({ ok: true, creds: 0, recovery: false, store: "fs" })
   return port
-}
-// Two processes come up on their own clock: the poll names what it waits for, and a miss says which.
-async function ready<T>(url: string): Promise<T> {
-  for (let i = 0; i < 200; i++) { try { const r = await fetch(url); if (r.ok) return r.json() as Promise<T> } catch {} await Bun.sleep(100) }
-  throw new Error(`${url} never answered`)
 }
 
 // CDP over Bun's WebSocket: one connection, flat sessions. Dialogs are accepted as they open and handed to whoever waits.
 type Dialog = { type: string; message: string }
 type Msg = { id?: number; method?: string; params?: Dialog & { requestId?: string }; sessionId?: string; result?: unknown; error?: unknown }
 async function browser() {
-  const dbg = freePort()
-  procs.push(Bun.spawn([CHROME!, "--headless=new", `--remote-debugging-port=${dbg}`, `--user-data-dir=${dir("past-app-browser-")}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--window-size=1200,800", "about:blank"], { stdout: "ignore", stderr: "ignore" })) // wide: columns and the preview pane, not the phone overlay
-  const ws = new WebSocket((await ready<{ webSocketDebuggerUrl: string }>(`http://127.0.0.1:${dbg}/json/version`)).webSocketDebuggerUrl)
+  const chrome = Bun.spawn([CHROME!, "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${dir("past-app-browser-")}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--window-size=1200,800", "about:blank"], { stdout: "ignore", stderr: "pipe" }) // wide: columns and the preview pane, not the phone overlay
+  procs.push(chrome)
+  const ws = new WebSocket((await said(chrome.stderr, /DevTools listening on (ws:\S+)/, CHROME!))[1])
   const opened = Promise.withResolvers<void>()
   ws.onopen = () => opened.resolve()
   await opened.promise

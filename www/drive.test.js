@@ -191,9 +191,6 @@ test("revertRecords: one rm for the new, a put for the missing or moved, nothing
 test("share: reader follows a prefix share until revoke", async () => {
   const ROOT = import.meta.dir
   const root = mkdtempSync(join(tmpdir(), "drive-share-"))
-  const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() }), port = probe.port // the OS picks: no range to collide with another file's
-  probe.stop(true)
-  const origin = `http://127.0.0.1:${port}`
   const mk = crypto.getRandomValues(new Uint8Array(32))
   const code = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("")
   const material = new TextEncoder().encode(code)
@@ -204,11 +201,24 @@ test("share: reader follows a prefix share until revoke", async () => {
   drive.mk = null
   mkdirSync(join(root, ".auth"), { recursive: true })
   writeFileSync(join(root, ".auth", "state.json"), JSON.stringify({ recovery: { pub: "", envelope, proof, label: "recovery", counter: 0, at: 0 } }))
+  // PORT=0: the server binds what the OS picks and says so; stdout keeps draining after it, since a full pipe stalls
+  // the server. A port probed then freed for it raced every other process on the machine: the server lost it.
   const proc = Bun.spawn([process.execPath, join(ROOT, "cli/past.ts"), "serve"], {
-    cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore",
+    cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: "0", TLS_CERT: "", TLS_KEY: "" }, stdout: "pipe", stderr: "ignore",
   })
   afterAll(() => proc.kill())
-  while (true) { try { if ((await fetch(`${origin}/health`)).ok) break } catch {} }
+  const port = Promise.withResolvers()
+  void (async () => {
+    let said = "", found = false
+    for await (const chunk of proc.stdout) {
+      if (found) continue
+      said += new TextDecoder().decode(chunk)
+      const m = said.match(/listening on :(\d+)/)
+      if (m) { found = true; port.resolve(m[1]) }
+    }
+    port.reject(new Error(`past serve exited ${await proc.exited} before listening: ${said}`))
+  })()
+  const origin = `http://127.0.0.1:${await port.promise}`
   const real = globalThis.fetch
   globalThis.fetch = (input, init) => real(typeof input === "string" && input.startsWith("/") ? origin + input : input, init)
   try {

@@ -1,4 +1,5 @@
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
+import type { Subprocess } from "bun"
 import { Database } from "bun:sqlite"
 import { createCipheriv, createHash, pbkdf2Sync } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
@@ -8,7 +9,9 @@ import { drive } from "../drive.js"
 
 // The CLI against a real authorizer (fs store), one process per command like a user's shell: `sync` mirrors by object
 // id (same size, other bytes: fetched again), renames on a remote mv, removes only what it wrote; `backup` pushes new
-// and changed files and deletes nothing.
+// and changed files and deletes nothing. A test's time is its processes' — the first spawns forty-odd in 2.6 s — and a
+// loaded machine multiplies it: a minute each, not Bun's 5 s, which timed the first out mid-way.
+setDefaultTimeout(60_000)
 const ROOT = join(import.meta.dir, "..")
 // The CLI as Bun runs the source, or — RUNTIME=node, after `bun run prepack` — as Node runs the built bin users get.
 const PAST = process.env.RUNTIME === "node" ? ["node", join(ROOT, "cli/past.js")] : [process.execPath, join(ROOT, "cli/past.ts")]
@@ -17,12 +20,6 @@ const root = mkdtempSync(join(tmpdir(), "past-cli-"))
 const cfg = mkdtempSync(join(tmpdir(), "past-cfg-"))
 const work = mkdtempSync(join(tmpdir(), "past-work-"))
 const cache = mkdtempSync(join(tmpdir(), "past-cache-"))
-// A port the OS hands out, not a guess in a range: a stale server from a killed run used to answer /health here and
-// the suite would then talk to another drive's state, failing in ways that look like the code changed.
-const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() })
-const port = probe.port
-probe.stop(true)
-const origin = `http://127.0.0.1:${port}`
 const code = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("")
 const material = new TextEncoder().encode(code)
 const hk = await crypto.subtle.importKey("raw", material, "HKDF", false, ["deriveBits"])
@@ -31,15 +28,38 @@ drive.mk = crypto.getRandomValues(new Uint8Array(32))
 const envelope = await drive.sealMK(material)
 mkdirSync(join(root, ".auth"), { recursive: true })
 writeFileSync(join(root, ".auth", "state.json"), JSON.stringify({ recovery: { pub: "", envelope, proof, label: "recovery", counter: 0, at: 0 } }))
-const server = Bun.spawn([...PAST, "serve"], { cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
-// Bounded: an unbounded wait on /health turns a server that never came up into a suite that hangs, and a foreign
-// server on the port into a suite that passes against someone else's drive. Ten seconds, then say so.
-for (let i = 0; ; i++) {
-  if (i > 100) throw new Error(`nothing healthy on ${origin} after 10 s (its own server exited ${server.exitCode})`)
-  try { if ((await fetch(`${origin}/health`)).ok) break } catch {}
-  await Bun.sleep(100)
+
+// `past serve` on a port the OS picks (PORT=0), named by its "listening on :N" line; stdout keeps draining after it,
+// since a full pipe stalls the server. A port probed then freed for the server raced every other process on the
+// machine (another suite, a connection's local port), and a fixed one reused after a kill raced the dying server.
+// Bounded: a server that never says so fails the suite in 20 s instead of hanging it.
+async function serve(env: Record<string, string>) {
+  const proc = Bun.spawn([...PAST, "serve"], { cwd: ROOT, env: { ...process.env, ...env, PORT: "0", TLS_CERT: "", TLS_KEY: "" }, stdout: "pipe", stderr: "ignore" })
+  const port = Promise.withResolvers<number>()
+  const late = setTimeout(() => port.reject(new Error("past serve said nothing in 20 s")), 20_000)
+  void (async () => {
+    let said = "", found = false
+    for await (const chunk of proc.stdout) {
+      if (found) continue
+      said += new TextDecoder().decode(chunk)
+      const m = said.match(/listening on :(\d+)/)
+      if (m) { found = true; clearTimeout(late); port.resolve(Number(m[1])) }
+    }
+    port.reject(new Error(`past serve exited ${await proc.exited} before listening: ${said}`))
+  })()
+  return { proc, origin: `http://127.0.0.1:${await port.promise}` }
 }
-afterAll(() => { server.kill(); for (const d of [root, cfg, cache, work]) rmSync(d, { recursive: true, force: true }) })
+// The drive's authorizer, up for a test and logged into: each start is a new port, so the CLI logs in again. `down`
+// waits for the exit.
+let server: Subprocess, origin = ""
+async function up() {
+  ;({ proc: server, origin } = await serve({ STORE: "fs", DRIVE_ROOT: root }))
+  const login = await past("login", origin, code)
+  if (login.exit !== 0) throw new Error(`past login ${origin}: ${login.err}`)
+}
+async function down() { server.kill(); await server.exited }
+await up()
+afterAll(async () => { await down(); for (const d of [root, cfg, cache, work]) rmSync(d, { recursive: true, force: true }) })
 
 async function past(...args: string[]) {
   const p = Bun.spawn([...PAST, ...args], { cwd: work, env: { ...process.env, XDG_CONFIG_HOME: cfg, XDG_CACHE_HOME: cache }, stdout: "pipe", stderr: "pipe" })
@@ -49,7 +69,6 @@ async function past(...args: string[]) {
 const tree = (dir: string) => readdirSync(dir, { recursive: true }).filter((p) => !String(p).startsWith(".past")).sort()
 
 test("sync mirrors by object id, renames on mv, removes only its own files; backup pushes new and changed", async () => {
-  expect((await past("login", origin, code)).exit).toBe(0)
   writeFileSync(join(work, "hello.txt"), "hello world")
   utimesSync(join(work, "hello.txt"), new Date(), new Date(1_700_000_000_000))
   expect((await past("put", "hello.txt", "trip/hello.txt")).exit).toBe(0)
@@ -130,7 +149,7 @@ test("sync mirrors by object id, renames on mv, removes only its own files; back
   // The device cache: a whole read keeps the sealed object; with the authorizer gone, listings and cached reads still
   // answer from ~/.cache/past, a never-read file and a write do not.
   expect((await past("get", "big.bin", join(work, "again.bin"))).exit).toBe(0)
-  server.kill(); await server.exited
+  await down()
   expect((await past("ls")).out.split("\n").map((l) => l.trim())).toEqual(["laptop/", "moved/", "renamed/", "192.1 KB  big.bin"])
   expect((await past("get", "big.bin", join(work, "cached.bin"))).exit).toBe(0)
   expect(Buffer.compare(readFileSync(join(work, "cached.bin")), big)).toBe(0)
@@ -145,8 +164,7 @@ test("sync mirrors by object id, renames on mv, removes only its own files; back
 // Takeout: a local zip, files and photos before videos, `--no-videos` leaves them; then the export read in place, as
 // `--takeout --session` does it: parts discovered by `i=`, each read by Range, newest photos first, videos last.
 test("import takeout: local zip photos first, then the export read by range, newest first", async () => {
-  const server = Bun.spawn([...PAST, "serve"], { cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
-  while (true) { try { if ((await fetch(`${origin}/health`)).ok) break } catch {} }
+  await up()
   const dir = mkdtempSync(join(tmpdir(), "takeout-"))
   const photo = crypto.getRandomValues(new Uint8Array(3000)), video = crypto.getRandomValues(new Uint8Array(70000))
   for (const [rel, bytes] of Object.entries({ "Takeout/Google Photos/Photos from 2023/a.jpg": photo, "Takeout/Google Photos/Photos from 2023/a.jpg.json": '{"photoTakenTime":{"timestamp":"1690000000"}}', "Takeout/Google Photos/Photos from 2023/v.mp4": video, "Takeout/Drive/doc.txt": "hello" })) {
@@ -232,19 +250,18 @@ test("import takeout: local zip photos first, then the export read by range, new
     const lines = (await past("import", p1, p2, "--plan")).out.trim().split("\n")
     expect(lines[0]).toMatch(new RegExp(`^missing 1 of 4 files \\(6 B\\), the sidecar bundle +${p1}$`)) // archive_browser.html is new to this zip name; the bundle is per zip
     expect(lines[1]).toMatch(new RegExp(`^missing 2 of 3 files \\(2.0 KB\\), 1 album links, the sidecar bundle +${p2}$`))
-  } finally { server.kill(); rmSync(dir, { recursive: true, force: true }) }
+  } finally { await down(); rmSync(dir, { recursive: true, force: true }) }
 })
 
 test("sync never writes outside its folder, whatever a drive path says", async () => {
-  const server = Bun.spawn([...PAST, "serve"], { cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
-  while (true) { try { if ((await fetch(`${origin}/health`)).ok) break } catch {} }
+  await up()
   try {
     writeFileSync(join(work, "climb.txt"), "up")
     expect((await past("put", "climb.txt", "a/../../escape.txt")).exit).toBe(0)
     const mirror = join(work, "contained")
     const run = await past("sync", mirror)
     expect({ exit: run.exit, escaped: existsSync(join(work, "escape.txt")), said: run.err.includes("/a/../../escape.txt") }).toEqual({ exit: 0, escaped: false, said: true })
-  } finally { server.kill() }
+  } finally { await down() }
 })
 
 // STORE=webdav: the same drive on a WebDAV host (a Storage Box), the authorizer pumping every object through it. The host
@@ -273,16 +290,12 @@ test("the same drive on a WebDAV store: login, put, get, ls, rm through the auth
     return new Response(`<?xml version="1.0"?><D:multistatus xmlns:D="DAV:">${one(p, true)}${[...dirs].map((d) => one(d, true)).join("")}${files.map((f) => one(f, false, dav.get(f)!.length)).join("")}</D:multistatus>`, { status: 207, headers: { "content-type": "application/xml" } })
   } })
   dav.set(".auth/state.json", new TextEncoder().encode(JSON.stringify({ recovery: { pub: "", envelope, proof, label: "recovery", counter: 0, at: 0 } })))
-  const p2 = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() }), port2 = p2.port
-  p2.stop(true)
   const cfg2 = mkdtempSync(join(tmpdir(), "past-cfg-dav-")), cache2 = mkdtempSync(join(tmpdir(), "past-cache-dav-"))
-  const server = Bun.spawn([...PAST, "serve"], { cwd: ROOT, env: { ...process.env, STORE: "webdav", WEBDAV_URL: `http://127.0.0.1:${box.port}/`, WEBDAV_USER: "u", WEBDAV_PASS: "p", PORT: String(port2), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
+  const { proc: dav2, origin: origin2 } = await serve({ STORE: "webdav", WEBDAV_URL: `http://127.0.0.1:${box.port}/`, WEBDAV_USER: "u", WEBDAV_PASS: "p" })
   const run = async (...args: string[]) => { const c = Bun.spawn([...PAST, ...args], { cwd: work, env: { ...process.env, XDG_CONFIG_HOME: cfg2, XDG_CACHE_HOME: cache2 }, stdout: "pipe", stderr: "pipe" }); const [out, err] = await Promise.all([new Response(c.stdout).text(), new Response(c.stderr).text()]); return { out: out.trim(), err: err.trim(), exit: await c.exited } }
   try {
-    let health = null
-    while (!health) { try { const r = await fetch(`http://127.0.0.1:${port2}/health`); if (r.ok) health = await r.json() } catch {} }
-    expect(health).toMatchObject({ ok: true, store: "webdav" })
-    expect((await run("login", `http://127.0.0.1:${port2}`, code)).exit).toBe(0)
+    expect(await (await fetch(`${origin2}/health`)).json()).toMatchObject({ ok: true, store: "webdav" })
+    expect((await run("login", origin2, code)).exit).toBe(0)
     writeFileSync(join(work, "box.txt"), "kept on the box")
     expect((await run("put", "box.txt", "trip/box.txt")).out).toBe("15 B  /trip/box.txt")
     expect((await run("ls", "trip")).out.trim()).toBe("15 B  box.txt")
@@ -292,7 +305,7 @@ test("the same drive on a WebDAV store: login, put, get, ls, rm through the auth
     expect((await run("trash")).out).toContain("box.txt")
     const keys = [...dav.keys()].sort()
     expect([keys.some((k) => k.startsWith("o/")), keys.some((k) => k.startsWith("j/")), keys.includes(".auth/state.json")]).toEqual([true, true, true])
-  } finally { server.kill(); box.stop(true); for (const d of [cfg2, cache2]) rmSync(d, { recursive: true, force: true }) }
+  } finally { dav2.kill(); await dav2.exited; box.stop(true); for (const d of [cfg2, cache2]) rmSync(d, { recursive: true, force: true }) }
 })
 
 // `past import --takeout` alone: Past's own window. Here a headless one, told to reach a takeout.google.com that is this
@@ -300,8 +313,7 @@ test("the same drive on a WebDAV store: login, put, get, ls, rm through the auth
 // a redirect to a part on the files host. The CLI takes the pair over the window's DevTools socket, cancels the download,
 // closes the window and keeps the pair sealed under the drive's key: the second run opens no window at all.
 test.skipIf(!CHROME)("import --takeout: Past's own window, the pair over DevTools, kept sealed for the next run", async () => {
-  const server = Bun.spawn([...PAST, "serve"], { cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
-  while (true) { try { if ((await fetch(`${origin}/health`)).ok) break } catch {} }
+  await up()
   const dir = mkdtempSync(join(tmpdir(), "takeout-own-"))
   mkdirSync(join(dir, "Takeout/Google Photos/Photos from 2022"), { recursive: true })
   writeFileSync(join(dir, "Takeout/Google Photos/Photos from 2022/w.jpg"), crypto.getRandomValues(new Uint8Array(1200)))
@@ -335,14 +347,13 @@ test.skipIf(!CHROME)("import --takeout: Past's own window, the pair over DevTool
     expect(readFileSync(join(cfg, "past/browser/session")).includes("from-window")).toBe(false) // sealed, not plain
     const again = await own("--plan")
     expect([again.exit, again.err.includes("1 parts"), again.err.includes("a browser window"), readFileSync(launches, "utf8").trim()]).toEqual([0, true, false, "x"])
-  } finally { server.kill(); files.stop(true); google.stop(true); rmSync(dir, { recursive: true, force: true }) }
-}, 60_000)
+  } finally { await down(); files.stop(true); google.stop(true); rmSync(dir, { recursive: true, force: true }) }
+})
 
 // `past mount`: the drive as a volume, through macOS's own WebDAV client (mount_webdav) — the one that will be picky
 // about HEAD, Range, LOCK and content-length. A real mount in a temp dir; Ctrl-C (SIGINT) unmounts and cleans up.
 test.skipIf(process.platform !== "darwin")("mount: Finder's client lists, reads and writes the drive; SIGINT unmounts", async () => {
-  const server = Bun.spawn([...PAST, "serve"], { cwd: ROOT, env: { ...process.env, STORE: "fs", DRIVE_ROOT: root, PORT: String(port), TLS_CERT: "", TLS_KEY: "" }, stdout: "ignore", stderr: "ignore" })
-  while (true) { try { if ((await fetch(`${origin}/health`)).ok) break } catch {} }
+  await up()
   const at = mkdtempSync(join(tmpdir(), "past-vol-"))
   writeFileSync(join(work, "vol.txt"), "through the volume")
   expect(await past("put", "vol.txt", "vol/vol.txt")).toMatchObject({ exit: 0 })
@@ -367,8 +378,8 @@ test.skipIf(process.platform !== "darwin")("mount: Finder's client lists, reads 
   } finally {
     m.kill("SIGINT")
     await m.exited
-    server.kill()
+    await down()
     expect(existsSync(join(at, "vol"))).toBe(false) // unmounted: the mount point is an empty dir again
     rmSync(at, { recursive: true, force: true })
   }
-}, 60_000) // mount_webdav under a loaded machine: a minute, not thirty seconds
+})

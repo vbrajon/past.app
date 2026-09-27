@@ -82,8 +82,12 @@ const drivePath = (p: string) => `/${p.replace(/^\/+|\/+$/g, "")}`
 
 async function serve() {
   const PORT = Number(process.env.PORT ?? 8090)
-  const ORIGINS = (process.env.ORIGINS ?? `http://localhost:${PORT},https://localhost,https://drive.localhost`).split(",").map((s) => s.trim())
   const store = await openStore()
+  // PORT=0: the OS picks, and the default origin names the port it picked — a passkey's origin carries it. The server
+  // listens before the authorizer exists; a request that early waits for it.
+  const authz = Promise.withResolvers<(req: Request) => Promise<Response>>()
+  const server = await listen({ port: PORT, hostname: "0.0.0.0", tls: process.env.TLS_CERT ? { cert: process.env.TLS_CERT, key: process.env.TLS_KEY! } : undefined, fetch: async (req) => (await authz.promise)(req) })
+  const ORIGINS = (process.env.ORIGINS ?? `http://localhost:${server.port},https://localhost,https://drive.localhost`).split(",").map((s) => s.trim())
   const WWW = new URL("../", import.meta.url).pathname
   // What a browser may fetch from this server: the app, its modules, and the design surfaces. Everything else under
   // www/ (code, tests, config, anything local and untracked) stays on the disk; the hosted copy has .assetsignore.
@@ -97,9 +101,8 @@ async function serve() {
     }
     return new Response(fileStream(`${WWW}${rel}`), { headers: { "content-type": mimeOf(rel), "content-length": String(statSync(`${WWW}${rel}`).size), "cache-control": "no-cache" } })
   }
-  const { fetch } = await createAuthz({ store, origins: ORIGINS, serveWww })
-  const server = await listen({ port: PORT, hostname: "0.0.0.0", tls: process.env.TLS_CERT ? { cert: process.env.TLS_CERT, key: process.env.TLS_KEY! } : undefined, fetch })
-  console.log(`authz listening on :${server.port} (rp=${[...new Set(ORIGINS.map((o) => new URL(o).hostname))].join("|")}, store=${store.kind} ${store.label})`) // PORT may be 0: the OS picks
+  authz.resolve((await createAuthz({ store, origins: ORIGINS, serveWww })).fetch)
+  console.log(`authz listening on :${server.port} (rp=${[...new Set(ORIGINS.map((o) => new URL(o).hostname))].join("|")}, store=${store.kind} ${store.label})`)
 }
 
 // The device cache, per drive: the state as last seen and the sealed objects a full read went through, every file
