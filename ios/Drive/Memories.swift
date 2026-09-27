@@ -5,7 +5,6 @@ import UIKit
 import UniformTypeIdentifiers
 import UserNotifications
 import WidgetKit
-import os.log
 
 /// "N years ago": photos of this month in earlier years, this date's weighing most, for the widget (Widget/) and one
 /// notification on the days that hold photos of that very date — picked here, on the phone, from the entries the page
@@ -19,7 +18,6 @@ enum Memories {
     static let perDay = 6 // photos a day: the widget turns through them, every three hours or at a tap of its switch
     static let sharpDays = (always: 2, charging: 7) // days whose photos come from their originals too: today and tomorrow on every run, a week on the charger
     private static let still = try! NSRegularExpression(pattern: "\\.(jpe?g|heic|heif|webp|tiff?)$", options: .caseInsensitive) // no PNG: a phone's PNG is a screenshot
-    private static let log = Logger(subsystem: "com.vbrajon.drive", category: "memories")
     private static let lock = NSLock()
     private static var running = false
     private static let defaults = UserDefaults.standard
@@ -57,10 +55,10 @@ enum Memories {
         DispatchQueue.global(qos: .utility).async { plan() }
     }
 
-    /// On the way to the background: a run under the ~30 s task assertion iOS grants, at most once an hour — every ten
-    /// minutes while today's photos are still thumbs (a run cut short, a plan from before the sharp copies).
+    /// On opening and on the way to the background (then under the ~30 s task assertion iOS grants), at most once an hour — every ten
+    /// minutes while there is no plan it can read, or today's photos are still thumbs (a run cut short, a plan from before).
     static func kick() {
-        let soft = MemoriesPlan.load()?.day(for: Date())?.photos.contains { !$0.hd } ?? false
+        let soft = MemoriesPlan.load().map { $0.day(for: Date())?.photos.contains { !$0.hd } ?? false } ?? true
         guard on, Date().timeIntervalSince1970 - defaults.double(forKey: "memoriesAt") > (soft ? 600 : 3600) else { return }
         var stop = false
         var bg = UIBackgroundTaskIdentifier.invalid
@@ -91,7 +89,9 @@ enum Memories {
         running = true
         lock.unlock()
         defer { lock.lock(); running = false; lock.unlock() }
-        guard let ses = DiskSession.load(), let mkB64 = ses["mk"] as? String, let origin = ses["origin"] as? String else { return false }
+        guard let ses = DiskSession.load(), let mkB64 = ses["mk"] as? String, let origin = ses["origin"] as? String else { Diag.note("memories: no session"); return false }
+        let t0 = Date()
+        Diag.note("memories: planning") // a run iOS cuts short has this line and not the one at its end
         let mk = DriveStore.b64u(mkB64)
         let fm = FileManager.default
         try? fm.createDirectory(at: MemoriesPlan.dir, withIntermediateDirectories: true)
@@ -191,7 +191,7 @@ enum Memories {
             if photos != days[d].photos { days[d] = .init(day: days[d].day, photos: photos); save(days) }
         }
         defaults.set(Date().timeIntervalSince1970, forKey: "memoriesAt")
-        log.notice("memories: \(days.count) days, \(need.count) thumbs asked, ok=\(ok)")
+        Diag.note("memories: \(days.count) days, \(need.count) thumbs fetched, \(days.prefix(sharpen ? sharpDays.charging : sharpDays.always).flatMap(\.photos).filter(\.hd).count) sharp, \(Int(Date().timeIntervalSince(t0))) s, ok=\(ok)") // Settings › Debug
         return ok
     }
 
