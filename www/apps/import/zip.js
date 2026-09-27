@@ -358,9 +358,12 @@ export async function importTakeout(drv, plan, { items = plan.items, parallel = 
       if (it.src) sources.set(it.src, rec)
       restored++
     } else if (it.twins && await hashStream(drv, await zipStream(blob, e)).then((h) => (it.twin = it.twins.find((t) => t.h === h)))) {
-      // The bytes are on the drive under another name: nothing to upload, one name remembered so no run reads them again.
-      await drv.journal({ op: "meta", m: { [it.twin.id]: { aka: [...(it.twin.aka ?? []), path] } } })
-      it.twin.aka = [...(it.twin.aka ?? []), path]
+      // The bytes are on the drive under another name: nothing to upload, one name remembered so no run reads them
+      // again. Memory first, then the journal: two twins of one original can be in flight together, and a journal
+      // record replaces `aka` whole — the last one written wins, so it must already hold every name.
+      const aka = [...(it.twin.aka ?? []), path]
+      it.twin.aka = aka
+      await drv.journal({ op: "meta", m: { [it.twin.id]: { aka } } })
       if (it.src) sources.set(it.src, it.twin)
       same++
     } else {

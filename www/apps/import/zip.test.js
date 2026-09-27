@@ -144,6 +144,20 @@ test("renamed twins skipped by h, same-size strangers uploaded", async () => {
   expect((await planTakeout(drive, [zip])).items).toEqual([])
 })
 
+// Two renamed copies of one photo, imported together: both names are remembered, and the next run plans nothing.
+// A journal record replaces `aka` whole, so the last one written must already hold every name.
+test("two twins of one original in one run are both remembered", async () => {
+  mockStore()
+  const a = crypto.getRandomValues(new Uint8Array(3000))
+  await imp(makeTakeoutZip({ "Takeout/Google Photos/Photos from 2023/a.jpg": a }))
+  const zip = makeTakeoutZip({ "Takeout/Google Photos/Photos from 2024/one.jpg": a, "Takeout/Google Photos/Photos from 2024/two.jpg": a })
+  const res = await imp(zip)
+  expect({ imported: res.imported, same: res.same }).toEqual({ imported: 0, same: 2 })
+  const { byPath } = await replay()
+  expect(byPath["/photos/2023/a.jpg"].aka.toSorted()).toEqual(["/photos/2024/one.jpg", "/photos/2024/two.jpg"])
+  expect((await planTakeout(drive, [zip])).items).toEqual([])
+})
+
 // A sidecar's caption, star, people and origin land on the photo and on every album that names it — once, at import.
 // A drive imported before the records carried them gets them from the bundle instead, and only what it lacks: an
 // unstar in the app (`fav: false`) is the user's, and a second pass writes nothing.
