@@ -934,9 +934,12 @@ export const drive = {
   // (objects stay put, only paths change), meta patches entries (`m`) and device rows (`d`: whole row, last wins).
   // No new op: sw.js is stale-while-revalidate, so the first boot after a deploy runs the old build, whose apply
   // lands an unknown op as an entry and compacts it into the shared index. Extend `meta` instead.
-  // Timestamped key (fixed-width ms → lexicographic order = time order).
+  // Timestamped key (fixed-width ms → lexicographic order = time order), strictly increasing on this page: two records
+  // written in one millisecond sorted by their random tail, and the replay could apply the later first — a meta
+  // replaces its fields whole (two twins' `aka`), so the earlier one then undid it.
   async journal(record) {
-    const key = `${Date.now()}-${hex(crypto.getRandomValues(new Uint8Array(3)))}`
+    this._journalMs = Math.max(Date.now(), (this._journalMs ?? 0) + 1)
+    const key = `${this._journalMs}-${hex(crypto.getRandomValues(new Uint8Array(3)))}`
     await this.put(`/j/${key}`, json.enc(record))
     return key
   },
