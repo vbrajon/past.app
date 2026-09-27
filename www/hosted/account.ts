@@ -265,7 +265,8 @@ export class Authz extends DurableObject<Env> {
         await store.delete(`o/.p/${d.id}/`).catch(() => {}) // the empty folder; a store without folders has none
         m.bytes -= d.bytes; delete m.parts[d.id]; m.dead.pop()
       }
-    } catch {
+    } catch (e) {
+      console.error(`walk step ${kept.tries ?? 0}: ${e instanceof Error ? e.message : e}`) // wrangler tail names what the box refused
       // The box did not answer, or the isolate went (a deploy) mid-step: the step again from what was stored before it
       // — every act in it is idempotent — in 2, 4, 8, 16, 32 s. A sixth failure ends the walk: an hour, or Measure,
       // before the next.
