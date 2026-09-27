@@ -1,9 +1,12 @@
 // Offline shell: the app's own files (html, js, css, svg) under this account's scope, kept in IndexedDB — not the
 // Cache API: WebKit opens that by sizing every record of the origin, ~10 s on a phone over 14k cached thumbs (drv-*),
-// and this worker answers the very first navigation. Assets are served at once and refreshed behind
-// (stale-while-revalidate): a load never waits for the network, the next one carries what this one fetched. Pages go
-// network-first — redirects and cookies stay the server's — and the shell page stands in when the network is gone.
-// Objects (/o/), API calls, other origins pass by untouched; the drive's own caches (drv-*) belong to app.js.
+// and this worker answers the very first navigation. The shell is one snapshot of one deploy: the page's script and
+// link tags and every module they import, crawled and stored together with the deploy's `version.json`; an asset
+// is served from it and never refreshed on its own, so a page never runs half of two deploys. A new deploy lands
+// whole, when the page asks (`precache`: at launch and hourly, app.js `update`) — and the page reloads on it.
+// Pages go network-first — redirects and cookies stay the server's — and the shell page stands in when the network
+// is gone. Objects (/o/), API calls, other origins, and a `no-store` fetch (the version check) pass by untouched;
+// the drive's own caches (drv-*) belong to app.js.
 const SCOPE = self.registration.scope
 const ROOT = new URL(SCOPE).pathname
 
@@ -27,16 +30,51 @@ const db = {
     const d = await this.open()
     await new Promise((ok, ko) => { const tx = d.transaction("files", "readwrite"); tx.objectStore("files").put(row, url); tx.oncomplete = ok; tx.onerror = () => ko(tx.error) })
   },
+  // Every key under this scope: what a snapshot replaces.
+  async keys() {
+    const d = await this.open()
+    return new Promise((ok, ko) => { const r = d.transaction("files").objectStore("files").getAllKeys(IDBKeyRange.bound(SCOPE, SCOPE + "\uffff")); r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error) })
+  },
+  async delete(keys) {
+    const d = await this.open()
+    await new Promise((ok, ko) => { const tx = d.transaction("files", "readwrite"); for (const k of keys) tx.objectStore("files").delete(k); tx.oncomplete = ok; tx.onerror = () => ko(tx.error) })
+  },
 }
 
-// The page is the manifest: every <script src> and <link href> it names is the boot graph.
+// The snapshot: the page is the manifest — every <script src> and <link href> it names, then every module those
+// import (`from "./x.js"`, `import("./x.js")`), fetched fresh and stored with the deploy's version.json. The version
+// is read before and after the crawl: a deploy landing in between makes the crawl run again, so the version stored
+// always names the files stored. What the last snapshot held and this one does not is dropped. Returns the version.
+const IMPORTS = /\b(?:from|import)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/g
 async function precache() {
-  const html = await shell()
-  if (!html) return
-  const urls = [...(await html.clone().text()).matchAll(/<(?:script|link)\b[^>]*?\s(?:src|href)="([^"]+)"/g)].map((m) => new URL(m[1], SCOPE).href)
-  await db.put(SCOPE, html)
-  await Promise.allSettled(urls.map((u) => fetch(u).then((r) => r.ok && db.put(u, r))))
+  for (let pass = 0; pass < 3; pass++) {
+    const before = await version()
+    const html = await shell()
+    if (!html) return null
+    const rows = new Map([[SCOPE, html]])
+    const queue = [...(await html.clone().text()).matchAll(/<(?:script|link)\b[^>]*?\s(?:src|href)="([^"]+)"/g)].map((m) => new URL(m[1], SCOPE).href)
+    while (queue.length) {
+      const u = queue.pop()
+      if (rows.has(u) || !u.startsWith(SCOPE)) continue
+      const res = await fetch(u, { cache: "no-cache" }).catch(() => null)
+      if (!res?.ok) continue
+      rows.set(u, res)
+      if (u.endsWith(".js")) for (const m of (await res.clone().text()).matchAll(IMPORTS)) queue.push(new URL(m[1], u).href)
+    }
+    const after = await version()
+    if (after !== before) continue
+    for (const [u, res] of rows) await db.put(u, res)
+    if (after != null) await db.put(`${SCOPE}version.json`, new Response(after, { headers: { "content-type": "application/json" } }))
+    await db.delete((await db.keys()).filter((k) => !rows.has(k) && k !== `${SCOPE}version.json`))
+    return after
+  }
+  return null
 }
+// The deploy's version.json, as the network has it now: its text, or null where none is served (a self-host).
+async function version() {
+  try { const r = await fetch(`${SCOPE}version.json`, { cache: "no-store" }); return r.ok ? await r.text() : null } catch { return null }
+}
+
 // The shell page, rebuilt: a followed redirect (the demo's ?code=) may not answer a navigation.
 async function shell() {
   try {
@@ -48,10 +86,12 @@ async function shell() {
 
 self.addEventListener("install", (e) => e.waitUntil(precache().then(() => self.skipWaiting())))
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()))
+// The page asks for the next deploy: the snapshot is taken again and the version it holds answers on the port.
+self.addEventListener("message", (e) => { if (e.data?.type === "precache") e.waitUntil(precache().then((v) => e.ports[0]?.postMessage(v), () => e.ports[0]?.postMessage(null))) })
 
 self.addEventListener("fetch", (e) => {
   const req = e.request
-  if (req.method !== "GET" || !req.url.startsWith(SCOPE)) return
+  if (req.method !== "GET" || !req.url.startsWith(SCOPE) || req.cache === "no-store") return
   if (req.mode === "navigate") return e.respondWith(page(e))
   const path = new URL(req.url).pathname
   if (path.startsWith(`${ROOT}o/`) || !/\.\w+$/.test(path)) return
@@ -68,16 +108,12 @@ async function page(e) {
   catch { return (await kept()) ?? Response.error() }
 }
 
-// Stale-while-revalidate: served at once, refreshed behind, the next launch carries what this one fetched. No reload
-// on a deploy: on a phone a reload is Face ID again, and the shell already reloads after a stay in the background.
+// From the snapshot, or — a file the crawl did not reach — from the network once, kept from then on.
 async function asset(e) {
   const url = e.request.url
   const hit = await db.get(url).catch(() => null)
-  const net = fetch(e.request).then(async (res) => {
-    if (res.ok && !res.redirected) await db.put(url, res.clone())
-    return res
-  })
-  if (!hit) return net
-  e.waitUntil(net.catch(() => {}))
-  return hit
+  if (hit) return hit
+  const res = await fetch(e.request)
+  if (res.ok && !res.redirected) e.waitUntil(db.put(url, res.clone()))
+  return res
 }

@@ -154,7 +154,6 @@ async function autoBackup() {
 }
 
 let bgOn = true // shells: unattended backup/index/replica allowed (the key in the enclave keychain)
-const N = (n) => n.toLocaleString()
 const choose = (key, value) => { try { localStorage[key] = value } catch {} painted.app = ""; render() }
 register("backup", {
   opened() { if (drive.hasFiles()) drive.nativeCall("backgroundGet").then((r) => { bgOn = !!r.on }, () => {}) },
@@ -163,8 +162,8 @@ register("backup", {
   // Settings: the rows of Drive and Advanced this device has a part in (a phone with a camera roll, a shell).
   settings: () => (drive.hasPhotos() || drive.hasFiles() ? [
     { title: "Drive", rows: [
-      { name: "Backup", meta: [[drive.hasPhotos() ? "Camera roll" : "", ...trees.map((t) => t.name)].filter(Boolean).join(", ") || "Nothing picked yet", backup.at ? (backup.left ? `${N(backup.left)} left` : backup.errors.length ? "" : "up to date") : "", ...backup.errors].filter(Boolean).join(" · "), act: "backup", label: "Back up" },
-      ...(drive.hasPhotos() ? [{ name: "Free up", meta: backup.at ? `${N(backup.photos)} photos on the drive` : "Backed-up photos leave the phone", act: "freeup", label: "Free up" }] : []),
+      { name: "Backup", meta: [[drive.hasPhotos() ? "Camera roll" : "", ...trees.map((t) => t.name)].filter(Boolean).join(", ") || "Nothing picked yet", backup.at ? (backup.left ? `${backup.left} left` : backup.errors.length ? "" : "up to date") : "", ...backup.errors].filter(Boolean).join(" · "), act: "backup", label: "Back up" },
+      ...(drive.hasPhotos() ? [{ name: "Free up", meta: backup.at ? `${backup.photos} photos on the drive` : "Backed-up photos leave the phone", act: "freeup", label: "Free up" }] : []),
     ] },
     { title: "Advanced", rows: [
       {

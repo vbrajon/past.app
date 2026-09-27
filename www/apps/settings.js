@@ -4,9 +4,8 @@
 // own (Photos), or one of these by title (Drive, Advanced) — and pages with `pages()`. Every act, a choice's too, is
 // also a hit of the search (`actions`). The acts are the core's or the apps' (onAct): this screen only lays them out.
 import { BASE, drive } from "../drive.js"
-import { catchup, clock, contributions, diag, dispatch, driveLine, esc, openedText, owned, pins, pretty, register, state, trash } from "../app.js"
+import { catchup, clock, contributions, diag, dispatch, driveLine, esc, openedText, owned, pastLabel, pins, pretty, register, state, trash, update, version } from "../app.js"
 
-const N = (n) => n.toLocaleString()
 const button = (act, label, data, on = false) => `<button class="alt${on ? " on" : ""}" data-act="${esc(act)}"${data ? Object.entries(data).map(([k, v]) => ` data-${k}="${esc(String(v))}"`).join("") : ""}>${esc(label)}</button>`
 const rowHTML = (r) => `<div class="row${r.choices ? " pick" : ""}"><div class="body"><div class="name">${esc(r.name)}</div>${r.meta ? `<div class="meta"${r.id ? ` id="${r.id}"` : ""}>${esc(r.meta)}</div>` : ""}</div>${r.choices ? `<div class="choices">${r.choices.map((c) => button(c.act, c.label, null, c.on)).join("")}</div>` : r.act ? button(r.act, r.label, r.data) : ""}</div>`
 // A meta is one line, cut with an ellipsis; a section with `wrap` (Debug, the crash log) lets it run on.
@@ -52,9 +51,9 @@ const loadText = (r) => {
 const catchupText = () => {
   const c = catchup, parts = []
   if (c.paintAt) parts.push(openedText())
-  if (c.fetch.n) parts.push(`${N(c.fetch.n)} thumbs, ${pretty(c.fetch.bytes)}${c.fetch.end ? ` in ${clock(c.fetch.end - c.fetch.at)}` : ", fetching"}`)
-  if (c.originals.n) parts.push(`${N(c.originals.n)} originals, ${pretty(c.originals.bytes)}`)
-  if (c.make.at) parts.push(`${N(c.make.made)} made, ${N(c.make.failed)} failed${c.make.end ? ` in ${clock(c.make.end - c.make.at)}` : ", making"}`)
+  if (c.fetch.n) parts.push(`${c.fetch.n} thumbs, ${pretty(c.fetch.bytes)}${c.fetch.end ? ` in ${clock(c.fetch.end - c.fetch.at)}` : ", fetching"}`)
+  if (c.originals.n) parts.push(`${c.originals.n} originals, ${pretty(c.originals.bytes)}`)
+  if (c.make.at) parts.push(`${c.make.made} made, ${c.make.failed} failed${c.make.end ? ` in ${clock(c.make.end - c.make.at)}` : ", making"}`)
   return parts.join(" · ") || "Nothing yet"
 }
 // A run that ends without a "scene background" or a "terminate" line before the next "launch" died on screen.
@@ -122,7 +121,8 @@ function model() {
     { title: "More", rows: Object.keys(allPages()).filter((id) => !own[id]).map(page) },
     { title: "Advanced", rows: [
       { name: "Cache", meta: cacheText(), id: "cache", act: "clear-data", label: "Clear" },
-      { name: "Trash", meta: trashed ? `${N(trashed)} item${trashed === 1 ? "" : "s"} · 30 days` : "Empty", act: trashed ? "empty-trash" : "", label: "Empty trash" },
+      { name: "Trash", meta: trashed ? `${trashed} item${trashed === 1 ? "" : "s"} · 30 days` : "Empty", act: trashed ? "empty-trash" : "", label: "Empty trash" },
+      { name: "Version", meta: version ? `${version.v} · ${pastLabel(Date.parse(version.at))}` : "—", act: "update", label: "Update" },
     ] },
   ]
   for (const s of contributions("settings").flat()) {
@@ -164,6 +164,7 @@ register("settings", {
       navigator.clipboard?.writeText(text).then(() => { el.textContent = "Copied" }, () => { el.textContent = "Cannot copy here" })
       return true
     }
+    if (act === "update") { update("asked"); return true }
     if (!act.startsWith("page-")) return false
     const id = act.slice(5)
     allPages()[id]?.open?.()

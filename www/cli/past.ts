@@ -87,7 +87,7 @@ async function serve() {
   const WWW = new URL("../", import.meta.url).pathname
   // What a browser may fetch from this server: the app, its modules, and the design surfaces. Everything else under
   // www/ (code, tests, config, anything local and untracked) stays on the disk; the hosted copy has .assetsignore.
-  const PUBLIC = /^(index\.html|icon\.svg|app\.(js|css)|drive\.js|sw\.js|apps\/(?:[\w-]+\/)?[\w-]+\.js|design\/(deck|board|marketing)\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*)$/
+  const PUBLIC = /^(index\.html|version\.json|icon\.svg|app\.(js|css)|drive\.js|sw\.js|apps\/(?:[\w-]+\/)?[\w-]+\.js|design\/(deck|board|marketing)\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*)$/
   async function serveWww(pathname: string) {
     // A public file on the disk first (/design/deck/ is its index.html); what is left and reads as a page is the app's.
     let rel = decodeURIComponent((pathname.endsWith("/") ? pathname + "index.html" : pathname).slice(1))

@@ -33,6 +33,9 @@
   // First of the month, 06:00 UTC: terabytes beyond the first per household → Stripe meter `storage_tb_months` (worker.ts METER_CRON).
   // Daily 07:00 UTC: households whose subscription ended 14 days ago are dropped.
   "triggers": { "crons": ["0 6 1 * *", "0 7 * * *"] },
+  // Before every deploy: www/version.json = the commit deployed (a "+" when the tree had uncommitted changes) and the
+  // moment. The page shows it in Settings › Version and the service worker keys its snapshot on it (sw.js, app.js `update`).
+  "build": { "command": "printf '{\"v\":\"%s%s\",\"at\":\"%s\"}' \"$(git rev-parse --short HEAD)\" \"$(git diff --quiet HEAD -- .. || printf +)\" \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" > ../version.json", "watch_dir": "." },
   "assets": {
     "directory": "..",
     "binding": "ASSETS",

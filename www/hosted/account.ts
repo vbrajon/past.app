@@ -29,6 +29,7 @@ export type Invite = { at: number; handle?: string }
 export type Household = { plan: Plan | null; payer: string | null; members: string[]; invites: Record<string, Invite>; ended: number | null }
 const USAGE_MS = 3600_000 // a figure older than this is walked again when someone asks
 const DIRS_PER_STEP = 8 // PROPFINDs per alarm, well under the invocation's subrequest cap
+const PART_TTL = 86400_000 // a part folder without its manifest, untouched this long, is an upload that died
 type Measure = { queue: string[]; bytes: number; objects: number; at: number } // a walk in progress
 export const CLAIM_MS = 7 * 86400_000
 export const GRACE_MS = 14 * 86400_000 // subscription over → read-only this long, then the bytes go
@@ -219,13 +220,23 @@ export class Authz extends DurableObject<Env> {
     }
     return cached ? { ...cached, measuring } : measuring ? { bytes: 0, objects: 0, at: 0, measuring } : null
   }
+  // The walk: DIRS_PER_STEP directories an alarm. The parts of an object go under `o/.p/<id>/` and the manifest at
+  // `o/<id>` is written last (authz.ts): a part folder with no manifest a day after its last write is an upload that
+  // never finished — nothing else would ever delete it — so the walk deletes it instead of counting it.
   async alarm(): Promise<void> {
     const [p, m] = await Promise.all([this.ctx.storage.get<Placement>("placement"), this.ctx.storage.get<Measure>("measure")])
     if (!p || !m) return
     const store = webdavStore({ ...p, info: { kind: "fs" } })
     try {
       for (let i = 0; i < DIRS_PER_STEP && m.queue.length; i++) {
-        const { files, dirs } = await store.step(m.queue.pop()!)
+        const dir = m.queue.pop()!
+        const { files, dirs } = await store.step(dir)
+        const id = dir.match(/^o\/\.p\/([^/]+)$/)?.[1]
+        if (id && files.length && files.every((e) => Date.now() - e.mtime > PART_TTL)) {
+          const r = await store.get(`o/${id}`, { start: 0, end: 0 })
+          await r.body?.cancel()
+          if (r.status === 404) { for (const e of files) await store.delete(e.key); await store.delete(dir); continue }
+        }
         for (const e of files) { m.bytes += e.size; m.objects++ }
         m.queue.push(...dirs)
       }
