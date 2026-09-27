@@ -31,13 +31,15 @@ export type Household = { plan: Plan | null; payer: string | null; members: stri
 const USAGE_MS = 3600_000 // a figure older than this is walked again when someone asks
 const DIRS_PER_STEP = 8 // PROPFINDs per alarm, well under the invocation's subrequest cap
 // The parts of a big upload go up one request each and the last writes the manifest at `o/<id>` (authz.ts); a retry
-// takes a new id. A part folder with no object at `o/<id>` whose newest part is this old is an upload that died.
-const PART_TTL = 7 * 86400_000
+// takes a new id. A part folder with no object at `o/<id>` whose newest part is `age` old is an upload that died: the
+// drive's own leftover ages (drive.js LEFTOVER_AGE), a week unattended, an hour when the owner asks for a clean-up.
+const LEFTOVER_AGE = 7 * 86400_000
+const CLEAN_AGE = 3600_000
 const DELETES_PER_STEP = 48 // a dead video is dozens of parts: deletions go on a budget, not a folder count
 type Dead = { id: string; keys: string[]; bytes: number; checked?: boolean }
 // A walk in progress. `manifests`: the ids under `o/` small enough to be a big object's manifest (MANIFEST_MAX, authz.ts)
 // — `o/` is walked before `o/.p/`, so a part folder is judged against them.
-type Measure = { queue: string[]; bytes: number; objects: number; at: number; parts: Record<string, number>; manifests: string[]; dead: Dead[] }
+type Measure = { queue: string[]; bytes: number; objects: number; at: number; age: number; parts: Record<string, number>; manifests: string[]; dead: Dead[] }
 export const CLAIM_MS = 7 * 86400_000
 export const GRACE_MS = 14 * 86400_000 // subscription over → read-only this long, then the bytes go
 export const MEMBERS_MAX = 9 // the payer and nine more: "up to ten people"
@@ -212,23 +214,24 @@ export class Authz extends DurableObject<Env> {
   // so it runs under the alarm, DIRS_PER_STEP directories a step, its queue and its tally in storage (`measure`); the
   // figure lands as `usage` when the queue is empty. `usage()` answers what is in hand, `measuring` while a walk runs,
   // and starts one when the figure is older than USAGE_MS or the caller asked `fresh`: the members page on open (the
-  // Files root's gauge, so every app open), its Measure button, the fleet view, the monthly meter.
-  async usage(fresh = false): Promise<(Usage & { measuring: boolean }) | null> {
+  // Files root's gauge, so every app open), its Measure button, the fleet view, the monthly meter. `clean`: the
+  // owner's Clean up — a walk now, whatever runs, sweeping every dead upload an hour old.
+  async usage(fresh = false, clean = false): Promise<(Usage & { measuring: boolean }) | null> {
     const p = await this.ctx.storage.get<Placement>("placement")
     if (!p) return null
     const cached = (await this.ctx.storage.get<Usage>("usage")) ?? null
     let measuring = !!(await this.ctx.storage.get<Measure>("measure"))
     // A walk the box refused counts as an attempt for the hour: a page polling every 2 s must not restart it.
     const tried = Math.max(cached?.at ?? 0, (await this.ctx.storage.get<number>("failed")) ?? 0)
-    if ((fresh || Date.now() - tried >= USAGE_MS) && !measuring) {
-      await this.ctx.storage.put("measure", { queue: [""], bytes: 0, objects: 0, at: Date.now(), parts: {}, manifests: [], dead: [] } satisfies Measure)
+    if (clean || ((fresh || Date.now() - tried >= USAGE_MS) && !measuring)) {
+      await this.ctx.storage.put("measure", { queue: [""], bytes: 0, objects: 0, at: Date.now(), age: clean ? CLEAN_AGE : LEFTOVER_AGE, parts: {}, manifests: [], dead: [] } satisfies Measure)
       await this.ctx.storage.setAlarm(Date.now())
       measuring = true
     }
     return cached ? { ...cached, measuring } : measuring ? { bytes: 0, objects: 0, at: 0, parts: {}, measuring } : null
   }
   // The walk, then the sweep. A part folder is dead when no manifest under `o/` names it, every part carries a date and
-  // the newest is PART_TTL old; once the walk is done each is checked on its own — still no object at `o/<id>` — and
+  // the newest is `age` old; once the walk is done each is checked on its own — still no object at `o/<id>` — and
   // its parts go, then the folder. Nothing else deletes them: `/ls` hides dot folders, so the drive's maintenance never
   // sees them.
   async alarm(): Promise<void> {
@@ -242,7 +245,7 @@ export class Authz extends DurableObject<Env> {
         const id = dir.match(/^o\/\.p\/([^/]+)$/)?.[1]
         for (const e of files) { m.bytes += e.size; m.objects++; if (id) m.parts[id] = (m.parts[id] ?? 0) + e.size }
         if (dir === "o") m.manifests.push(...files.filter((e) => e.size < 120).map((e) => e.key.slice(2)))
-        if (id && files.length && !m.manifests.includes(id) && files.every((e) => e.mtime > 0 && Date.now() - e.mtime > PART_TTL)) m.dead.push({ id, keys: files.map((e) => e.key), bytes: m.parts[id]! })
+        if (id && files.length && !m.manifests.includes(id) && files.every((e) => e.mtime > 0 && Date.now() - e.mtime > m.age)) m.dead.push({ id, keys: files.map((e) => e.key), bytes: m.parts[id]! })
         m.queue.push(...dirs)
       }
       let budget = m.queue.length ? 0 : DELETES_PER_STEP

@@ -373,7 +373,14 @@ export function createObjects(store: BlobStore, capKey: Uint8Array): Objects {
           const psize = Number(url.searchParams.get("psize")), size = Number(url.searchParams.get("size"))
           if (!(psize > 0 && size >= 0)) throw err(400, "part needs psize and size")
           await store.put(partKey(key, part), req.body ?? new Uint8Array())
-          if (part === of) await store.put(key, te.encode(JSON.stringify({ parts: of, psize, size })))
+          // The manifest last, and only over every part at its length: an upload paused past the sweep of its
+          // dead-looking folder (hosted/account.ts) comes back to missing parts — refused, the client uploads again.
+          if (part === of) {
+            const have = new Map((await store.list(partKey(key, 1).slice(0, -1))).map((e) => [e.key, e.size]))
+            const missing = Array.from({ length: of }, (_, i) => i + 1).filter((n) => have.get(partKey(key, n)) !== (n < of ? psize : size - (of - 1) * psize))
+            if (missing.length) throw err(409, `${key}: parts ${missing.join(", ")} missing, upload again`)
+            await store.put(key, te.encode(JSON.stringify({ parts: of, psize, size })))
+          }
           return new Response(null, { status: 204 })
         }
         await store.put(key, req.body ?? new Uint8Array())
