@@ -265,12 +265,21 @@ test("usage: the alarm walks every directory of the box, parts included, and swe
     while (await ctx.storage.get("measure")) await authz.alarm()
     expect([Object.keys(dav).filter((k) => k.startsWith("o/.p/")).sort(), await authz.usage()]).toEqual([["o/.p/undated/1", "o/.p/v/1", "o/.p/v/2"], { bytes: 2210, objects: 10, at: expect.any(Number), parts: { v: 1600, undated: 400 }, measuring: false }])
     const u3 = (await authz.usage())!
-    // The box refuses: the walk ends, the old figure stays, and a page polling usage() does not restart it — Measure does.
+    // The box refuses a step: the walk keeps what it had and tries that step again; back in time, the walk lands.
+    // Six refusals in a row end it — the old figure stays, and a page polling usage() does not restart it; Measure does.
     down = true
     expect(await authz.usage(true)).toEqual({ ...u3, measuring: true })
     await authz.alarm()
-    expect([await ctx.storage.get("measure"), await authz.usage()]).toEqual([undefined, { ...u3, measuring: false }])
-    expect(await authz.usage(true)).toEqual({ ...u3, measuring: true })
-    await authz.alarm()
+    expect(await ctx.storage.get("measure")).toMatchObject({ queue: [""], tries: 1 })
+    down = false
+    while (await ctx.storage.get("measure")) await authz.alarm()
+    expect(await authz.usage()).toEqual({ ...u3, at: expect.any(Number), measuring: false })
+    const u4 = (await authz.usage())!
+    down = true
+    expect(await authz.usage(true)).toEqual({ ...u4, measuring: true })
+    let tries = 0
+    while (await ctx.storage.get("measure")) { await authz.alarm(); tries++ }
+    expect([tries, await authz.usage()]).toEqual([6, { ...u4, measuring: false }])
+    expect(await authz.usage(true)).toEqual({ ...u4, measuring: true })
   } finally { box.stop(true) }
 })
