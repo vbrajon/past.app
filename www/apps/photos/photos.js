@@ -746,7 +746,7 @@ const app = {
   pickAll: () => (state.pq != null && photoSeek.q ? photoSeek.ids.map(findPhoto).filter(Boolean).map(keyOf) : gallery().keys), // All: a search's hits while one is open, else the gallery
   place() { // the count — and, on a gallery other than the drive's own, the folder it is: "Photos-Pro · 1,240 photos"
     const n = gallery().total, at = folder()
-    const count = n ? `${n.toLocaleString()} photo${n === 1 ? "" : "s"}` : ""
+    const count = n ? `${n} photo${n === 1 ? "" : "s"}` : ""
     return at === photosFolder() ? count : [at.slice(1), count].filter(Boolean).join(" · ")
   },
   chrome(hdr) { // closed: the shell header. Open: the field covers it
@@ -916,28 +916,27 @@ const seekReady = import("./seek.js").then((m) => {
   app.settings = () => {
     const items = photos().items
     if (!items.length) return null
-    const N = (x) => x.toLocaleString()
     let stills = 0, clips = 0, live = 0, ph = 0
     for (const p of items) { if (p.video) clips++; else stills++; if (p.live) live++; if (p.ph) ph++ }
-    const library = { name: "Library", meta: `${N(stills)} photos${live ? ` · ${N(live)} Live` : ""} · ${N(clips)} videos` }
-    const blurs = { name: "Blurs", meta: ph < items.length ? `${N(items.length - ph)} left` : "All made" }
+    const library = { name: "Library", meta: `${stills} photos${live ? ` · ${live} Live` : ""} · ${clips} videos` }
+    const blurs = { name: "Blurs", meta: ph < items.length ? `${items.length - ph} left` : "All made" }
     // The thumbnails: on the store, on this device (the fast gallery — counted at the last count, plus what landed since),
     // still to make here from the originals — and how many this device tried and could not.
     const here = cached ? Math.min(cached.store, cached.here + catchup.fetch.n - cached.fetched) : 0
-    const failed = cached?.failed.length ? ` · ${N(cached.failed.length)} failed` : ""
-    const held = cached ? `${N(here)} here, ${pretty(cached.bytes)}` : ""
+    const failed = cached?.failed.length ? ` · ${cached.failed.length} failed` : ""
+    const held = cached ? `${here} here, ${pretty(cached.bytes)}` : ""
     const thumbs = !cached ? { name: "Thumbnails", meta: "Counting…" }
-      : backfillBusy && mint.total ? { name: "Thumbnails", meta: `Making ${N(mint.done)} of ${N(mint.total)}${catchup.make.failed ? ` · ${N(catchup.make.failed)} failed` : ""}` }
-      : thumbsFetching() ? { name: "Thumbnails", meta: `Fetching ${N(cached.store - here)} · ${held}` }
-      : here < cached.store ? { name: "Thumbnails", meta: `${N(cached.store - here)} to fetch${cached.toMake ? `, ${N(cached.toMake)} to make` : ""} · ${held}`, act: "thumbs-warm", label: "Fetch now" }
-      : cached.toMake ? { name: "Thumbnails", meta: `${N(cached.toMake)} to make, ${pretty(cached.makeBytes)} to read${failed}`, act: "thumbs-mint", label: "Make now" }
-      : { name: "Thumbnails", meta: `All here · ${N(here)}, ${pretty(cached.bytes)}${failed}` }
+      : backfillBusy && mint.total ? { name: "Thumbnails", meta: `Making ${mint.done} of ${mint.total}${catchup.make.failed ? ` · ${catchup.make.failed} failed` : ""}` }
+      : thumbsFetching() ? { name: "Thumbnails", meta: `Fetching ${cached.store - here} · ${held}` }
+      : here < cached.store ? { name: "Thumbnails", meta: `${cached.store - here} to fetch${cached.toMake ? `, ${cached.toMake} to make` : ""} · ${held}`, act: "thumbs-warm", label: "Fetch now" }
+      : cached.toMake ? { name: "Thumbnails", meta: `${cached.toMake} to make, ${pretty(cached.makeBytes)} to read${failed}`, act: "thumbs-mint", label: "Make now" }
+      : { name: "Thumbnails", meta: `All here · ${here}, ${pretty(cached.bytes)}${failed}` }
     const n = seekPending()
     const indexes = !seek.enabled() ? { name: "Indexes", meta: "Off · dates and places still search", act: "seek-on", label: "Enable" }
-      : seek.paused() ? { name: "Indexes", meta: `${N(n)} left · paused`, act: "seek-resume", label: "Resume" }
-      : drive.nativeKind() === "ios" && n ? { name: "Indexes", meta: `${N(n)} left · on the charger`, act: "seek-index-now", label: "Index now" }
-      : n && seek.builds() ? { name: "Indexes", meta: `${N(n)} left · ${/^indexing|^reading text/.test(seek.state) ? "indexing" : "after thumbnails"}`, act: "seek-pause", label: "Pause" }
-      : { name: "Indexes", meta: n ? `${N(n)} left · needs an indexing device` : `All indexed · ${N(stills)}` }
+      : seek.paused() ? { name: "Indexes", meta: `${n} left · paused`, act: "seek-resume", label: "Resume" }
+      : drive.nativeKind() === "ios" && n ? { name: "Indexes", meta: `${n} left · on the charger`, act: "seek-index-now", label: "Index now" }
+      : n && seek.builds() ? { name: "Indexes", meta: `${n} left · ${/^indexing|^reading text/.test(seek.state) ? "indexing" : "after thumbnails"}`, act: "seek-pause", label: "Pause" }
+      : { name: "Indexes", meta: n ? `${n} left · needs an indexing device` : `All indexed · ${stills}` }
     // Cold: on the disk, not in RAM (the first query pays the load). Warm: loaded, a query answers at once. Active: at work.
     const busy = /downloading|compiling|warming/.test(seek.state)
     const parts = installed ? [installed.text && "text", installed.vocab && "vocabulary", installed.vision && "vision"].filter(Boolean).join(", ") : ""

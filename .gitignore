@@ -18,3 +18,5 @@ ios/Drive/Info.plist
 ios/Drive/SeekVision.mlpackage/ # 177 MB, generated: uv run … www/design/tools/seek-vision-coreml.py, then xcodegen
 node_modules/
 www/cli/past.js
+
+www/version.json

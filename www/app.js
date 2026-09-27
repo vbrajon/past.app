@@ -714,7 +714,7 @@ const pages = {
       for (const e of Object.values(owned)) if (e.by) files[e.by] = (files[e.by] || 0) + 1
       const labelOf = (id) => creds?.find((c) => c.id === id)?.label
       const rows = Object.entries(devices).sort((a, b) => b[1].seen - a[1].seen).map(([id, d]) => {
-        const meta = [d.name ? d.model : "", id === me ? "this device" : "", `${(files[id] || 0).toLocaleString()} files`, d.seen ? pastLabel(d.seen) : "", d.cred && labelOf(d.cred) ? `passkey ${labelOf(d.cred)}` : ""].filter(Boolean).join(" · ")
+        const meta = [d.name ? d.model : "", id === me ? "this device" : "", `${files[id] || 0} files`, d.seen ? pastLabel(d.seen) : "", d.cred && labelOf(d.cred) ? `passkey ${labelOf(d.cred)}` : ""].filter(Boolean).join(" · ")
         return `<div class="row"><div class="body"><div class="name">${esc(deviceName(id))}</div><div class="meta">${esc(meta)}</div></div><button class="alt" data-act="device-rename" data-id="${esc(id)}">Rename</button></div>`
       })
       // A quick-unlock code is named after its device id: show the device's name instead.
@@ -1307,7 +1307,7 @@ function glyph(r) {
 function rowHTML(r, on) {
   const name = r.dir ? r.name.replace(/^./, (c) => c.toUpperCase()) : r.name
   const date = r.mtime ? new Date(r.mtime).toISOString().slice(0, 10) + " - " : ""
-  const meta = date + (r.dir ? `${String(r.n).replace(/\B(?=(\d{3})+(?!\d))/g, ",")} item${r.n === 1 ? "" : "s"}` : pretty(r.size))
+  const meta = date + (r.dir ? `${r.n} item${r.n === 1 ? "" : "s"}` : pretty(r.size))
   const key = rowKey(r)
   return `<button class="q-row${on ? " on" : ""}${picked(key) ? " picked" : ""}" data-dir="${r.dir ? "1" : "0"}" data-path="${esc(r.path || "")}" data-id="${esc(r.id || "")}"${key ? ` data-key="${esc(key)}"` : ""} data-name="${esc(r.name)}" data-n="${r.n || 0}" data-size="${r.size || 0}">
     ${glyph(r)}
@@ -1768,9 +1768,30 @@ const silent = !linkSid && deckQ.get("scene") !== "lock" && (bootCode || drive.h
 if (silent) state.session = "unlocking"
 render() // the URL's app, locked or not, before the session answers
 void start()
-// Offline shell (sw.js): once installed, the page and its modules come from the device. Resolves under <base>,
-// one worker per account. The iOS shell lists past.app as app-bound (WKAppBoundDomains), so it has one too.
-if (!framed) navigator.serviceWorker?.register("sw.js").catch(() => {})
+// Offline shell (sw.js): once installed, the page and its modules come from the device, one snapshot of one deploy.
+// Resolves under <base>, one worker per account. The iOS shell lists past.app as app-bound (WKAppBoundDomains), so it
+// has one too. `version` is the deploy this page runs (the snapshot's version.json); `update` asks the network for
+// the current one — at launch, hourly, from Settings — and on a newer deploy has the worker take a new snapshot,
+// then reloads on it: at once at launch or when asked, else the next time the page goes out of sight.
+export let version = null // { v, at } of the snapshot this page runs, once read
+let reloadWhenHidden = false
+export async function update(when) {
+  const read = (init) => fetch("version.json", init).then((r) => (r.ok ? r.text() : null)).catch(() => null)
+  const [running, live] = await Promise.all([read(), read({ cache: "no-store" })])
+  if (running && !version) { try { version = JSON.parse(running) } catch {} if (state.app === "settings") { painted.app = ""; render() } }
+  if (!live || live === running) { if (when === "asked") { dispatch({ type: "busy", text: live ? "Up to date" : "Offline" }); setTimeout(() => dispatch({ type: "busy", text: "" }), 1500) } return }
+  if (when === "asked") dispatch({ type: "busy", text: "Updating…" })
+  const sw = navigator.serviceWorker?.controller
+  if (sw) await new Promise((ok) => { const ch = new MessageChannel(); ch.port1.onmessage = ok; sw.postMessage({ type: "precache" }, [ch.port2]) })
+  if (when === "hourly" && !document.hidden) { reloadWhenHidden = true; return }
+  location.reload()
+}
+if (!framed) {
+  navigator.serviceWorker?.register("sw.js").catch(() => {})
+  update("launch").catch(() => {})
+  setInterval(() => update("hourly").catch(() => {}), 3600e3)
+  document.addEventListener("visibilitychange", () => { if (document.hidden && reloadWhenHidden) location.reload() })
+}
 // A module script runs while readyState is already "interactive": a microtask here would settle
 // before an app's module registered, and its URL would fall back to Files. DOMContentLoaded is the
 // first moment every deferred module has run.
