@@ -244,7 +244,8 @@ export function capKeyOf(capSecret: Uint8Array, label: string): Buffer {
 export type Objects = { mint(method: Method, key: string): string; fetch(req: Request, url: URL): Promise<Response> }
 // Parts: a body the pump cannot carry in one request (Cloudflare caps a request body at 100 MB) arrives as
 // `PUT ?part=n&of=N&size=S&psize=P`, each under the same cap, stored at `<dir>/.p/<name>/<n>` — a dot segment,
-// so `/ls` never shows them and `maintain` never reaps them. The last part writes the manifest at the key
+// so `/ls` never shows them and `maintain` never reaps them (hosted, the box walk sweeps the parts of an upload that
+// died: hosted/account.ts `alarm`). The last part writes the manifest at the key
 // itself, `{"parts":N,"psize":P,"size":S}`; GET and DELETE read it back and act on the parts. A manifest is
 // told from an object by size: nothing sealed is under MANIFEST_MAX bytes but an empty file (80 B), read
 // once and re-served.

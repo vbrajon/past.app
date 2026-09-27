@@ -54,8 +54,8 @@ function gauge() {
 // objects nothing names any more — the daily maintenance drops those once 30 days old (drive.maintain), and Clean
 // up runs it now. A link names its source's object: one object, counted once, however many entries name it.
 // The parts of a big upload cut short (the app killed mid-video: each attempt takes a new id) sit under
-// `o/.p/<id>/` with no object at `o/<id>`: a dot folder `/ls` never shows, so nothing ever deletes them — their
-// own row, read only.
+// `o/.p/<id>/` with no object at `o/<id>`: a dot folder `/ls` never shows, so the drive's maintenance never sees
+// them; the box walk deletes them a week after their last part (account.ts `alarm`).
 let listing = null // { at, rows } | { at, error }: the box as listed for the measure taken at `at`
 let listingBusy = false
 const DIRS = { t: "Thumbnails", j: "Journal", x: "Journal", s: "Search index", f: "Search index", ocr: "Search index" }
@@ -96,7 +96,7 @@ function box(u) {
     + line("Journal, snapshots", `${n("Journal")} · 30 days of history`)
     + line("Search index", n("Search index"))
     + line("Named by nothing", `${n("orphan")} under 30 days old · ${n("old")} older${r.old[1] ? " · the daily maintenance drops these" : ""}`, r.old[1] ? "clean-up" : "", "Clean up")
-    + line("Unfinished uploads", r.unfinished[1] ? `${size(r.unfinished[0])} · parts of ${r.unfinished[1]} big files cut short · nothing deletes them yet` : "None")
+    + line("Unfinished uploads", r.unfinished[1] ? `${size(r.unfinished[0])} · parts of ${r.unfinished[1]} big files cut short · deleted a week after, at the next measure` : "None")
     + line("Index, keys", size(Math.max(0, rest)))
 }
 function row(m) {
