@@ -215,15 +215,16 @@ export class Authz extends DurableObject<Env> {
   // figure lands as `usage` when the queue is empty. `usage()` answers what is in hand, `measuring` while a walk runs,
   // and starts one when the figure is older than USAGE_MS or the caller asked `fresh`: the members page on open (the
   // Files root's gauge, so every app open), its Measure button, the fleet view, the monthly meter. `clean`: the
-  // owner's Clean up — a walk now, whatever runs, sweeping every dead upload an hour old.
+  // owner's Clean up — a walk sweeping every dead upload an hour old, now, unless one already runs (a second tap joins it).
   async usage(fresh = false, clean = false): Promise<(Usage & { measuring: boolean }) | null> {
     const p = await this.ctx.storage.get<Placement>("placement")
     if (!p) return null
     const cached = (await this.ctx.storage.get<Usage>("usage")) ?? null
-    let measuring = !!(await this.ctx.storage.get<Measure>("measure"))
+    const running = await this.ctx.storage.get<Measure>("measure")
+    let measuring = !!running
     // A walk the box refused counts as an attempt for the hour: a page polling every 2 s must not restart it.
     const tried = Math.max(cached?.at ?? 0, (await this.ctx.storage.get<number>("failed")) ?? 0)
-    if (clean || ((fresh || Date.now() - tried >= USAGE_MS) && !measuring)) {
+    if (clean ? running?.age !== CLEAN_AGE : (fresh || Date.now() - tried >= USAGE_MS) && !measuring) {
       await this.ctx.storage.put("measure", { queue: [""], bytes: 0, objects: 0, at: Date.now(), age: clean ? CLEAN_AGE : LEFTOVER_AGE, parts: {}, manifests: [], dead: [] } satisfies Measure)
       await this.ctx.storage.setAlarm(Date.now())
       measuring = true
