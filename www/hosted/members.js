@@ -53,6 +53,9 @@ function gauge() {
 // into what the files name, what the Trash still names, thumbnails, the journal and index and search chunks, and
 // objects nothing names any more — the daily maintenance drops those once 30 days old (drive.maintain), and Clean
 // up runs it now. A link names its source's object: one object, counted once, however many entries name it.
+// The parts of a big upload cut short (the app killed mid-video: each attempt takes a new id) sit under
+// `o/.p/<id>/` with no object at `o/<id>`: a dot folder `/ls` never shows, so nothing ever deletes them — their
+// own row, read only.
 let listing = null // { at, rows } | { at, error }: the box as listed for the measure taken at `at`
 let listingBusy = false
 const DIRS = { t: "Thumbnails", j: "Journal", x: "Journal", s: "Search index", f: "Search index", ocr: "Search index" }
@@ -60,14 +63,17 @@ async function list(u) {
   listingBusy = true
   try {
     const named = new Set(Object.values(owned).map((e) => e.o)), kept = new Set(Object.values(trash).map((e) => e.o))
-    const rows = { files: [0, 0], trash: [0, 0], orphan: [0, 0], old: [0, 0], Thumbnails: [0, 0], Journal: [0, 0], "Search index": [0, 0] }
+    const rows = { files: [0, 0], trash: [0, 0], orphan: [0, 0], old: [0, 0], unfinished: [0, 0], Thumbnails: [0, 0], Journal: [0, 0], "Search index": [0, 0] }
     const cut = Date.now() - drive.RETENTION
+    const objects = new Set()
     for (const o of await drive.ls("/")) {
       const [, dir, id] = o.path.split("/")
-      const bytes = dir === "o" && o.size < 120 && u.parts?.[id] ? u.parts[id] : o.size
+      if (dir === "o") objects.add(id)
+      const bytes = dir === "o" && o.size < 120 && u.parts[id] ? u.parts[id] : o.size
       const k = dir === "o" ? (named.has(id) ? "files" : kept.has(id) ? "trash" : o.mtime && o.mtime < cut ? "old" : "orphan") : DIRS[dir]
       if (k) { rows[k][0] += bytes; rows[k][1]++ }
     }
+    for (const [id, bytes] of Object.entries(u.parts)) if (!objects.has(id)) { rows.unfinished[0] += bytes; rows.unfinished[1]++ }
     listing = { at: u.at, rows }
   } catch (e) { listing = { at: u.at, error: e.message } }
   listingBusy = false
@@ -78,6 +84,7 @@ function box(u) {
   if (!u) return line("On the box", "Not measured yet", "measure", "Measure")
   if (u.measuring) return line("On the box", `Measuring…${u.at ? ` · ${size(u.bytes)} on ${new Date(u.at).toLocaleDateString()}` : ""}`)
   const head = line("On the box", `${size(u.bytes)} · ${u.objects} objects · measured ${new Date(u.at).toLocaleDateString()}`, "measure", "Measure")
+  if (!u.parts) return head + line("Measure again", "This figure predates the breakdown: Measure sizes the big files' parts")
   if (listing?.at !== u.at) { if (!listingBusy) list(u); return head + line("Listing…", "") }
   if (listing.error) return head + line("Listing failed", esc(listing.error))
   const r = listing.rows, n = (k) => `${size(r[k][0])} · ${r[k][1]} objects`
@@ -89,7 +96,8 @@ function box(u) {
     + line("Journal, snapshots", `${n("Journal")} · 30 days of history`)
     + line("Search index", n("Search index"))
     + line("Named by nothing", `${n("orphan")} under 30 days old · ${n("old")} older${r.old[1] ? " · the daily maintenance drops these" : ""}`, r.old[1] ? "clean-up" : "", "Clean up")
-    + line("Index, keys, hidden", size(Math.max(0, rest)))
+    + line("Unfinished uploads", r.unfinished[1] ? `${size(r.unfinished[0])} · parts of ${r.unfinished[1]} big files cut short · nothing deletes them yet` : "None")
+    + line("Index, keys", size(Math.max(0, rest)))
 }
 function row(m) {
   const me = m.handle === BASE.slice(1)
