@@ -77,6 +77,8 @@ async function browser() {
       dialog: () => { const w = Promise.withResolvers<Dialog>(); dialogs.set(sessionId, [...(dialogs.get(sessionId) ?? []), w]); return w.promise },
       open: (path = "/") => send("Page.navigate", { url: `http://localhost:${port}${path}` }, sessionId).then(() => until("!!document.querySelector('.lock, .q-row')")),
       reload: () => send("Page.reload", {}, sessionId),
+      // Runs in every document this tab opens, before the page's own scripts: what a paint showed on the way.
+      onNewDocument: (source: string) => send("Page.addScriptToEvaluateOnNewDocument", { source }, sessionId),
       click: (act: string) => ev(`document.querySelector('[data-act=${act}]').click(); 1`),
       lock: () => ev<string | null>("document.querySelector('.lock')?.innerText ?? null"),
       lists: (name: string) => until(`!!document.querySelector('.q-row[data-name=${JSON.stringify(name)}]')`),
@@ -134,13 +136,14 @@ test.skipIf(!CHROME)("first device: passkey, paper code, upload, reload; second 
   expect(await paper).toEqual({ type: "alert", message: expect.stringContaining(`Keep it somewhere safe:\n\n${code}`) })
   expect([await a.lock(), await health(port)]).toEqual([null, { ok: true, creds: 1, recovery: true, store: "fs" }])
 
-  // An upload lands as a row; a reload opens on the passkey alone, no button.
+  // An upload lands as a row; a reload opens on the passkey alone, no button — not even for a frame on the way.
   const file = join(dir("past-onboarding-file-"), "hello.txt")
   writeFileSync(file, "hello from device A")
   await a.pick(file)
   expect(await a.lists("hello.txt")).toBe(true)
+  await a.onNewDocument("new MutationObserver(() => { if (document.querySelector('[data-act=unlock], [data-act=code]')) window.__lockPainted = true }).observe(document, { childList: true, subtree: true })")
   await a.reload()
-  expect([await a.lists("hello.txt"), await a.lock()]).toEqual([true, null])
+  expect([await a.lists("hello.txt"), await a.lock(), await a.ev("window.__lockPainted ?? false")]).toEqual([true, null, false])
 
   // A second device holds no passkey: Unlock fails in the authenticator and the lock screen stays as it was; the code
   // opens the drive, the drive offers a passkey, and the bytes read back here.
