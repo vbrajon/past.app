@@ -1141,7 +1141,13 @@ export async function syncTick(force = false) {
   if (driveVersion == null || state.session !== "unlocked" || document.hidden || syncBusy || !drive.mk || drive.paused()) return
   syncBusy = true
   try {
-    if (await drive.queue.size()) { await drive.queue.flush(); await queued() } // what was written offline goes up first, then its records come back with everyone else's
+    // What was written offline goes up first, then its records come back with everyone else's. A write the store
+    // refuses stays queued and says why in the pill, and the rest of the tick runs: one stuck item must not stop the
+    // drive from syncing.
+    if (await drive.queue.size()) {
+      await drive.queue.flush().catch((e) => { diag.note(`queue flush: ${e?.message || e}`); queueError = e?.message || String(e) })
+      await queued()
+    }
     await refreshDrive()
     for (const a of Object.values(apps)) await a.tick?.(force) // a layer's own per-tick work (import progress, pending links, the backup)
     if (force || Date.now() - followedAt > 60_000) {
@@ -1151,14 +1157,17 @@ export async function syncTick(force = false) {
   } catch {} finally { syncBusy = false }
   pinTick().catch(() => {})
 }
-// Writes waiting for the network, shown in the pill while nothing else is: the user knows the drive holds them.
+// Writes waiting for the network, shown in the pill while nothing else is: the user knows the drive holds them. A
+// flush that failed adds its reason.
 let queueOpened = false // the first queue.size() is the session's first Cache API open: what it costs is logged once
+let queueError = ""
 async function queued() {
   const t = performance.now()
   const n = await drive.queue.size().catch(() => 0)
   if (!queueOpened) { queueOpened = true; diag.note(`queue open ${clock(performance.now() - t)} (first Cache API open)`) }
-  const text = n ? `${n} change${n === 1 ? "" : "s"} waiting for the network` : ""
-  if (state.busy === text || (state.busy && !/waiting for the network$/.test(state.busy))) return
+  if (!n) queueError = ""
+  const text = n ? `${n} change${n === 1 ? "" : "s"} waiting for the network${queueError ? ` · ${queueError}` : ""}` : ""
+  if (state.busy === text || (state.busy && !/waiting for the network/.test(state.busy))) return
   dispatch({ type: "busy", text })
 }
 // Pinned folders: every original under them is on the device — fetched here one by one, never evicted.
