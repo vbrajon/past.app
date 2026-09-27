@@ -32,7 +32,7 @@ test("parted PUT reads back whole and by range, deletes with its parts, hides th
     const r = await objects.fetch(new Request(`${base}&part=${n}&of=${of}&size=${bytes.length}&psize=${psize}`, { method: "PUT", body: bytes.subarray((n - 1) * psize, n * psize) }), new URL(`${base}&part=${n}&of=${of}&size=${bytes.length}&psize=${psize}`))
     expect(r.status).toBe(204)
   }
-  expect([...store.map.keys()].filter((k) => k !== "o/big").every((k) => k.includes("/.p/"))).toBe(true) // a dot segment: /ls skips it, maintain never reaps it
+  expect([...store.map.keys()].filter((k) => k !== "o/big").every((k) => k.includes("/.p/"))).toBe(true) // a dot segment: /ls skips it, the drive's maintenance never sees it
   const get = `http://x${objects.mint("GET", "o/big")}`
   const whole = await objects.fetch(new Request(get), new URL(get))
   expect(whole.headers.get("content-length")).toBe("250")
@@ -43,6 +43,21 @@ test("parted PUT reads back whole and by range, deletes with its parts, hides th
   const del = `http://x${objects.mint("DELETE", "o/big")}`
   expect((await objects.fetch(new Request(del, { method: "DELETE" }), new URL(del))).status).toBe(204)
   expect([...store.map.keys()]).toEqual([])
+})
+
+// An upload paused past the sweep of its folder (hosted/account.ts deletes parts no manifest names) comes back to
+// write its last part over nothing: the manifest is refused, so no object ever names parts that are gone.
+test("the last part lands a manifest only over every part at its length", async () => {
+  const store = memoryStore()
+  const objects = createObjects(store, new Uint8Array(32))
+  const bytes = crypto.getRandomValues(new Uint8Array(250))
+  const base = `http://x${objects.mint("PUT", "o/late")}`
+  const put = (n: number) => { const u = `${base}&part=${n}&of=3&size=250&psize=100`; return objects.fetch(new Request(u, { method: "PUT", body: bytes.subarray((n - 1) * 100, n * 100) }), new URL(u)) }
+  await put(1)
+  await put(2)
+  store.map.delete("o/.p/late/1") // swept while the phone slept
+  const last = await put(3)
+  expect([last.status, await last.json(), store.map.has("o/late")]).toEqual([409, { error: "o/late: parts 1 missing, upload again" }, false])
 })
 
 test("a small real object is served as is", async () => {

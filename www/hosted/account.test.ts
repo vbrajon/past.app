@@ -260,12 +260,17 @@ test("usage: the alarm walks every directory of the box, parts included, and swe
     while (await ctx.storage.get("measure")) await authz.alarm()
     const u2 = await authz.usage()
     expect(u2).toEqual({ bytes: 2910, objects: 11, at: expect.any(Number), parts: { v: 1600, young: 700, undated: 400 }, measuring: false })
+    // Clean up: the same walk, an hour for an age — yesterday's dead upload goes too, a walk already done or not.
+    await authz.usage(true, true)
+    while (await ctx.storage.get("measure")) await authz.alarm()
+    expect([Object.keys(dav).filter((k) => k.startsWith("o/.p/")).sort(), await authz.usage()]).toEqual([["o/.p/undated/1", "o/.p/v/1", "o/.p/v/2"], { bytes: 2210, objects: 10, at: expect.any(Number), parts: { v: 1600, undated: 400 }, measuring: false }])
+    const u3 = (await authz.usage())!
     // The box refuses: the walk ends, the old figure stays, and a page polling usage() does not restart it — Measure does.
     down = true
-    expect(await authz.usage(true)).toEqual({ ...u2!, measuring: true })
+    expect(await authz.usage(true)).toEqual({ ...u3, measuring: true })
     await authz.alarm()
-    expect([await ctx.storage.get("measure"), await authz.usage()]).toEqual([undefined, { ...u2!, measuring: false }])
-    expect(await authz.usage(true)).toEqual({ ...u2!, measuring: true })
+    expect([await ctx.storage.get("measure"), await authz.usage()]).toEqual([undefined, { ...u3, measuring: false }])
+    expect(await authz.usage(true)).toEqual({ ...u3, measuring: true })
     await authz.alarm()
   } finally { box.stop(true) }
 })

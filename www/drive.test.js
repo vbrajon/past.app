@@ -324,7 +324,7 @@ test("share: reader follows a prefix share until revoke", async () => {
     expect(pwFollow.key).toBe(pw.wrap)
 
     // Retention. First compaction of the day: x/<day> snapshot, journal folded up to its
-    // version, unreferenced objects older than RETENTION gone, young orphans spared. An old
+    // version, unreferenced objects older than LEFTOVER_AGE gone, young orphans spared. An old
     // object named by an entry's `o` (a link, id ≠ object) stays.
     const old = new Date(Date.now() - 40 * 864e5)
     await drive.put("/o/orphanold", new Uint8Array(3))

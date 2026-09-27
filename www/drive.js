@@ -1114,9 +1114,12 @@ export const drive = {
   //   snapshots  x/<day> older than RETENTION go — except the newest, history must stay anchored
   //   journal    records up to the version of the newest snapshot older than JOURNAL_DAYS go: that snapshot holds
   //              them, and the days before it are read from their own snapshots
-  //   objects    o/ and t/ nobody references (live or trash), older than RETENTION, go — bytes die
-  //              here or in purge, nowhere else; the age guard spares an upload whose record we lack
-  async maintain(index) {
+  //   objects    o/ and t/ nobody references (live or trash), older than `age`, go — bytes die here or in purge,
+  //              nowhere else. The age guard spares an upload whose record is on its way (bytes first, record
+  //              second): LEFTOVER_AGE, a week, unattended; an hour when the owner asks (Members › Clean up).
+  //              The hosted box walk holds the parts of big uploads that died to the same two ages.
+  LEFTOVER_AGE: 7 * 864e5,
+  async maintain(index, age = this.LEFTOVER_AGE) {
     const now = Date.now()
     const days = (await this.ls("/x")).map((o) => o.path.slice(3)).sort()
     const kept = days.filter((d, i) => i === days.length - 1 || Date.parse(d) + 864e5 > now - this.RETENTION)
@@ -1129,7 +1132,7 @@ export const drive = {
     }
     const live = new Set([...Object.values(index.entries), ...Object.values(index.trash)].map((e) => e.o))
     for (const kind of ["o", "t"]) {
-      const dead = (await this.ls(`/${kind}`)).filter((o) => !live.has(o.path.slice(3)) && o.mtime > 0 && o.mtime < now - this.RETENTION)
+      const dead = (await this.ls(`/${kind}`)).filter((o) => !live.has(o.path.slice(3)) && o.mtime > 0 && o.mtime < now - age)
       await each(dead, (o) => this.rm(o.path))
     }
   },

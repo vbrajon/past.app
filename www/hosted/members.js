@@ -51,11 +51,10 @@ function gauge() {
 
 // This drive's box, listed: every key under it (`/ls`, a big object's manifest sized by the walk's `parts`) sorted
 // into what the files name, what the Trash still names, thumbnails, the journal and index and search chunks, and
-// objects nothing names any more — the daily maintenance drops those once 30 days old (drive.maintain), and Clean
-// up runs it now. A link names its source's object: one object, counted once, however many entries name it.
-// The parts of a big upload cut short (the app killed mid-video: each attempt takes a new id) sit under
-// `o/.p/<id>/` with no object at `o/<id>`: a dot folder `/ls` never shows, so the drive's maintenance never sees
-// them; the box walk deletes them a week after their last part (account.ts `alarm`).
+// leftovers: objects nothing names (a replaced version, a small upload cut short) and the parts of a big upload cut
+// short (the app killed mid-video: each attempt takes a new id; `o/.p/<id>/` with no object at `o/<id>`). One rule
+// for both: gone a week after, unattended (drive.maintain daily, the box walk for the parts), or an hour after on
+// Clean up. A link names its source's object: one object, counted once, however many entries name it.
 let listing = null // { at, rows } | { at, error }: the box as listed for the measure taken at `at`
 let listingBusy = false
 const DIRS = { t: "Thumbnails", j: "Journal", x: "Journal", s: "Search index", f: "Search index", ocr: "Search index" }
@@ -63,17 +62,16 @@ async function list(u) {
   listingBusy = true
   try {
     const named = new Set(Object.values(owned).map((e) => e.o)), kept = new Set(Object.values(trash).map((e) => e.o))
-    const rows = { files: [0, 0], trash: [0, 0], orphan: [0, 0], old: [0, 0], unfinished: [0, 0], Thumbnails: [0, 0], Journal: [0, 0], "Search index": [0, 0] }
-    const cut = Date.now() - drive.RETENTION
+    const rows = { files: [0, 0], trash: [0, 0], leftovers: [0, 0], Thumbnails: [0, 0], Journal: [0, 0], "Search index": [0, 0] }
     const objects = new Set()
     for (const o of await drive.ls("/")) {
       const [, dir, id] = o.path.split("/")
       if (dir === "o") objects.add(id)
       const bytes = dir === "o" && o.size < 120 && u.parts[id] ? u.parts[id] : o.size
-      const k = dir === "o" ? (named.has(id) ? "files" : kept.has(id) ? "trash" : o.mtime && o.mtime < cut ? "old" : "orphan") : DIRS[dir]
+      const k = dir === "o" ? (named.has(id) ? "files" : kept.has(id) ? "trash" : "leftovers") : DIRS[dir]
       if (k) { rows[k][0] += bytes; rows[k][1]++ }
     }
-    for (const [id, bytes] of Object.entries(u.parts)) if (!objects.has(id)) { rows.unfinished[0] += bytes; rows.unfinished[1]++ }
+    for (const [id, bytes] of Object.entries(u.parts)) if (!objects.has(id)) { rows.leftovers[0] += bytes; rows.leftovers[1]++ }
     listing = { at: u.at, rows }
   } catch (e) { listing = { at: u.at, error: e.message } }
   listingBusy = false
@@ -95,8 +93,7 @@ function box(u) {
     + line("Thumbnails", n("Thumbnails"))
     + line("Journal, snapshots", `${n("Journal")} · 30 days of history`)
     + line("Search index", n("Search index"))
-    + line("Named by nothing", `${n("orphan")} under 30 days old · ${n("old")} older${r.old[1] ? " · the daily maintenance drops these" : ""}`, r.old[1] ? "clean-up" : "", "Clean up")
-    + line("Unfinished uploads", r.unfinished[1] ? `${size(r.unfinished[0])} · parts of ${r.unfinished[1]} big files cut short · deleted a week after, at the next measure` : "None")
+    + line("Leftovers", r.leftovers[1] ? `${n("leftovers")} · uploads cut short, replaced versions · gone after a week` : "None", r.leftovers[1] ? "clean-up" : "", "Clean up")
     + line("Index, keys", size(Math.max(0, rest)))
 }
 function row(m) {
@@ -131,10 +128,11 @@ register("members", {
   footer: () => (drive.token && !drive.link ? gauge() : ""),
   act(act, el) {
     if (act === "measure") { load(true); return true }
-    // The daily retention pass, now: from the store's own truth, never the device cache (a young cache lacks records).
+    // Leftovers an hour old go now: the objects from the store's own truth (never the device cache: a young cache
+    // lacks records), the parts by a walk of the box.
     if (act === "clean-up") {
       dispatch({ type: "busy", text: "Cleaning up…" })
-      drive.loadDrive(null).then((t) => drive.maintain(t)).then(() => { listing = null; load(true) }, (e) => alert(e.message)).then(() => dispatch({ type: "busy", text: "" }))
+      drive.loadDrive(null).then((t) => drive.maintain(t, 3600e3)).then(() => { listing = null; return api("members?fresh=1&clean=1") }).then(() => load(), (e) => alert(e.message)).then(() => dispatch({ type: "busy", text: "" }))
       return true
     }
     if (act === "invite") { api("invite", "POST").then(load, (e) => alert(e.message)); return true }
