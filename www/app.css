@@ -125,13 +125,9 @@ img { -webkit-user-drag: none; }
 .pv-glyph svg { width: 44px; height: 44px; opacity: .5; }
 .pv-text { align-self: stretch; width: 100%; height: 100%; margin: 0; padding: 16px 20px calc(24px + env(safe-area-inset-bottom, 0px)); overflow: auto; overscroll-behavior: none; font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
 .pv-frame { width: 100%; height: 100%; border: 0; background: #fff; } /* a page or a pdf paints on white whatever the scheme: its own colours, not ours */
-/* The player sits in a box of its own: the box is what goes fullscreen (media.js bindFullscreen), and a clip the
-   MediaSource will not turn is turned inside it, as in the viewer below — a quarter turn swaps the box it fits. */
-.pv-video { position: relative; width: 100%; height: 100%; overflow: hidden; background: #000; container-type: size; }
+/* The player sits in a box of its own: the box is what goes fullscreen (media.js bindFullscreen). */
+.pv-video { position: relative; width: 100%; height: 100%; overflow: hidden; background: #000; }
 video.pv-player { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
-.pv-video video[data-rotate="90"], .pv-video video[data-rotate="270"] { inset: auto; left: 50%; top: 50%; width: 100cqh; height: 100cqw; transform: translate(-50%, -50%) rotate(90deg); }
-.pv-video video[data-rotate="270"] { transform: translate(-50%, -50%) rotate(270deg); }
-.pv-video video[data-rotate="180"] { transform: rotate(180deg); }
 .pv-sound { display: grid; gap: 20px; justify-items: center; width: 100%; padding: 24px; }
 .pv-sound .pv-glyph svg { width: 72px; height: 72px; }
 audio.pv-player { width: min(100%, 480px); }
@@ -280,6 +276,14 @@ audio.pv-player { width: min(100%, 480px); }
 .searchpane .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .searchpane .chip { height: 30px; padding: 0 12px; border: 0; border-radius: 999px; background: var(--tile); color: inherit; font-size: 13px; }
 .searchpane .chip span { color: var(--muted); margin-left: 4px; font-variant-numeric: tabular-nums; }
+.searchpane .chip.on { background: var(--btn); color: var(--on-btn); }
+.searchpane .chip.on span { color: inherit; opacity: .7; }
+/* above the hits: a family per line, swiped sideways, so the photos stay in sight */
+.searchpane .facets.q { gap: 8px; padding-bottom: 12px; }
+.searchpane .facets.q .facet { display: flex; align-items: center; gap: 8px; }
+.searchpane .facets.q .facet .meta { flex: none; width: 52px; margin: 0; }
+.searchpane .facets.q .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.searchpane .facets.q .chip { flex: none; white-space: nowrap; }
 .busy {
   position: fixed; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); left: 50%; transform: translateX(-50%); z-index: 40;
   padding: 8px 16px; border-radius: 999px; background: var(--panel);
@@ -307,13 +311,8 @@ audio.pv-player { width: min(100%, 480px); }
 .lightbox.photo .about:not(:empty) { padding: 8px 16px; }
 .lightbox.photo .about .people { opacity: .7; }
 .lightbox.photo .about .was { font-size: 11px; opacity: .5; }
-.lightbox.photo .media { min-height: 0; position: relative; z-index: 0; overflow: hidden; background: #000; container-type: size; }
+.lightbox.photo .media { min-height: 0; position: relative; z-index: 0; overflow: hidden; background: #000; }
 .lightbox.photo .media > * { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; object-fit: contain; }
-/* A track WebKit's MediaSource will not turn: the player turns the element (video.js data-rotate). A quarter turn
-   swaps the box it fits — the viewer's height for its width — so a portrait clip fills a portrait viewer. */
-.lightbox.photo .media video[data-rotate="90"], .lightbox.photo .media video[data-rotate="270"] { inset: auto; left: 50%; top: 50%; width: 100cqh; height: 100cqw; transform: translate(-50%, -50%) rotate(90deg); }
-.lightbox.photo .media video[data-rotate="270"] { transform: translate(-50%, -50%) rotate(270deg); }
-.lightbox.photo .media video[data-rotate="180"] { transform: rotate(180deg); }
 .lightbox.photo .media img.full, .lightbox.photo .media video { opacity: 0; pointer-events: none; }
 .lightbox.photo .media img.full.on, .lightbox.photo .media video.on { opacity: 1; pointer-events: auto; transition: opacity .18s ease; }
 /* A Live Photo's motion: over the still, never in the way of the tap that closes the viewer. */
@@ -322,7 +321,6 @@ audio.pv-player { width: min(100%, 480px); }
 .lightbox.photo .media video:not(.on)::-webkit-media-controls { display: none; }
 .lightbox.photo .media .note { display: grid; place-items: center; color: #fff; font-size: 13px; pointer-events: none; }
 .lightbox .playbar, .lightbox .look { position: relative; z-index: 2; background: #000; }
-.lightbox .playbar .load { height: 2px; width: 0; background: #fff; }
 .lightbox .scrub { display: flex; gap: 2px; height: 48px; }
 .lightbox .scrub .slot { flex: 1; min-width: 0; padding: 0; border: 0; background: #1a1a1a; overflow: hidden; cursor: pointer; }
 .lightbox .scrub .slot img, .lightbox .scrub .slot canvas { width: 100%; height: 100%; object-fit: cover; display: block; }

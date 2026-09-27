@@ -210,6 +210,36 @@ test.skipIf(!CHROME)("apps: a picture lands in the gallery with its thumb, the g
   expect(await a.ev("[!!document.querySelector('.pv-pane img.blur'), document.querySelector('.pv-pane img[data-fid]').naturalWidth]")).toEqual([true, 384])
 }, 60_000)
 
+// The player is the platform's <video>, fed by the service worker range by range (sw.js `stream`, media.js
+// `streamTo`): a film the page records itself (MediaRecorder, MP4) goes up sealed, Files previews it from
+// `stream/<token>`, it plays, and a seek near the end reads where it lands — with no whole file in the page.
+test.skipIf(!CHROME)("video: a film plays from the service worker's stream and seeks", async () => {
+  const a = await firstDevice(await serve())
+  expect(await a.until("!!navigator.serviceWorker.controller")).toBe(true)
+  const b64 = await a.ev<string>(`(async () => {
+    const c = document.createElement("canvas"); c.width = 320; c.height = 240; const x = c.getContext("2d")
+    const rec = new MediaRecorder(c.captureStream(30), { mimeType: "video/mp4" }), parts = []
+    rec.ondataavailable = (e) => parts.push(e.data)
+    const done = new Promise((ok) => { rec.onstop = ok })
+    rec.start(250)
+    for (let i = 0; i < 90; i++) { x.fillStyle = "hsl(" + i * 4 + ", 80%, 50%)"; x.fillRect(0, 0, 320, 240); await new Promise((r) => requestAnimationFrame(r)) }
+    rec.stop(); await done
+    const buf = new Uint8Array(await new Blob(parts).arrayBuffer()); let s = ""; for (const b of buf) s += String.fromCharCode(b); return btoa(s) })()`)
+  const file = join(dir("past-app-film-"), "film.mp4")
+  writeFileSync(file, Buffer.from(b64, "base64"))
+  await a.pick(file)
+  expect(await a.until(`${record("film.mp4")}.then((e) => !!e)`)).toBe(true)
+  const where = await a.ev<string>(`${record("film.mp4")}.then((e) => e.path.slice(0, e.path.lastIndexOf("/")) || "/")`)
+  await a.ev(`import('/app.js').then((m) => { m.dispatch({ type: 'go', app: 'files', path: ${JSON.stringify(where)} }); return 1 })`)
+  await a.lists("film.mp4")
+  await a.ev("document.querySelector('.q-row[data-name=\"film.mp4\"]').click(); 1")
+  expect(await a.until("!!document.querySelector('video.pv-player')?.src.includes('/stream/')")).toBe(true)
+  await a.ev("(() => { const v = document.querySelector('video.pv-player'); v.muted = true; v.play(); return 1 })()")
+  expect(await a.until("(() => { const v = document.querySelector('video.pv-player'); return v.readyState >= 2 && v.currentTime > 0.3 })()")).toBe(true)
+  await a.ev("(() => { const v = document.querySelector('video.pv-player'); v.currentTime = v.duration - 0.5; return 1 })()")
+  expect(await a.until("(() => { const v = document.querySelector('video.pv-player'); return !v.seeking && v.currentTime >= v.duration - 0.6 && !v.error })()")).toBe(true)
+}, 60_000)
+
 // A star is the picture's, not the name's: the viewer's toggle journals `fav` on every live entry of the object (its
 // year and an album, as a Takeout lays them out), the gallery's Favourites filter follows at once, and a reload keeps
 // it — unstarred is `false` on both, never dropped.
