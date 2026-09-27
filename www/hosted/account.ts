@@ -39,7 +39,7 @@ const DELETES_PER_STEP = 48 // a dead video is dozens of parts: deletions go on 
 type Dead = { id: string; keys: string[]; bytes: number; checked?: boolean }
 // A walk in progress. `manifests`: the ids under `o/` small enough to be a big object's manifest (MANIFEST_MAX, authz.ts)
 // — `o/` is walked before `o/.p/`, so a part folder is judged against them.
-type Measure = { queue: string[]; bytes: number; objects: number; at: number; age: number; parts: Record<string, number>; manifests: string[]; dead: Dead[] }
+type Measure = { queue: string[]; bytes: number; objects: number; at: number; age: number; parts: Record<string, number>; manifests: string[]; dead: Dead[]; tries?: number }
 export const CLAIM_MS = 7 * 86400_000
 export const GRACE_MS = 14 * 86400_000 // subscription over → read-only this long, then the bytes go
 export const MEMBERS_MAX = 9 // the payer and nine more: "up to ten people"
@@ -236,8 +236,9 @@ export class Authz extends DurableObject<Env> {
   // its parts go, then the folder. Nothing else deletes them: `/ls` hides dot folders, so the drive's maintenance never
   // sees them.
   async alarm(): Promise<void> {
-    const [p, m] = await Promise.all([this.ctx.storage.get<Placement>("placement"), this.ctx.storage.get<Measure>("measure")])
-    if (!p || !m) return
+    const [p, kept] = await Promise.all([this.ctx.storage.get<Placement>("placement"), this.ctx.storage.get<Measure>("measure")])
+    if (!p || !kept) return
+    const m = structuredClone(kept) // the step works on a copy: a failed one leaves what was stored before it
     const store = webdavStore({ ...p, info: { kind: "fs" } })
     try {
       for (let i = 0; i < DIRS_PER_STEP && m.queue.length; i++) {
@@ -264,7 +265,14 @@ export class Authz extends DurableObject<Env> {
         await store.delete(`o/.p/${d.id}/`).catch(() => {}) // the empty folder; a store without folders has none
         m.bytes -= d.bytes; delete m.parts[d.id]; m.dead.pop()
       }
-    } catch { await this.ctx.storage.put("failed", Date.now()); await this.ctx.storage.delete("measure"); return } // the box did not answer: an hour, or Measure, before the next try
+    } catch {
+      // The box did not answer, or the isolate went (a deploy) mid-step: the step again from what was stored before it
+      // — every act in it is idempotent — in 2, 4, 8, 16, 32 s. A sixth failure ends the walk: an hour, or Measure,
+      // before the next.
+      if ((kept.tries ?? 0) < 5) { await this.ctx.storage.put("measure", { ...kept, tries: (kept.tries ?? 0) + 1 }); await this.ctx.storage.setAlarm(Date.now() + 2000 * 2 ** (kept.tries ?? 0)); return }
+      await this.ctx.storage.put("failed", Date.now()); await this.ctx.storage.delete("measure"); return
+    }
+    m.tries = 0
     if (m.queue.length || m.dead.length) { await this.ctx.storage.put("measure", m); await this.ctx.storage.setAlarm(Date.now() + 100); return }
     await this.ctx.storage.put("usage", { bytes: m.bytes, objects: m.objects, at: m.at, parts: m.parts } satisfies Usage)
     await this.ctx.storage.delete("measure")
