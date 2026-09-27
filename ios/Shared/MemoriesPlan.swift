@@ -5,13 +5,13 @@ import Foundation
 /// decrypt within its 30 MB, and iOS copies a notification's image into its own store anyway. The files carry the
 /// keychain item's protection (readable after the first unlock) and go with it when background is turned off.
 struct MemoriesPlan: Codable, Equatable {
-    /// A photo of the day: its object (`o`, its file name too), the year it was taken, how many that year holds, and
-    /// whether a sharper copy from the original is beside the thumb.
-    struct Photo: Codable, Equatable { let o: String; let year: Int; let count: Int; var hd = false }
-    /// A day ahead. `exact`: photos taken on this very day in earlier years, the day's notification. Otherwise the same
-    /// month of one earlier year, for the widget alone.
-    struct Day: Codable, Equatable { let day: String; let exact: Bool; let photos: [Photo] }
-    let origin: String // the drive's page (publishDisk `origin`): a tap opens its photos, searched for the day
+    /// A photo: its object (`o`, its file name too), the day it was taken (yyyy-MM-dd), how many photos that day holds,
+    /// and whether a sharper copy from the original is beside the thumb.
+    struct Photo: Codable, Equatable { let o: String; let taken: String; let count: Int; var hd = false }
+    /// A day ahead: photos of its month in earlier years, the ones nearest its date weighing most, in the order the
+    /// widget shows them — the switch button turns to the next.
+    struct Day: Codable, Equatable { let day: String; let photos: [Photo] }
+    let origin: String // the drive's page (publishDisk `origin`): a tap opens its photos, searched for the photo's day
     let days: [Day]
 
     static var dir: URL { DiskSession.dir.appendingPathComponent("memories") }
@@ -26,29 +26,32 @@ struct MemoriesPlan: Codable, Equatable {
         return f
     }()
     func day(for date: Date) -> Day? { let k = Self.dayKey.string(from: date); return days.first { $0.day == k } }
+
+    /// The widget's switch: how many photos of `day` were turned past, shared by the app and the widget.
+    private static let skips = UserDefaults(suiteName: DiskSession.group)
+    static func skipped(_ day: String) -> Int { skips?.dictionary(forKey: "memoriesSkip")?[day] as? Int ?? 0 }
+    static func skip(_ day: String) { skips?.set([day: skipped(day) + 1], forKey: "memoriesSkip") } // today's only: yesterday's count goes
 }
 
-extension MemoriesPlan.Day {
+extension MemoriesPlan.Photo {
     private static let en = Locale(identifier: "en_US")
-    private var ymd: [Int] { day.split(separator: "-").compactMap { Int($0) } }
-    /// This day's month and day in the photo's year; the month's first for a day that only has the month.
-    private func date(_ year: Int) -> Date { Calendar.current.date(from: DateComponents(year: year, month: ymd[1], day: exact ? ymd[2] : 1)) ?? Date() }
-    /// "5 years ago", or "September 2019".
-    func title(_ p: MemoriesPlan.Photo) -> String {
-        guard exact else { return date(p.year).formatted(.dateTime.month(.wide).year().locale(Self.en)) }
-        let n = ymd[0] - p.year
+    private var date: Date { MemoriesPlan.dayKey.date(from: taken) ?? Date() }
+    private func ymd(_ s: String) -> [Int] { s.split(separator: "-").compactMap { Int($0) } }
+    /// Taken on this very date in an earlier year: the day's notification.
+    func exact(on day: String) -> Bool { ymd(taken).dropFirst().elementsEqual(ymd(day).dropFirst()) }
+    /// "5 years ago".
+    func title(on day: String) -> String {
+        let n = (ymd(day).first ?? 0) - (ymd(taken).first ?? 0)
         return n == 1 ? "1 year ago" : "\(n) years ago"
     }
-    /// "Sep 26, 2021 · 12 photos", or "12 photos".
-    func subtitle(_ p: MemoriesPlan.Photo) -> String {
-        let n = p.count == 1 ? "1 photo" : "\(p.count) photos"
-        return exact ? "\(date(p.year).formatted(.dateTime.month(.abbreviated).day().year().locale(Self.en))) · \(n)" : n
-    }
-    /// The page's metadata search for it (photos.js metaHits): "sep 26" is that day in every year, "2019-09" the month.
-    func link(_ origin: String, _ p: MemoriesPlan.Photo) -> URL? {
-        let q = exact ? "\(date(p.year).formatted(.dateTime.month(.abbreviated).locale(Self.en)).lowercased()) \(ymd[2])" : String(format: "%04d-%02d", p.year, ymd[1])
+    /// "Sep 26, 2021 · 12 photos".
+    var subtitle: String { "\(date.formatted(.dateTime.month(.abbreviated).day().year().locale(Self.en))) · \(count == 1 ? "1 photo" : "\(count) photos")" }
+    /// The page's metadata search for its day (photos.js metaHits): "sep 26 2021".
+    func link(_ origin: String) -> URL? {
+        let d = ymd(taken)
+        guard d.count == 3 else { return nil }
         var c = URLComponents(string: origin + "/photos")
-        c?.queryItems = [URLQueryItem(name: "q", value: q)]
+        c?.queryItems = [URLQueryItem(name: "q", value: "\(date.formatted(.dateTime.month(.abbreviated).locale(Self.en)).lowercased()) \(d[2]) \(d[0])")]
         return c?.url
     }
 }

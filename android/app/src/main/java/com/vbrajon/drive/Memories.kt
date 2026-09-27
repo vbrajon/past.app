@@ -33,13 +33,13 @@ import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.Executors
 
-/** "N years ago", twin of ios/Drive/Memories.swift: the photos taken on this day in earlier years, for the widget and one
- *  notification a day, picked on the phone from the published entries — same picks, same plan.json. The plan (30 days,
- *  thumbs fetched ahead) comes from MemoriesJob twice a day; the alarm that posts the day's notification and turns the
+/** "N years ago", twin of ios/Drive/Memories.swift: photos of this month in earlier years, this date's weighing most, for
+ *  the widget, and one notification on the days that hold photos of that very date — picked on the phone from the
+ *  published entries, same picks, same plan.json. The plan (30 days, thumbs fetched ahead) comes from MemoriesJob twice a day; the alarm that posts the day's notification and turns the
  *  widget over at midnight reads files only, no network. Opt-in (Settings › Photos), and only while background is on. */
 object Memories {
     private const val AHEAD = 30
-    private const val PER_DAY = 3
+    private const val PER_DAY = 6 // photos a day: the widget turns through them, every three hours or at a tap of its switch
     private const val SHARP_DAYS = 2 // days whose photos come from their originals too, on every run: today and tomorrow
     private const val SHARP_DAYS_CHARGING = 7
     private const val JOB_ID = 4
@@ -87,9 +87,26 @@ object Memories {
 
     // ---- the plan
 
-    private class Shot(val o: String, val y: Int, val size: Long)
-    private class Row(val count: Int, val shots: List<Shot>)
-    private class Pick(val day: String, val exact: Boolean, val rows: List<Row>)
+    /** A photo of the month: its object, when it was taken, and what says it is worth showing. */
+    private class Shot(val o: String, val y: Int, val m: Int, val d: Int, val size: Long, val fav: Boolean, val people: Boolean) {
+        val taken get() = String.format(Locale.US, "%04d-%02d-%02d", y, m, d)
+    }
+    private const val TINY = 100_000L // bytes: below, a photo is a forward, a meme, a thumbnail of something — never shown
+
+    /** How much a photo of the month is worth on `day`: its own date weighs most and fades within a week (1 on the day,
+     *  0.4 three days off, 0.02 far — a month holds many more far days than near ones), a favourite ×3, people tagged
+     *  ×1.5, a small file ×0.4. Twin of Memories.swift. */
+    private fun weight(s: Shot, day: Int) =
+        (Math.exp(-Math.abs(s.d - day) / 3.0) + 0.02) * (if (s.fav) 3.0 else 1.0) * (if (s.people) 1.5 else 1.0) * (if (s.size in 1 until 300_000) 0.4 else 1.0)
+
+    /** `count` photos of `pool` for `day`: a weighted draw without replacement, the same for the same day on every run
+     *  and platform (a key of −ln(u)/w, u from the photo's FNV hash), then a first pass taking one photo per year. */
+    private fun pick(pool: List<Shot>, day: Int, key: String, count: Int): List<Shot> {
+        val drawn = pool.map { s -> s to -Math.log(((hash(key + s.o) shr 11).toDouble() + 1) / 9_007_199_254_740_993.0) / weight(s, day) }.sortedBy { it.second }.map { it.first }
+        val years = HashSet<Int>()
+        val (first, rest) = drawn.partition { years.add(it.y) }
+        return (first + rest).take(count)
+    }
 
     /** The next AHEAD days from the published entries, the first days' photos sharpened from their originals (a week of
      *  them with `sharpen`, on the charger). A run that cannot read the session leaves the last plan. */
@@ -101,10 +118,10 @@ object Memories {
         val dir = dir(ctx).apply { mkdirs() }
         val cal = Calendar.getInstance()
 
-        // The gallery's stills by month-day and by month, one per object (an album's copy is the same photo). The date is
-        // the gallery's: `t` taken, else `mtime`, which a camera-roll backup and an import set to it too.
-        val byDay = HashMap<Int, MutableList<Shot>>()
+        // The gallery's stills by month, one per object (an album's copy is the same photo), and how many each day holds.
+        // The date is the gallery's: `t` taken, else `mtime`, which a camera-roll backup and an import set to it too.
         val byMonth = HashMap<Int, MutableList<Shot>>()
+        val perDate = HashMap<String, Int>()
         val seen = HashSet<String>()
         val entries = ses.optJSONObject("entries") ?: JSONObject()
         for (id in entries.keys()) {
@@ -114,39 +131,28 @@ object Memories {
             val name = path.substringAfterLast('/')
             if (o.isEmpty() || !path.startsWith("/photos/", ignoreCase = true) || !STILL.containsMatchIn(name) || SCREENSHOT.containsMatchIn(name)) continue
             val ms = if (e.has("t")) e.optDouble("t") else e.optDouble("mtime")
-            if (!(ms > 0) || !seen.add(o)) continue
+            val size = e.optLong("size")
+            if (!(ms > 0) || size in 1 until TINY || !seen.add(o)) continue
             cal.timeInMillis = ms.toLong()
-            val s = Shot(o, cal.get(Calendar.YEAR), e.optLong("size"))
-            byDay.getOrPut((cal.get(Calendar.MONTH) + 1) * 100 + cal.get(Calendar.DAY_OF_MONTH)) { mutableListOf() }.add(s)
-            byMonth.getOrPut(cal.get(Calendar.MONTH) + 1) { mutableListOf() }.add(s)
+            val s = Shot(o, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH), size, e.optBoolean("fav"), (e.optJSONArray("people")?.length() ?: 0) > 0)
+            byMonth.getOrPut(s.m) { mutableListOf() }.add(s)
+            perDate[s.taken] = (perDate[s.taken] ?: 0) + 1
         }
 
-        // Each day's candidates, in the order they would be shown, a spare behind each in case its thumb is missing.
-        // Exact: the years with the most photos that day first, one photo each. Else: one year's month, turned by the day.
-        val picks = ArrayList<Pick>()
+        // Each day's candidates, in the order the widget shows them: the month's photos of earlier years in a weighted
+        // draw (pick), the years taking turns, a spare behind them in case a thumb is missing.
+        val picks = ArrayList<Pair<String, List<Shot>>>()
         val day0 = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }
         for (i in 0 until AHEAD) {
             val date = (day0.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, i) }
-            val y = date.get(Calendar.YEAR)
-            val m = date.get(Calendar.MONTH) + 1
             val key = dayKey.format(date.time)
-            val that = byDay[m * 100 + date.get(Calendar.DAY_OF_MONTH)].orEmpty().filter { it.y < y }
-            val pool = that.ifEmpty { byMonth[m].orEmpty().filter { it.y < y } }
-            if (pool.isEmpty()) continue
-            val years = pool.groupBy { it.y }
-            fun shuffled(year: Int) = years.getValue(year).sortedBy { hash(key + it.o) }
-            if (that.isNotEmpty()) {
-                val order = years.keys.sortedWith(compareByDescending<Int> { years.getValue(it).size }.thenBy { it })
-                picks.add(Pick(key, true, order.take(PER_DAY).map { Row(years.getValue(it).size, shuffled(it).take(2)) }))
-            } else {
-                val year = years.keys.sorted()[(hash(key) % years.size.toULong()).toInt()]
-                picks.add(Pick(key, false, shuffled(year).take(PER_DAY + 2).map { Row(years.getValue(year).size, listOf(it)) }))
-            }
+            val shots = pick(byMonth[date.get(Calendar.MONTH) + 1].orEmpty().filter { it.y < date.get(Calendar.YEAR) }, date.get(Calendar.DAY_OF_MONTH), key, PER_DAY + 2)
+            if (shots.isNotEmpty()) picks.add(key to shots)
         }
 
         // The thumbs not on the disk yet, a few at a time.
         fun thumb(o: String) = File(dir, "$o.jpg")
-        val need = picks.flatMap { p -> p.rows.flatMap { r -> r.shots.map { it.o } } }.distinct().filter { !thumb(it).exists() }
+        val need = picks.flatMap { p -> p.second.map { it.o } }.distinct().filter { !thumb(it).exists() }
         val pool = Executors.newFixedThreadPool(4)
         try {
             pool.invokeAll(need.map { o ->
@@ -165,15 +171,13 @@ object Memories {
         // The days, from what landed.
         val sizes = HashMap<String, Long>()
         val days = JSONArray()
-        for (p in picks) {
+        for ((day, shots) in picks) {
             val photos = JSONArray()
-            for (r in p.rows) {
-                if (photos.length() >= PER_DAY) break
-                val s = r.shots.firstOrNull { thumb(it.o).exists() } ?: continue
+            for (s in shots.filter { thumb(it.o).exists() }.take(PER_DAY)) {
                 sizes[s.o] = s.size
-                photos.put(JSONObject().put("o", s.o).put("year", s.y).put("count", r.count).put("hd", File(dir, "${s.o}-hd.jpg").exists()))
+                photos.put(JSONObject().put("o", s.o).put("taken", s.taken).put("count", perDate[s.taken] ?: 1).put("hd", File(dir, "${s.o}-hd.jpg").exists()))
             }
-            if (photos.length() > 0) days.put(JSONObject().put("day", p.day).put("exact", p.exact).put("photos", photos))
+            if (photos.length() > 0) days.put(JSONObject().put("day", day).put("photos", photos))
         }
 
         // The thumb is 384 px, soft on any widget: the first days' photos from their originals, 1000 px. Two days on every
@@ -223,25 +227,24 @@ object Memories {
 
     // ---- words, ios/Shared/MemoriesPlan.swift's twins
 
-    private fun ymd(day: JSONObject) = day.getString("day").split("-").map { it.toInt() }
-    /** "5 years ago", or "September 2019". */
-    fun title(day: JSONObject, p: JSONObject): String {
-        if (!day.getBoolean("exact")) return "${MONTHS[ymd(day)[1] - 1]} ${p.getInt("year")}"
-        val n = ymd(day)[0] - p.getInt("year")
+    private fun ymd(s: String) = s.split("-").map { it.toInt() }
+    /** Taken on this very date in an earlier year: the day's notification. */
+    private fun exact(day: String, p: JSONObject) = ymd(p.getString("taken")).drop(1) == ymd(day).drop(1)
+    /** "5 years ago". */
+    fun title(day: String, p: JSONObject): String {
+        val n = ymd(day)[0] - ymd(p.getString("taken"))[0]
         return if (n == 1) "1 year ago" else "$n years ago"
     }
-    /** "Sep 26, 2021 · 12 photos", or "12 photos". */
-    fun subtitle(day: JSONObject, p: JSONObject): String {
+    /** "Sep 26, 2021 · 12 photos". */
+    fun subtitle(p: JSONObject): String {
         val c = p.getInt("count")
-        val n = if (c == 1) "1 photo" else "$c photos"
-        val (_, m, d) = ymd(day)
-        return if (day.getBoolean("exact")) "${MONTHS[m - 1].take(3)} $d, ${p.getInt("year")} · $n" else n
+        val (y, m, d) = ymd(p.getString("taken"))
+        return "${MONTHS[m - 1].take(3)} $d, $y · ${if (c == 1) "1 photo" else "$c photos"}"
     }
-    /** The page's metadata search for it (photos.js metaHits): "sep 26" is that day in every year, "2019-09" the month. */
-    fun link(origin: String, day: JSONObject, p: JSONObject): String {
-        val (_, m, d) = ymd(day)
-        val q = if (day.getBoolean("exact")) "${MONTHS[m - 1].take(3).lowercase()} $d" else String.format(Locale.US, "%04d-%02d", p.getInt("year"), m)
-        return "$origin/photos?q=${Uri.encode(q)}"
+    /** The page's metadata search for its day (photos.js metaHits): "sep 26 2021". */
+    fun link(origin: String, p: JSONObject): String {
+        val (y, m, d) = ymd(p.getString("taken"))
+        return "$origin/photos?q=${Uri.encode("${MONTHS[m - 1].take(3).lowercase()} $d $y")}"
     }
 
     private fun bitmap(ctx: Context, p: JSONObject, px: Int): Bitmap? {
@@ -281,21 +284,22 @@ object Memories {
             prefs(ctx).edit().putString("memoriesNotified", key).apply()
             val plan = load(ctx)
             val day = today(plan)
-            if (plan != null && day != null && day.getBoolean("exact")) post(ctx, plan.getString("origin"), day)
+            val photos = day?.getJSONArray("photos")
+            val p = photos?.let { ps -> (0 until ps.length()).map { ps.getJSONObject(it) }.firstOrNull { exact(key, it) } }
+            if (plan != null && p != null) post(ctx, plan.getString("origin"), key, p)
         }
         arm(ctx)
     }
 
-    /** Private on a locked screen: the words there, the photo once unlocked. */
-    private fun post(ctx: Context, origin: String, day: JSONObject) {
+    /** A photo taken on this very date, private on a locked screen: the words there, the photo once unlocked. */
+    private fun post(ctx: Context, origin: String, day: String, p: JSONObject) {
         if (Build.VERSION.SDK_INT >= 33 && ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val mgr = ctx.getSystemService(NotificationManager::class.java)
         mgr.createNotificationChannel(NotificationChannel("memories", "Memories", NotificationManager.IMPORTANCE_DEFAULT))
-        val p = day.getJSONArray("photos").getJSONObject(0)
         val title = "${title(day, p)} today"
         val public = Notification.Builder(ctx, "memories").setContentTitle(title).setContentText("A memory from today").setSmallIcon(R.drawable.ic_drive).build()
-        val n = Notification.Builder(ctx, "memories").setContentTitle(title).setContentText(subtitle(day, p)).setSmallIcon(R.drawable.ic_drive)
-            .setContentIntent(open(ctx, link(origin, day, p), 0)).setAutoCancel(true)
+        val n = Notification.Builder(ctx, "memories").setContentTitle(title).setContentText(subtitle(p)).setSmallIcon(R.drawable.ic_drive)
+            .setContentIntent(open(ctx, link(origin, p), 0)).setAutoCancel(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(public)
         bitmap(ctx, p, 1000)?.let { n.setLargeIcon(it).setStyle(Notification.BigPictureStyle().bigPicture(it).bigLargeIcon(null as Bitmap?)) }
         mgr.notify(NOTE_ID, n.build())
@@ -308,22 +312,33 @@ object Memories {
         render(ctx, mgr, mgr.getAppWidgetIds(ComponentName(ctx, MemoriesWidget::class.java)))
     }
 
-    /** Today's photos, a new one every three hours (the provider's update period). */
+    /** The widget's switch: how many photos of today were turned past (a tap on its button), today's only. */
+    private fun skipped(ctx: Context, day: String) = prefs(ctx).getString("memoriesSkip", "")!!.split(":").let { if (it[0] == day) it.getOrNull(1)?.toIntOrNull() ?: 0 else 0 }
+    fun skip(ctx: Context) {
+        val day = dayKey.format(Calendar.getInstance().time)
+        prefs(ctx).edit().putString("memoriesSkip", "$day:${skipped(ctx, day) + 1}").apply()
+        widgets(ctx)
+    }
+
+    /** Today's photos, a new one every three hours (the provider's update period) or at a tap of the switch. */
     fun render(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
         if (ids.isEmpty()) return
         val plan = if (on(ctx)) load(ctx) else null
-        val day = today(plan)
-        val photos = day?.getJSONArray("photos")
-        val p = photos?.getJSONObject((Calendar.getInstance().get(Calendar.HOUR_OF_DAY) / 3) % photos.length())
+        val key = dayKey.format(Calendar.getInstance().time)
+        val photos = today(plan)?.getJSONArray("photos")
+        val p = photos?.getJSONObject((Calendar.getInstance().get(Calendar.HOUR_OF_DAY) / 3 + skipped(ctx, key)) % photos.length())
         val bmp = p?.let { bitmap(ctx, it, 800) }
+        val next = PendingIntent.getBroadcast(ctx, 1, Intent(ctx, MemoriesWidget::class.java).setAction(MemoriesWidget.NEXT), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         for (id in ids) {
             val v = RemoteViews(ctx.packageName, R.layout.memories_widget)
-            v.setTextViewText(R.id.memories_title, if (p != null) title(day!!, p) else "Memories")
-            v.setTextViewText(R.id.memories_sub, if (p != null) subtitle(day!!, p) else if (plan != null) "None today" else "Turn on in Settings › Photos")
+            v.setTextViewText(R.id.memories_title, if (p != null) title(key, p) else "Memories")
+            v.setTextViewText(R.id.memories_sub, if (p != null) subtitle(p) else if (plan != null) "None this month" else "Turn on in Settings › Photos")
             v.setViewVisibility(R.id.memories_photo, if (bmp != null) View.VISIBLE else View.GONE)
             v.setViewVisibility(R.id.memories_shade, if (bmp != null) View.VISIBLE else View.GONE)
+            v.setViewVisibility(R.id.memories_next, if ((photos?.length() ?: 0) > 1) View.VISIBLE else View.GONE)
             if (bmp != null) v.setImageViewBitmap(R.id.memories_photo, bmp)
-            v.setOnClickPendingIntent(R.id.memories_root, open(ctx, if (p != null) link(plan!!.getString("origin"), day!!, p) else null, id + 1))
+            v.setOnClickPendingIntent(R.id.memories_root, open(ctx, if (p != null) link(plan!!.getString("origin"), p) else null, id + 1))
+            v.setOnClickPendingIntent(R.id.memories_next, next)
             mgr.updateAppWidget(id, v)
         }
     }
@@ -365,5 +380,7 @@ class MemoriesAlarm : BroadcastReceiver() {
 }
 
 class MemoriesWidget : AppWidgetProvider() {
+    companion object { const val NEXT = "com.vbrajon.drive.MEMORY_NEXT" } // the switch: the next of today's photos
     override fun onUpdate(ctx: Context, mgr: AppWidgetManager, ids: IntArray) = Memories.render(ctx, mgr, ids)
+    override fun onReceive(ctx: Context, intent: Intent) { if (intent.action == NEXT) Memories.skip(ctx) else super.onReceive(ctx, intent) }
 }

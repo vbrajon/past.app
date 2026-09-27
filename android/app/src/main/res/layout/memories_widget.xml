@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Memories.render fills it: the day's photo, its words over a shade. -->
+<!-- Memories.render fills it: the day's photo, its words over a shade, the switch to the next in the corner. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/memories_root"
     android:layout_width="match_parent"
@@ -19,6 +19,14 @@
         android:scaleType="fitXY"
         android:src="@drawable/memories_shade"
         android:importantForAccessibility="no" />
+    <ImageView
+        android:id="@+id/memories_next"
+        android:layout_width="32dp"
+        android:layout_height="32dp"
+        android:layout_gravity="top|end"
+        android:layout_margin="8dp"
+        android:src="@drawable/memories_next"
+        android:contentDescription="Next memory" />
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

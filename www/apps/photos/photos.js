@@ -523,10 +523,10 @@ function memoriesRowsOf() {
 }
 setInterval(() => { if (backfillBusy || thumbsFetching()) repaintSettings() }, 2000)
 let counting = false
-// Metadata predicates: "2013", "june 2013", "2013-06", "sep 26" (that day in every year: a memory's link), "redmi",
-// "video", "italy", "monterosso al mare", "IMG_2193", "favourites", "partner", "anna", a word of a caption — pure local
-// filter on index fields (t, cam, lens, place, by, name, kind, and a Takeout's fav, from, people, desc, title), instant,
-// works without the model.
+// Metadata predicates: "2013", "june 2013", "2013-06", "sep 26" (that day in every year), "sep 26 2021" (a memory),
+// "redmi", "video", "italy", "monterosso al mare", "IMG_2193", "favourites", "partner", "anna", a word of a caption —
+// pure local filter on index fields (t, cam, lens, place, by, name, kind, and a Takeout's fav, from, people, desc,
+// title), instant, works without the model.
 // Unrecognized tokens hand the query to the vector search untouched.
 // A filename token has to start the name or be one of its segments: "vacation.jpg" is no hit
 // for "cat" — that one is the model's job.
