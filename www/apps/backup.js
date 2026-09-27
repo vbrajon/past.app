@@ -93,20 +93,22 @@ const doFreeup = (auto = false) => exclusive(async () => {
 })
 
 // Phones, unattended while the app is open and visible: back up new media every AUTO_MS
-// (silent), free media older than LOCAL_RETENTION once a month — iOS and Android confirm
-// every deletion batch with a system dialog, so one batch a month is the cheapest honest
-// cadence. A WebView never runs in the background; the shells' refresh tasks call syncTick.
+// (silent), free media older than LOCAL_RETENTION every FREEUP of this device's choice — weekly, monthly
+// (the default) or never: iOS and Android confirm every deletion batch with a system dialog, so a batch a
+// month is the cheapest honest cadence. A WebView never runs in the background; the shells' refresh tasks call syncTick.
 const LOCAL_RETENTION = 30 * 864e5
 const AUTO_MS = 6 * 3600e3
+const FREEUP = { off: 0, week: 7 * 864e5, month: 30 * 864e5 }
+const freeupEvery = () => (Object.hasOwn(FREEUP, localStorage.driveFreeup ?? "") ? localStorage.driveFreeup : "month")
 let autoAt = 0
 async function autoMedia() {
   if (showcase || !drive.hasPhotos() || !drive.mk || mediaBusy || document.hidden || Date.now() - autoAt < AUTO_MS) return
   autoAt = Date.now()
   await doBackup(true)
-  const month = new Date().toISOString().slice(0, 7)
-  if (localStorage.driveFreedAt === month) return
+  const every = FREEUP[freeupEvery()]
+  if (!every || Date.now() - (Date.parse(localStorage.driveFreedAt ?? "") || 0) < every) return
   await doFreeup(true)
-  try { localStorage.driveFreedAt = month } catch {}
+  try { localStorage.driveFreedAt = new Date().toISOString() } catch {}
 }
 
 let bgOn = true // shells: unattended backup/index/replica allowed (the key in the enclave keychain)
@@ -123,12 +125,16 @@ register("backup", {
     ] }] : []),
     { title: "Advanced", rows: [
       ...(drive.hasFiles() ? [{ name: "Background backup", meta: bgOn ? "On · charger, app closed" : "Off · app open only", act: "background", label: bgOn ? "Turn off" : "Turn on" }] : []),
-      ...(drive.hasPhotos() ? [{ name: "Free up frequency", meta: "Monthly · photos older than 30 days" }] : []),
+      ...(drive.hasPhotos() ? [{
+        name: "Free up frequency", meta: freeupEvery() === "off" ? "Off · the Free up button only" : "Photos older than 30 days leave the phone",
+        choices: [["off", "Off"], ["week", "Weekly"], ["month", "Monthly"]].map(([k, label]) => ({ label, act: `freeup-${k}`, on: freeupEvery() === k })),
+      }] : []),
     ] },
   ],
   act(act) {
     if (act === "backup") { doBackup(); return true }
     if (act === "freeup") { doFreeup(); return true }
+    if (act.startsWith("freeup-")) { try { localStorage.driveFreeup = act.slice(7) } catch {} painted.app = ""; render(); return true }
     // Shells: on = the key sits in the enclave keychain for backup, index and the Files replica to run unattended;
     // off = Face ID is the only way to it, nothing runs without the app open. Republish so the toggle lands now.
     if (act === "background") {
