@@ -75,7 +75,7 @@ async function browser() {
     return {
       ev, until,
       dialog: () => { const w = Promise.withResolvers<Dialog>(); dialogs.set(sessionId, [...(dialogs.get(sessionId) ?? []), w]); return w.promise },
-      open: (path = "/") => send("Page.navigate", { url: `http://localhost:${port}${path}` }, sessionId).then(() => until("!!document.querySelector('.lock, .q-row')")),
+      open: (path = "/") => send("Page.navigate", { url: `http://localhost:${port}${path}` }, sessionId).then(() => until("!!document.querySelector('.lock, .q-row, .photos')")),
       reload: () => send("Page.reload", {}, sessionId),
       // Runs in every document this tab opens, before the page's own scripts: what a paint showed on the way.
       onNewDocument: (source: string) => send("Page.addScriptToEvaluateOnNewDocument", { source }, sessionId),
@@ -235,21 +235,27 @@ test.skipIf(!CHROME)("photos: the star journals fav on every entry of the object
 }, 90_000)
 
 // A memory's link, as the shells' widget and notification open it (ios/Shared/MemoriesPlan.swift, android Memories.kt):
-// /photos?q=<month> <day> searches that day in every year, and the query leaves the URL. Another day is none of this one.
+// /photos?q=<month> <day> <year> searches the photo's own day, and the query leaves the URL; without the year it is that
+// day in every year. Another day, or another year, is none of this one.
 // Into a page already open, the shell routes it in place (driveOpen): the same document, the search on its day; a link
 // with anything more than q, or to another drive, is left to the shell to load.
-test.skipIf(!CHROME)("photos: a memory's link opens the search on its day in every year, and leaves the URL; an open page routes it in place", async () => {
+test.skipIf(!CHROME)("photos: a memory's link opens the search on its day, and leaves the URL; an open page routes it in place", async () => {
   const a = await firstDevice(await serve())
   await a.pick(await picture(a, "today.jpg"))
   expect(await a.until(`${record("today.jpg")}.then((e) => !!e?.tk)`)).toBe(true)
   const day = (ms: number) => a.ev<string>(`(() => { const d = new Date(${ms}); return d.toLocaleString("en-US", { month: "short" }).toLowerCase() + " " + d.getDate() })()`) // the page's clock: bun test runs in UTC
+  const year = new Date().getFullYear()
   const hits = "document.querySelectorAll('#seekpane .th[data-act=photo]').length"
-  await a.open(`/photos?q=${encodeURIComponent(await day(Date.now()))}`)
+  await a.open(`/photos?q=${encodeURIComponent(`${await day(Date.now())} ${year}`)}`)
   expect(await a.until(`${hits} === 1`)).toBe(true)
   expect(await a.ev("location.pathname + location.search")).toBe("/photos")
-  await a.open(`/photos?q=${encodeURIComponent(await day(Date.now() + 864e5))}`)
-  expect(await a.until("!!document.querySelector('#seekpane .seek-note')")).toBe(true)
-  expect(await a.ev(hits)).toBe(0)
+  await a.open(`/photos?q=${encodeURIComponent(await day(Date.now()))}`)
+  expect(await a.until(`${hits} === 1`)).toBe(true)
+  for (const q of [await day(Date.now() + 864e5), `${await day(Date.now())} ${year - 1}`]) {
+    await a.open(`/photos?q=${encodeURIComponent(q)}`)
+    expect(await a.until("!!document.querySelector('#seekpane .seek-note')")).toBe(true)
+    expect(await a.ev(hits)).toBe(0)
+  }
 
   await a.ev("import('/app.js').then((m) => { window.__samePage = true; m.dispatch({ type: 'go', app: 'files', path: '/' }); return 1 })")
   const route = (href: string) => a.ev<boolean>(`window.driveOpen(${JSON.stringify(href)})`)

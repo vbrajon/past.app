@@ -1,8 +1,10 @@
+import AppIntents
 import SwiftUI
 import WidgetKit
 
 /// Memories on the Home and Lock Screens: the day's photos from MemoriesPlan (planned by the app, Drive/Memories.swift),
-/// a new one every three hours. Reads files only: no key, no network, a JPEG at a time within the widget's 30 MB.
+/// a new one every three hours, or at once with the switch in the corner. Reads files only: no key, no network, a JPEG
+/// at a time within the widget's 30 MB.
 @main
 struct MemoriesBundle: WidgetBundle {
     var body: some Widget { MemoriesWidget() }
@@ -12,24 +14,36 @@ struct MemoriesWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "memories", provider: Provider()) { MemoryView(entry: $0) }
             .configurationDisplayName("Memories")
-            .description("A photo from this day in past years.")
+            .description("Photos of this month in past years, this day's first.")
             .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryRectangular])
             .contentMarginsDisabled()
     }
 }
 
+/// The switch: the next of the day's photos, here and for the rest of the day. Runs in the widget's process;
+/// WidgetKit reloads the timeline once it returns.
+struct NextMemory: AppIntent {
+    static let title: LocalizedStringResource = "Next memory"
+    static let isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        MemoriesPlan.skip(MemoriesPlan.dayKey.string(from: Date()))
+        return .result()
+    }
+}
+
 struct MemoryEntry: TimelineEntry {
     let date: Date
-    let day: MemoriesPlan.Day?
+    let day: String
     let photo: MemoriesPlan.Photo?
     let link: URL?
     let planned: Bool // a plan exists: memories are on
+    let more: Bool // the day has another photo to switch to
 }
 
 struct Provider: TimelineProvider {
     static let step: TimeInterval = 3 * 3600
 
-    func placeholder(in context: Context) -> MemoryEntry { MemoryEntry(date: Date(), day: nil, photo: nil, link: nil, planned: true) }
+    func placeholder(in context: Context) -> MemoryEntry { MemoryEntry(date: Date(), day: "", photo: nil, link: nil, planned: true, more: false) }
     func getSnapshot(in context: Context, completion: @escaping (MemoryEntry) -> Void) { completion(entries(MemoriesPlan.load(), from: Date(), count: 1)[0]) }
     /// Today and tomorrow, one entry per three hours; then WidgetKit asks again (the plan holds 30 days).
     func getTimeline(in context: Context, completion: @escaping (Timeline<MemoryEntry>) -> Void) {
@@ -44,9 +58,10 @@ struct Provider: TimelineProvider {
         return (0..<count).map { i in
             let slot = first + i
             let date = i == 0 ? now : day0.addingTimeInterval(TimeInterval(slot) * Self.step)
-            let day = plan?.day(for: date)
-            let photo = day.map { $0.photos[(slot % 8) % $0.photos.count] }
-            return MemoryEntry(date: date, day: day, photo: photo, link: photo.flatMap { day?.link(plan!.origin, $0) }, planned: plan != nil)
+            let key = MemoriesPlan.dayKey.string(from: date)
+            let photos = plan?.day(for: date)?.photos ?? []
+            let photo = photos.isEmpty ? nil : photos[(slot % 8 + MemoriesPlan.skipped(key)) % photos.count]
+            return MemoryEntry(date: date, day: key, photo: photo, link: photo.flatMap { $0.link(plan!.origin) }, planned: plan != nil, more: photos.count > 1)
         }
     }
 }
@@ -55,10 +70,8 @@ struct MemoryView: View {
     @Environment(\.widgetFamily) private var family
     let entry: MemoryEntry
 
-    private var title: String { entry.photo.flatMap { entry.day?.title($0) } ?? "Memories" }
-    private var subtitle: String {
-        entry.photo.flatMap { entry.day?.subtitle($0) } ?? (entry.planned ? "None today" : "Turn on in Settings › Photos")
-    }
+    private var title: String { entry.photo?.title(on: entry.day) ?? "Memories" }
+    private var subtitle: String { entry.photo?.subtitle ?? (entry.planned ? "None this month" : "Turn on in Settings › Photos") }
 
     var body: some View {
         Group {
@@ -81,6 +94,16 @@ struct MemoryView: View {
                     }
                     .foregroundStyle(.white)
                     .padding(14)
+                }
+                .overlay(alignment: .topTrailing) {
+                    if entry.more {
+                        Button(intent: NextMemory()) {
+                            Image(systemName: "arrow.trianglehead.2.clockwise").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                                .frame(width: 30, height: 30).background(.black.opacity(0.35), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(8)
+                    }
                 }
                 .containerBackground(Color(white: 0.11), for: .widget)
             }
