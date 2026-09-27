@@ -494,7 +494,6 @@ test("offline put queues; flush uploads objects before records, in key order", a
     drive._pauseUntil = Date.now() + 60_000
     const k = await drive.put("/o/abc", new Uint8Array([1, 2, 3]))
     const j1 = await drive.journal({ op: "put", id: "abc", o: "abc", path: "/a", k })
-    await new Promise((r) => setTimeout(r, 2))
     const j2 = await drive.journal({ op: "rm", id: "abc" })
     expect(await drive.queue.size()).toBe(3)
     expect(puts).toEqual([])
@@ -508,6 +507,19 @@ test("offline put queues; flush uploads objects before records, in key order", a
     delete globalThis.caches
     drive.lock()
   }
+})
+
+// The replay applies records in key order, and a meta replaces its fields whole: records this page writes in one
+// millisecond must sort as they were written, or the earlier undoes the later (two twins' `aka` lost one name).
+test("journal keys sort in write order, many in one millisecond", async () => {
+  const put = drive.put, now = Date.now
+  drive.put = async () => {}
+  Date.now = () => 1_790_000_000_000
+  try {
+    const keys = []
+    for (let i = 0; i < 50; i++) keys.push(await drive.journal({ op: "meta", m: {} }))
+    expect(keys.toSorted()).toEqual(keys)
+  } finally { drive.put = put; Date.now = now }
 })
 
 // No Cache API (Bun, a private window): nothing can wait, so the write's own failure is the error, not "offline".
