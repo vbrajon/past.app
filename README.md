@@ -65,7 +65,6 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - **HOST** - The DO keeps what changes: passkeys, recovery, enrolment, shares, writes.
 - **HOST** - The worker answers what repeats: pages, `/ls`, `/sign` in batches of 512 and `/o`.
 - **SITE** - AGPL-3.0: anyone self-hosts; a hosted fork publishes its changes. The name and the logo are not licensed.
-- **SITE** - Pull requests are collaborators only; joining means agreeing to the CLA in an issue comment. Contributors keep their code; the maintainer can relicense.
 
 ## Options
 
