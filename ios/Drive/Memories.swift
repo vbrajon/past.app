@@ -18,6 +18,9 @@ enum Memories {
     static let perDay = 6 // photos a day: the widget turns through them, every three hours or at a tap of its switch
     static let sharpDays = (always: 2, charging: 7) // days whose photos come from their originals too: today and tomorrow on every run, a week on the charger
     private static let still = try! NSRegularExpression(pattern: "\\.(jpe?g|heic|heif|webp|tiff?)$", options: .caseInsensitive) // no PNG: a phone's PNG is a screenshot
+    private static let image = try! NSRegularExpression(pattern: "\\.(jpe?g|png|gif|webp|heic|heif|tiff?|bmp)$", options: .caseInsensitive) // app.js IMAGE and VIDEO: what the gallery counts
+    private static let video = try! NSRegularExpression(pattern: "\\.(mov|mp4|m4v|avi)$", options: .caseInsensitive)
+    private static func matches(_ re: NSRegularExpression, _ s: String) -> Bool { re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
     private static let lock = NSLock()
     private static var running = false
     private static let defaults = UserDefaults.standard
@@ -97,24 +100,36 @@ enum Memories {
         try? fm.createDirectory(at: MemoriesPlan.dir, withIntermediateDirectories: true)
         let cal = Calendar.current
 
-        // The gallery's stills by month, one per object (an album's copy is the same photo), and how many each day holds.
-        // The date is the gallery's: `t` taken, else `mtime`, which a camera-roll backup and an import set to it too.
-        var byMonth: [Int: [Shot]] = [:], perDate: [String: Int] = [:]
+        // How many photos each day holds, counted as the gallery's search for it will show them (photos.js mediaOf,
+        // metaHits): every image and video under /photos, a Live Photo's clip folded into its still, dated by `t`
+        // taken else `mtime` (a camera-roll backup and an import set it to the taken time too).
+        let entries = (ses["entries"] as? [String: Any] ?? [:]).values.compactMap { $0 as? [String: Any] }
+        let dated = { (e: [String: Any]) -> DateComponents? in
+            guard let t = ((e["t"] as? NSNumber)?.doubleValue).flatMap({ $0 > 0 ? $0 : nil }) ?? (e["mtime"] as? NSNumber)?.doubleValue, t > 0 else { return nil }
+            return cal.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: t / 1000))
+        }
+        let base = { (path: String) in (path.range(of: "\\.[^./]+$", options: .regularExpression).map { String(path[..<$0.lowerBound]) } ?? path).lowercased() }
+        let inGallery = { (path: String) in path.range(of: "^/photos/", options: [.regularExpression, .caseInsensitive]) != nil }
+        let stills = Set(entries.compactMap { e in (e["path"] as? String).flatMap { inGallery($0) && Self.matches(Self.image, $0) ? base($0) : nil } })
+        var perDate: [String: Int] = [:]
+        for e in entries {
+            guard let path = e["path"] as? String, inGallery(path), Self.matches(Self.image, path) || Self.matches(Self.video, path) && !stills.contains(base(path)),
+                  let c = dated(e), let y = c.year, let m = c.month, let d = c.day else { continue }
+            perDate[String(format: "%04d-%02d-%02d", y, m, d), default: 0] += 1
+        }
+
+        // The candidates: the gallery's stills by month, one per object (an album's copy is the same photo), no
+        // screenshot, no PNG, nothing under `tiny`.
+        var byMonth: [Int: [Shot]] = [:]
         var seen = Set<String>()
-        for raw in (ses["entries"] as? [String: Any] ?? [:]).values {
-            guard let e = raw as? [String: Any], let path = e["path"] as? String, let o = e["o"] as? String,
-                  path.range(of: "^/photos/", options: [.regularExpression, .caseInsensitive]) != nil,
-                  let name = path.split(separator: "/").last.map(String.init),
-                  still.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil,
+        for e in entries {
+            guard let path = e["path"] as? String, let o = e["o"] as? String, inGallery(path),
+                  let name = path.split(separator: "/").last.map(String.init), Self.matches(still, name),
                   name.range(of: "screenshot|screen shot", options: [.regularExpression, .caseInsensitive]) == nil,
-                  let ms = ((e["t"] ?? e["mtime"]) as? NSNumber)?.doubleValue, ms > 0, seen.insert(o).inserted else { continue }
+                  let c = dated(e), let y = c.year, let m = c.month, let d = c.day, seen.insert(o).inserted else { continue }
             let size = (e["size"] as? NSNumber)?.intValue ?? 0
             if size > 0 && size < tiny { continue }
-            let c = cal.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: ms / 1000))
-            guard let y = c.year, let m = c.month, let d = c.day else { continue }
-            let s = Shot(o: o, y: y, m: m, d: d, size: size, fav: e["fav"] as? Bool == true, people: !((e["people"] as? [Any])?.isEmpty ?? true))
-            byMonth[m, default: []].append(s)
-            perDate[s.taken, default: 0] += 1
+            byMonth[m, default: []].append(Shot(o: o, y: y, m: m, d: d, size: size, fav: e["fav"] as? Bool == true, people: !((e["people"] as? [Any])?.isEmpty ?? true)))
         }
 
         // Each day's candidates, in the order the widget shows them: the month's photos of earlier years in a weighted
