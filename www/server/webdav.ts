@@ -84,17 +84,19 @@ export function webdavStore(opts: {
           const dir = queue.pop()!
           if (seen.has(dir)) continue
           seen.add(dir)
-          const { files, dirs } = await step(dir, prefix, target)
+          const { files, dirs } = await step(dir, prefix, target, false)
           out.push(...files)
           queue.push(...dirs)
         }
         return out
       })
     },
-    step: (dir) => gate(() => step(dir, "", dir)),
+    // The measure's walk: every directory, dot ones too — parts under `o/.p/` are bytes on the box.
+    step: (dir) => gate(() => step(dir, "", dir, true)),
   }
-  // One directory, Depth 1: its files, and the directories under it for the caller to walk.
-  async function step(dir: string, prefix: string, target: string): Promise<{ files: Entry[]; dirs: string[] }> {
+  // One directory, Depth 1: its files, and the directories under it for the caller to walk. A listing skips
+  // dot directories (`o/.p/`, `.auth/`): nothing in them is a drive path, and one PROPFIND per part folder would be thousands.
+  async function step(dir: string, prefix: string, target: string, hidden: boolean): Promise<{ files: Entry[]; dirs: string[] }> {
     const files: Entry[] = [], dirs: string[] = []
     const r = await fetch(dir ? href(dir) : base, {
       method: "PROPFIND",
@@ -110,7 +112,7 @@ export function webdavStore(opts: {
       const path = relKey(raw)
       if (!path || path === dir) continue
       if (prefix && path !== target && !path.startsWith(prefix)) continue
-      if (/<[\w.-]*:?collection\b/i.test(block)) { if (!path.split("/").pop()!.startsWith(".")) dirs.push(path); continue } // a dot directory (o/.p/, .auth/) is hidden from every listing: never walked, one PROPFIND per part folder would be thousands
+      if (/<[\w.-]*:?collection\b/i.test(block)) { if (hidden || !path.split("/").pop()!.startsWith(".")) dirs.push(path); continue }
       files.push({
         key: path,
         size: Number(block.match(/<[\w.-]*:?getcontentlength[^>]*>([^<]+)/i)?.[1] ?? 0),

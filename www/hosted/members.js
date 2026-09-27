@@ -2,7 +2,7 @@
 // the household — who is on the plan, which invitation links are out — invites, removes,
 // opens Stripe's billing portal. A member sees who pays. A page behind Settings; served from
 // the worker bundle, and the routes it calls (`members`, `invite`, `billing`) are the worker's too, never the core's.
-import { contributions, dispatch, esc, painted, register, render, state } from "./app.js"
+import { contributions, dispatch, esc, owned, painted, register, render, state } from "./app.js"
 import { BASE, drive } from "./drive.js"
 
 const DAY = 86400e3
@@ -15,36 +15,50 @@ async function api(path, method = "GET") {
   return j
 }
 
-// The page paints what it has, then again when the worker has answered.
+// The page paints what it has, then again when the worker has answered. While a drive is being walked it asks
+// again every 2 s, so the figure lands on the page the user is looking at.
 let household = null // { data } | { error }
+let poll = 0
 const onPage = () => state.app === "settings" && state.path === "/members"
 const home = () => state.app === "files" && state.path === "/"
+const drives = () => { const d = household?.data; return !d ? [] : d.members ?? [{ handle: BASE.slice(1), usage: d.usage }] }
 // `fresh`: the user asked to measure — every drive of the household is walked now.
 function load(fresh = false) {
-  if (!fresh) household = null
-  api(fresh ? "members?fresh=1" : "members").then((data) => { household = { data } }, (e) => { household = { error: e.message } }).then(() => { if (onPage() || home()) { painted.app = ""; render() } })
+  clearTimeout(poll)
+  api(fresh ? "members?fresh=1" : "members").then((data) => { household = { data } }, (e) => { household = { error: e.message } }).then(() => {
+    if (onPage() && drives().some((m) => m.usage?.measuring)) poll = setTimeout(load, 2000)
+    if (onPage() || home()) { painted.app = ""; render() }
+  })
 }
 const TB = 2 ** 40
 const INCLUDED = TB
-// The gauge: the household's bytes against what is included, one segment per drive, this one bright. A member sees
-// their own drive alone (the worker tells them nothing else). Under it, what the apps report (the backup's last pass).
+// The gauge: the drive's files and bytes against the terabyte included — the track fades out on the right past
+// where a full terabyte ends: more is a price, not a wall — one segment per drive, this one bright. A member sees
+// their own drive alone (the worker tells them nothing else). What the apps still owe (the camera roll, the synced
+// folders) follows on the same line, each a tap that starts the work.
+const FULL = 0.7 // the terabyte ends where the fade starts: nothing of a drive's bytes dissolves
 function gauge() {
   if (!household?.data) { if (!household) load(); return "" }
-  const d = household.data
-  const drives = d.members ?? [{ handle: BASE.slice(1), usage: d.usage }]
-  const total = drives.reduce((n, m) => n + (m.usage?.bytes ?? 0), 0)
+  const all = drives()
+  const total = all.reduce((n, m) => n + (m.usage?.bytes ?? 0), 0)
   const me = BASE.slice(1)
   // This drive first, so the bar starts bright; the others follow at a lower opacity, 2 px apart.
-  const segs = drives.filter((m) => m.usage?.bytes).sort((a, b) => (b.handle === me) - (a.handle === me)).map((m) => `<i style="width:${(100 * m.usage.bytes / Math.max(total, INCLUDED)).toFixed(2)}%" class="${m.handle === me ? "me" : ""}" title="${esc(m.handle)} · ${size(m.usage.bytes)}"></i>`).join("")
-  const line = `${size(total)} of ${size(INCLUDED)}${drives.length > 1 ? ` · ${drives.length} drives` : ""}${total > INCLUDED ? ` · ${size(total - INCLUDED)} over, $4 a month per TB` : ""}`
-  const bk = contributions("status").join(" · ")
-  return `<div class="gauge"><div class="track">${segs}</div><div class="meta">${line}${bk ? ` · ${bk}` : ""}</div></div>`
+  const segs = all.filter((m) => m.usage?.bytes).sort((a, b) => (b.handle === me) - (a.handle === me)).map((m) => `<i style="width:${(100 * FULL * m.usage.bytes / Math.max(total, INCLUDED)).toFixed(2)}%" class="${m.handle === me ? "me" : ""}" title="${esc(m.handle)} · ${size(m.usage.bytes)}"></i>`).join("")
+  const line = `${Object.keys(owned).length.toLocaleString()} files · ${size(total)} stored of 1 TB${all.length > 1 ? ` · ${all.length} drives` : ""}${total > INCLUDED ? ` · ${size(total - INCLUDED)} over, $4 a month per TB` : ""}`
+  const owed = contributions("status").filter(Boolean).map((s) => ` · <button class="link" data-act="${esc(s.act)}">${esc(s.text)}</button>`).join("")
+  return `<div class="gauge"><div class="track">${segs}</div><div class="meta">${line}${owed}</div></div>`
 }
 
+// What the box holds — sealed bytes, thumbs, journal — not the drive's file count: Settings › Drive says that.
+function measured(u) {
+  if (!u) return "Not measured yet"
+  if (u.measuring) return `Measuring…${u.at ? ` · ${size(u.bytes)} on ${new Date(u.at).toLocaleDateString()}` : ""}`
+  return `${size(u.bytes)} · measured ${new Date(u.at).toLocaleDateString()}`
+}
 function row(m) {
   const me = m.handle === BASE.slice(1)
   return `<div class="row"><div class="body"><div class="name">${esc(m.handle)}${me ? " · you" : ""}</div>
-      <div class="meta">${m.usage ? `${size(m.usage.bytes)} · ${m.usage.files.toLocaleString()} files · ${new Date(m.usage.at).toLocaleDateString()}` : "Not measured yet"}${m.claimed ? "" : " · not unlocked yet"}</div></div>
+      <div class="meta">${measured(m.usage)}${m.claimed ? "" : " · not unlocked yet"}</div></div>
     ${me ? "" : `<button class="alt" data-act="member-remove" data-handle="${esc(m.handle)}">Remove</button>`}</div>`
 }
 function link(i) {
@@ -59,7 +73,7 @@ function html() {
   if (household.error) return note(esc(household.error))
   const d = household.data
   if (d.payer) return `${note(`${esc(d.payer)} pays. Storage counts together; each drive stays its owner's.`)}
-    <div class="section"><h2>Your drive</h2><div class="row"><div class="body"><div class="name">${esc(BASE.slice(1))}</div><div class="meta">${d.usage ? `${size(d.usage.bytes)} · ${d.usage.files.toLocaleString()} files · ${new Date(d.usage.at).toLocaleDateString()}` : "Not measured yet"}</div></div><button class="alt" data-act="measure">Measure</button></div></div>`
+    <div class="section"><h2>Your drive</h2><div class="row"><div class="body"><div class="name">${esc(BASE.slice(1))}</div><div class="meta">${measured(d.usage)}</div></div><button class="alt" data-act="measure">Measure</button></div></div>`
   const total = d.members.reduce((n, m) => n + (m.usage?.bytes ?? 0), 0)
   const gone = d.ended ? new Date(d.ended + 14 * DAY).toLocaleDateString(undefined, { dateStyle: "long" }) : ""
   return `${gone ? note(`<b>Subscription ended.</b> Read-only; deleted on ${gone}. Download what you keep.`) : ""}
@@ -71,7 +85,7 @@ register("members", {
   pages: () => (drive.token && !drive.link ? { members: { title: "Members", meta: () => "Plan, invitations, billing", open: load, html } } : {}),
   footer: () => (drive.token && !drive.link ? gauge() : ""),
   act(act, el) {
-    if (act === "measure") { dispatch({ type: "busy", text: "Measuring…" }); load(true); setTimeout(() => dispatch({ type: "busy", text: "" }), 1500); return true }
+    if (act === "measure") { load(true); return true }
     if (act === "invite") { api("invite", "POST").then(load, (e) => alert(e.message)); return true }
     if (act === "member-remove") {
       const h = el.dataset.handle

@@ -72,7 +72,7 @@ const env = {
     adopt: async (p: string) => { at(h).payer = p },
     joined: async (t: string, m: string) => { at(h).invites[t] = { at: at(h).invites[t]?.at ?? Date.now(), handle: m }; at(h).members.push(m) },
     drop: async (m: string) => { at(h).members = at(h).members.filter((x) => x !== m); for (const [t, i] of Object.entries(at(h).invites)) if (i.handle === m) delete at(h).invites[t] },
-    usage: async () => ({ bytes: at(h).usage, files: 1, at: 1 }),
+    usage: async () => ({ bytes: at(h).usage, objects: 1, at: 1 }),
     route: async () => (at(h).placed ? { placement: { url: "https://x", user: "u", pass: "p" }, capKey: "AA" } : null),
   }) } as never,
 }
@@ -111,7 +111,7 @@ test("welcome: the paid session is the ticket; the handle is checked where Hetzn
 test("household: the owner invites, a link makes one member with its own drive and remembers who pays, remove drops both; members cannot invite", async () => {
   expect((await go("/pam/members")).status).toBe(401)
   dos.pam!.owner = true
-  expect(await (await go("/pam/members", { headers: owner })).json()).toEqual({ plan: true, ended: null, members: [{ handle: "pam", usage: { bytes: 0, files: 1, at: 1 }, claimed: true }], invites: [] })
+  expect(await (await go("/pam/members", { headers: owner })).json()).toEqual({ plan: true, ended: null, members: [{ handle: "pam", usage: { bytes: 0, objects: 1, at: 1 }, claimed: true }], invites: [] })
   const inv = await (await go("/pam/invite", { method: "POST", headers: owner })).json() as { url: string }
   expect(inv.url).toMatch(/^https:\/\/past\.app\/join\/pam\?invite=[\w-]{32}$/)
   expect((await (await go("/pam/members", { headers: owner })).json() as { invites: unknown[] }).invites).toEqual([{ url: inv.url, at: expect.any(Number) }])
@@ -132,7 +132,7 @@ test("household: the owner invites, a link makes one member with its own drive a
 
   // The member's side: who pays and how full the household is, no inviting from there.
   dos.kid!.owner = true
-  expect(await (await go("/kid/members", { headers: owner })).json()).toEqual({ payer: "pam", usage: { bytes: 0, files: 1, at: 1 } })
+  expect(await (await go("/kid/members", { headers: owner })).json()).toEqual({ payer: "pam", usage: { bytes: 0, objects: 1, at: 1 } })
   expect((await go("/kid/invite", { method: "POST", headers: owner })).status).toBe(403)
   expect((await go("/kid/billing", { method: "POST", headers: owner })).status).toBe(403)
 
