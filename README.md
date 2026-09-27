@@ -6,11 +6,11 @@ Pitch: Your files, safe, synced on every device. Camera roll uploads, folder bac
 
 Features: Storage, Encryption, Sync, Mount, Apps
 
-Pieces: authorizer (`www/server/`, run by `past serve`), hosting layer (`www/hosted/`), CLI (`www/cli/`), client (`www/drive.js`), file explorer + app registry (`www/app.js`), apps (`www/apps/`: media, photos, backup, folders, history, import, transfer, settings — each deletable; an app with libraries of its own is a folder), design (`www/design/`: deck, boards, marketing, tools), iOS/Android shells.
+Pieces: authorizer (`www/server/`), hosting layer (`www/hosted/`), CLI (`www/cli/`), client (`www/drive.js`), file explorer core (`www/app.js`), apps (`www/apps/`: media, photos, backup, folders, history, import, transfer, settings — each deletable; an app with libraries of its own is a folder), design (`www/design/`), iOS/Android shells.
 
 Products: Past Drive, Past Photos, Past Copy / Past Voice, Past Launcher
 
-Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immich
+Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immich, PolarSteps
 
 ## Roadmap
 
@@ -35,17 +35,20 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - [x] **APPS-04** - Vector search, for photos & videos
 - [ ] **APPS-05** - OCR, audio transcripts, summaries
 - [ ] **APPS-06** - Photo layer, object & people recognition
+- [ ] **APPS-07** - Photo map, polarsteps
+- [ ] **APPS-08** - Mobile notifications & widgets
 - --- HOST ---
 - [x] **HOST-01** - Storage Box, worker, DO
 - [x] **HOST-02** - Accounts, handles, claim links
 - [x] **HOST-03** - Signup, billing, household invites
-- [ ] **HOST-04** - Automatic storage growth
-- [ ] **HOST-05** - App Store, Play Store, CLI, Version Updater
+- [ ] **HOST-04** - App Store, Play Store, CLI, Version Updater
+- [ ] **HOST-05** - Bot - Automatic storage growth
 - --- SITE ---
 - [x] **SITE-01** - Landing page, pricing, demo
 - [x] **SITE-02** - Ideas, Bugs, Votes
 - [ ] **SITE-03** - Company, Legal, Terms; licence AGPL-3.0
-- [ ] **SITE-04** - Marketing
+- [ ] **SITE-04** - Marketing, Branding
+- [ ] **SITE-05** - Analytics, Sentry
 
 ## Decisions
 
