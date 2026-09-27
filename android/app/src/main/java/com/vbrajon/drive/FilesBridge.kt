@@ -43,9 +43,22 @@ class FilesBridge(private val act: ExplorerActivity, private val done: (String, 
                     "tempPut" -> { tempPut(p); done(cbId, JSONObject().put("ok", true).toString(), null) }
                     "tempRm" -> { File(act.cacheDir, p.getString("id")).delete(); done(cbId, JSONObject().put("ok", true).toString(), null) }
                     "publishDisk" -> { DiskSession.save(act, p); done(cbId, JSONObject().put("ok", true).toString(), null) }
-                    "sessionForget" -> { DiskSession.forget(act); done(cbId, JSONObject().put("ok", true).toString(), null) }
+                    "sessionForget" -> { DiskSession.forget(act); Memories.clear(act); done(cbId, JSONObject().put("ok", true).toString(), null) }
                     "backgroundGet" -> done(cbId, JSONObject().put("on", DiskSession.background(act)).toString(), null)
-                    "backgroundSet" -> { DiskSession.setBackground(act, p.getBoolean("on")); done(cbId, JSONObject().put("ok", true).toString(), null) }
+                    "backgroundSet" -> { // off: nothing runs unattended — and no memories
+                        DiskSession.setBackground(act, p.getBoolean("on"))
+                        if (!DiskSession.background(act)) Memories.clear(act)
+                        done(cbId, JSONObject().put("ok", true).toString(), null)
+                    }
+                    "memoriesGet" -> done(cbId, Memories.state(act).toString(), null)
+                    "memoriesSet" -> { // Settings › Photos: on or off, and the hour of the day's notification
+                        val on = p.optBoolean("on")
+                        if (on && Build.VERSION.SDK_INT >= 33 && act.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            act.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7)
+                        }
+                        Memories.set(act, on, p.optInt("hour", Memories.hour(act)))
+                        done(cbId, Memories.state(act).toString(), null)
+                    }
                     "bgStart" -> {
                         val i = Intent(act, BackupService::class.java).putExtra("title", p.optString("title", "Backup in progress"))
                         if (Build.VERSION.SDK_INT >= 26) act.startForegroundService(i) else act.startService(i)

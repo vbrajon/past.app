@@ -1679,6 +1679,17 @@ addEventListener("popstate", () => {
   if (urlApp().startsWith("s/")) return
   dispatch({ type: "go", app: routeApp(), path: routePath() })
 })
+// A shell's own link into this drive — a memory's widget or notification, `/photos?q=…` — routed in place, as a back
+// button would: a load keeps the old page in memory beside the new one (WebKit's page cache) and a phone's WebContent
+// has no room for two drives; it would also unlock again. Anything else (another drive, a claim link) the shell loads.
+window.driveOpen = (href) => {
+  const u = new URL(href, location.href)
+  if (state.session !== "unlocked" || u.origin !== location.origin || !`${u.pathname}/`.startsWith(`${BASE}/`) || [...u.searchParams.keys()].some((k) => k !== "q")) return false
+  history.pushState(null, "", u.pathname + u.search)
+  dispatch({ type: "go", app: routeApp(), path: routePath() })
+  dispatchEvent(new Event("drive-open")) // the app of that path reads the rest (photos: ?q=)
+  return true
+}
 
 document.getElementById("pick").addEventListener("change", upload)
 

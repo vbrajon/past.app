@@ -36,6 +36,7 @@ enum Index {
             task.expirationHandler = { cancelled = true }
             DispatchQueue.global(qos: .utility).async {
                 let ok = run { cancelled }
+                Memories.plan(sharpen: true) { cancelled } // on the charger: a week of the memories' photos from their originals
                 task.setTaskCompleted(success: ok)
             }
         }

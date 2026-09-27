@@ -506,6 +506,21 @@ let cached = null // Settings › Photos: { here, store, bytes, toMake, makeByte
 // The Photos section of Settings follows the work while it is on screen: a count landed, a pass ended — and every 2 s
 // while thumbs are fetched or made. The screen repaints whole (settings.js keeps its scroll).
 const repaintSettings = () => { if (state.app === "settings" && state.path === "/") { painted.app = ""; render() } }
+// Memories, the shells' "N years ago": off, or on with the hour of the day's notification — one row of choices. A
+// shell only (the row needs the bridge); off while background is off, because the plan needs the key. Asked on each
+// paint, the row follows.
+let memories = null
+const MEMORY_HOURS = [9, 12, 18, 21]
+function memoriesRowsOf() {
+  if (!drive.hasFiles()) return []
+  drive.nativeCall("memoriesGet").then((r) => { if (JSON.stringify(r) !== JSON.stringify(memories)) { memories = r; repaintSettings() } }).catch(() => {})
+  if (!memories) return [{ name: "Memories", meta: "Looking…" }]
+  if (!memories.background) return [{ name: "Memories", meta: "Off · needs Background backup" }]
+  return [{
+    name: "Memories", meta: memories.on ? `A photo from this day, on the home screen · notified at ${memories.hour}:00` : "Off",
+    choices: [{ label: "Off", act: "memories-off", on: !memories.on }, ...MEMORY_HOURS.map((h) => ({ label: `${h}:00`, act: `memories-${h}`, on: memories.on && memories.hour === h }))],
+  }]
+}
 setInterval(() => { if (backfillBusy || thumbsFetching()) repaintSettings() }, 2000)
 let counting = false
 // Metadata predicates: "2013", "june 2013", "2013-06", "sep 26" (that day in every year: a memory's link), "redmi",
@@ -524,16 +539,20 @@ const FROM = { partner: "Partner", phone: "Phone", web: "Web", picasa: "Picasa",
 const wordHit = (text, tok) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).some((w) => w.startsWith(tok))
 function metaHits(query) {
   const ph = gallery()
-  let year = null, month = null, kind = null
+  let year = null, month = null, day = null, kind = null
   const toks = []
+  const nums = [] // 1…31: a day when a month is named, else a word like any other
   for (const tok of query.toLowerCase().split(/\s+/).filter(Boolean)) {
     const ym = tok.match(/^((?:19|20)\d{2})(?:-(\d{1,2}))?$/)
     if (ym) { year = ym[1]; if (ym[2] >= 1 && ym[2] <= 12) month = Number(ym[2]); continue }
     const mi = tok.length >= 3 ? MONTHS.findIndex((m) => m.toLowerCase().startsWith(tok)) : -1
     if (mi >= 0) { month = mi + 1; continue }
     if (KIND[tok]) { kind = KIND[tok]; continue }
+    if (/^([1-9]|[12]\d|3[01])$/.test(tok)) { nums.push(tok); continue }
     toks.push(tok)
   }
+  if (month != null && nums.length === 1) day = Number(nums[0])
+  else toks.push(...nums)
   if (year == null && month == null && kind == null && !toks.length) return null
   const matches = (p, tok) => (p.cam || "").toLowerCase().includes(tok) || (p.lens || "").toLowerCase().includes(tok) || placeOf(p).includes(tok) || (p.by ? deviceName(p.by).toLowerCase().includes(tok) : false) || nameHit(p.name.toLowerCase(), tok)
     || (p.fav === true && /^favou?rites?$/.test(tok)) || FROM[p.from]?.toLowerCase() === tok || (p.people || []).some((n) => wordHit(n, tok)) || (p.desc ? wordHit(p.desc, tok) : false) || (p.title ? nameHit(p.title.toLowerCase(), tok) : false)
@@ -547,6 +566,7 @@ function metaHits(query) {
     if (month != null && mo.m !== month) continue
     for (const p of mo.items) {
       if (kind === "video" ? !p.video : kind === "image" ? p.video : false) continue
+      if (day != null && new Date(p.t || p.mtime || 0).getDate() !== day) continue
       if (!toks.every((tok) => matches(p, tok))) continue
       ids.push(p.id)
     }
@@ -739,8 +759,15 @@ const app = {
   },
   act(act, el) {
     // The index's acts come from Settings as well as the gallery; everything else is the gallery's own.
-    // Memories: the shells' "N years ago" (ios/Drive/Memories.swift, android Memories.kt). On plans now and notifies
-    // once a day; the hour steps 6, 9, 12, 18. Off while background is off: the plan needs the key.
+    // Memories: the shells' "N years ago" (ios/Drive/Memories.swift, android Memories.kt). `memories-off`, or
+    // `memories-<hour>`: on, notified at that hour. On plans now; off takes the plan, the widget and the notifications back.
+    if (act.startsWith("memories-")) {
+      const hour = Number(act.slice(9))
+      memories = { ...memories, on: act !== "memories-off", hour: hour || memories.hour }
+      drive.nativeCall("memoriesSet", memories).then((r) => { memories = r; repaintSettings() }).catch(() => {})
+      painted.app = ""; render()
+      return true
+    }
     if (act === "seek-on") { seekOn(); painted.app = ""; render(); return true }
     if (act === "seek-index-now") { indexNow(); return true }
     if (act === "seek-pause") { seek.pause(true); painted.app = ""; render(); return true }
@@ -922,18 +949,28 @@ const seekReady = import("./seek.js").then((m) => {
       : { name: "Model", meta: `Cold · ${parts}`, act: "seek-warm", label: "Warm up" }
     if (seek.enabled() && !installed) seek.installed().then(installedNow)
     if (!cached) countCached()
-    return { title: "Photos", rows: [library, blurs, thumbs, indexes, model].filter(Boolean) }
+    return { title: "Photos", rows: [library, blurs, thumbs, indexes, model, ...memoriesRowsOf()].filter(Boolean) }
   }
   app.flags = () => ({ seek: seek.enabled() }) // publishDisk: the shells' background tasks honour the opt-in
-  if (state.pq) seekOn() // a ?q= scene (below): the search runs once seek is in
+  if (state.pq && deckScene) seekOn() // a deck's ?q= scene (below): the search runs once seek is in; a memory's link is dates only
   setInterval(kickSeek, 300_000) // pick up freshly minted thumbs; no-op while busy or hidden
   return seek
 }).catch(() => null)
 app.pending = () => thumbActive > 0 || thumbQ.length > 0 // tiles the grid is reading: the warm pass and the index wait
 setInterval(() => { if (state.app === "settings" && cached && (backfillBusy || cached.here < cached.store)) repaintSettings() }, 10_000) // the row follows the work
-// A deck scene of this app (?code=…&scene=photos&q=…, app.js paintScene): the search opens on the query with the drive.
-const scene = new URLSearchParams(location.search)
-if (scene.has("code") && scene.get("scene") === "photos" && scene.has("q")) state.pq = scene.get("q")
+// A deck scene (?code=…&scene=photos&q=…, app.js paintScene) and a memory's link (/photos?q=sep+26): the search opens
+// on the query with the drive — at boot, or when the shell routes a memory into the page already open (`drive-open`,
+// app.js driveOpen). A memory's `q` leaves the URL, so a reload is the gallery again.
+const deckScene = (() => { const p = new URLSearchParams(location.search); return p.has("code") && p.get("scene") === "photos" })()
+function openQuery() {
+  const params = new URLSearchParams(location.search)
+  const q = params.get("q")
+  if (q == null || !(deckScene || state.app === "photos" && state.path === "/")) return null
+  if (!deckScene) { params.delete("q"); history.replaceState(null, "", location.pathname + (params.size ? `?${params}` : "") + location.hash) }
+  return q
+}
+state.pq = openQuery() ?? state.pq
+addEventListener("drive-open", () => { const q = openQuery(); if (q != null) dispatch({ type: "pq", value: q }) })
 register("photos", app)
 // The iOS shell indexes natively (ios/Drive/Index.swift): the iPhone on the charger; the palette can start it now.
 // Progress is polled from the shell; the chunks it writes fold in through the usual sync kicks.

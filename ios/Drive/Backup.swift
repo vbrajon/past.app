@@ -18,6 +18,7 @@ enum Backup {
             task.expirationHandler = { cancelled = true }
             DispatchQueue.global().async {
                 let ok = backupMissing { cancelled }
+                Memories.plan { cancelled } // the run's leftover time tops the memories up
                 task.setTaskCompleted(success: ok)
             }
         }

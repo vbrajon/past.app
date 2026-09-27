@@ -110,12 +110,19 @@ final class FilesHost: NSObject {
                 case "sessionForget":
                     SecItemDelete(Self.sessionQuery() as CFDictionary)
                     DiskSession.forget()
+                    Memories.clear()
                     self.ok(cbId, ["ok": true])
                 case "backgroundGet":
                     self.ok(cbId, ["on": DiskSession.background])
-                case "backgroundSet": // off: nothing runs unattended, Face ID is the only way to the key
+                case "backgroundSet": // off: nothing runs unattended, Face ID is the only way to the key — and no memories
                     DiskSession.background = p["on"] as? Bool ?? true
+                    if !DiskSession.background { Memories.clear() }
                     self.ok(cbId, ["ok": true])
+                case "memoriesGet":
+                    self.ok(cbId, Memories.state)
+                case "memoriesSet": // Settings › Photos: on or off, and the hour of the day's notification
+                    Memories.set(on: p["on"] as? Bool ?? false, hour: p["hour"] as? Int ?? Memories.hour)
+                    self.ok(cbId, Memories.state)
                 case "importPick":
                     DispatchQueue.main.async { self.pickZips(cbId: cbId) }
                 case "importRead":

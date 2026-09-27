@@ -36,7 +36,7 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - [ ] **APPS-05** - OCR, audio transcripts, summaries
 - [ ] **APPS-06** - Photo layer, object & people recognition
 - [ ] **APPS-07** - Photo map, polarsteps
-- [ ] **APPS-08** - Mobile notifications & widgets
+- [x] **APPS-08** - Mobile notifications & widgets
 - --- HOST ---
 - [x] **HOST-01** - Storage Box, worker, DO
 - [x] **HOST-02** - Accounts, handles, claim links
@@ -60,6 +60,7 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - **SYNC** - Takeout is read by range, never downloaded: one click is all Google counts, five per part.
 - **SYNC** - Revocation cannot erase copies already downloaded.
 - **APPS** - Models run on devices, never on the server.
+- **APPS** - Memories are picked on the phone, 30 days ahead: the widget and the notification read plain files, never the key.
 - **HOST** - Hosting stays optional; grow boxes before moving accounts.
 - **HOST** - The DO keeps what changes: passkeys, recovery, enrolment, shares, writes.
 - **HOST** - The worker answers what repeats: pages, `/ls`, `/sign` in batches of 512 and `/o`.
