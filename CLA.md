@@ -2,7 +2,7 @@
 
 Thank you for contributing to Past. This agreement lets the project keep a single owner able to relicense the whole codebase, while you keep every right to your own work.
 
-By commenting `I have read the CLA Document and I hereby sign the CLA` on a pull request, you accept the terms below for that contribution and all future ones.
+Pull requests are open to collaborators only. To become one, open an issue and comment `I have read CLA.md and I agree to it`. That comment is your signature: it covers every contribution you make afterwards. You will then be invited as a collaborator.
 
 ## Definitions
 

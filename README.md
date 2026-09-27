@@ -2,7 +2,7 @@
 
 Files, end-to-end encrypted, synced.
 
-Pitch: Your files, safe, synced on every device. Camera roll uploads, folder back-up, free-up, on native file picker. Unlock with Touch or Face ID. Open-source (AGPL-3.0) and self-hostable. Contributions require signing the [CLA](CLA.md): you keep your rights, the project keeps the ability to relicense.
+Pitch: Your files, safe, synced on every device. Camera roll uploads, folder back-up, free-up, on native file picker. Unlock with Touch or Face ID. Open-source (AGPL-3.0) and self-hostable.
 
 Features: Storage, Encryption, Sync, Mount, Apps
 
@@ -65,7 +65,7 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - **HOST** - The DO keeps what changes: passkeys, recovery, enrolment, shares, writes.
 - **HOST** - The worker answers what repeats: pages, `/ls`, `/sign` in batches of 512 and `/o`.
 - **SITE** - AGPL-3.0: anyone self-hosts; a hosted fork publishes its changes. The name and the logo are not licensed.
-- **SITE** - CLA, non-exclusive: contributors keep their code; the maintainer can relicense without chasing anyone.
+- **SITE** - Pull requests are collaborators only; joining means agreeing to the CLA in an issue comment. Contributors keep their code; the maintainer can relicense.
 
 ## Options
 
