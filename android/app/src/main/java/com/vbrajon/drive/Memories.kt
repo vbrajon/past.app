@@ -44,6 +44,8 @@ object Memories {
     private const val SHARP_DAYS_CHARGING = 7
     private const val JOB_ID = 4
     private const val NOTE_ID = 4
+    private val IMAGE = Regex("\\.(jpe?g|png|gif|webp|heic|heif|tiff?|bmp)$", RegexOption.IGNORE_CASE) // app.js IMAGE and VIDEO: what the gallery counts
+    private val VIDEO = Regex("\\.(mov|mp4|m4v|avi)$", RegexOption.IGNORE_CASE)
     private val STILL = Regex("\\.(jpe?g|heic|heif|webp|tiff?)$", RegexOption.IGNORE_CASE) // no PNG: a phone's PNG is a screenshot
     private val SCREENSHOT = Regex("screenshot|screen shot", RegexOption.IGNORE_CASE)
     private val MONTHS = listOf("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
@@ -116,27 +118,42 @@ object Memories {
         val ses = DiskSession.load(ctx) ?: return false
         val origin = ses.optString("origin").ifEmpty { return false }
         val dir = dir(ctx).apply { mkdirs() }
-        val cal = Calendar.getInstance()
 
-        // The gallery's stills by month, one per object (an album's copy is the same photo), and how many each day holds.
-        // The date is the gallery's: `t` taken, else `mtime`, which a camera-roll backup and an import set to it too.
-        val byMonth = HashMap<Int, MutableList<Shot>>()
+        // How many photos each day holds, counted as the gallery's search for it will show them (photos.js mediaOf,
+        // metaHits): every image and video under /photos, a Live Photo's clip folded into its still, dated by `t`
+        // taken else `mtime` (a camera-roll backup and an import set it to the taken time too).
+        val all = ses.optJSONObject("entries") ?: JSONObject()
+        val entries = all.keys().asSequence().mapNotNull { all.optJSONObject(it) }.toList()
+        fun dated(e: JSONObject): Calendar? {
+            val t = e.optDouble("t").takeIf { it > 0 } ?: e.optDouble("mtime")
+            return if (t > 0) Calendar.getInstance().apply { timeInMillis = t.toLong() } else null
+        }
+        fun base(path: String) = path.replace(Regex("\\.[^./]+$"), "").lowercase()
+        fun inGallery(path: String) = path.startsWith("/photos/", ignoreCase = true)
+        val stills = entries.map { it.optString("path") }.filter { inGallery(it) && IMAGE.containsMatchIn(it) }.map(::base).toHashSet()
         val perDate = HashMap<String, Int>()
+        for (e in entries) {
+            val path = e.optString("path")
+            if (!inGallery(path) || !(IMAGE.containsMatchIn(path) || VIDEO.containsMatchIn(path) && base(path) !in stills)) continue
+            val c = dated(e) ?: continue
+            val key = String.format(Locale.US, "%04d-%02d-%02d", c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH))
+            perDate[key] = (perDate[key] ?: 0) + 1
+        }
+
+        // The candidates: the gallery's stills by month, one per object (an album's copy is the same photo), no
+        // screenshot, no PNG, nothing under TINY.
+        val byMonth = HashMap<Int, MutableList<Shot>>()
         val seen = HashSet<String>()
-        val entries = ses.optJSONObject("entries") ?: JSONObject()
-        for (id in entries.keys()) {
-            val e = entries.optJSONObject(id) ?: continue
+        for (e in entries) {
             val path = e.optString("path")
             val o = e.optString("o")
             val name = path.substringAfterLast('/')
-            if (o.isEmpty() || !path.startsWith("/photos/", ignoreCase = true) || !STILL.containsMatchIn(name) || SCREENSHOT.containsMatchIn(name)) continue
-            val ms = if (e.has("t")) e.optDouble("t") else e.optDouble("mtime")
+            if (o.isEmpty() || !inGallery(path) || !STILL.containsMatchIn(name) || SCREENSHOT.containsMatchIn(name)) continue
             val size = e.optLong("size")
-            if (!(ms > 0) || size in 1 until TINY || !seen.add(o)) continue
-            cal.timeInMillis = ms.toLong()
-            val s = Shot(o, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH), size, e.optBoolean("fav"), (e.optJSONArray("people")?.length() ?: 0) > 0)
+            val c = dated(e) ?: continue
+            if (size in 1 until TINY || !seen.add(o)) continue
+            val s = Shot(o, c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH), size, e.optBoolean("fav"), (e.optJSONArray("people")?.length() ?: 0) > 0)
             byMonth.getOrPut(s.m) { mutableListOf() }.add(s)
-            perDate[s.taken] = (perDate[s.taken] ?: 0) + 1
         }
 
         // Each day's candidates, in the order the widget shows them: the month's photos of earlier years in a weighted

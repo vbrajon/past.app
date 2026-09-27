@@ -560,13 +560,16 @@ function metaHits(query) {
   for (const tok of toks) {
     if (!ph.months.some((mo) => mo.items.some((p) => matches(p, tok)))) return null
   }
+  // A day asked for ("sep 26", "sep 26 2021": a memory's link) is the photo's own date, as the shells date it (t, else
+  // mtime) — not its month in the gallery, which falls back on the folder's year and the file's name.
+  const at = (p) => new Date(p.t || p.mtime || 0)
   const ids = []
   for (const mo of ph.months) {
-    if (year != null && mo.year !== year) continue
-    if (month != null && mo.m !== month) continue
+    if (day == null && year != null && mo.year !== year) continue
+    if (day == null && month != null && mo.m !== month) continue
     for (const p of mo.items) {
       if (kind === "video" ? !p.video : kind === "image" ? p.video : false) continue
-      if (day != null && new Date(p.t || p.mtime || 0).getDate() !== day) continue
+      if (day != null && (at(p).getDate() !== day || at(p).getMonth() + 1 !== month || (year != null && String(at(p).getFullYear()) !== year))) continue
       if (!toks.every((tok) => matches(p, tok))) continue
       ids.push(p.id)
     }

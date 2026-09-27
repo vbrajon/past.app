@@ -263,6 +263,13 @@ test.skipIf(!CHROME)("photos: a memory's link opens the search on its day, and l
   expect(await route(`/photos?q=${encodeURIComponent(await day(Date.now()))}`)).toBe(true)
   expect(await a.until(`${hits} === 1`)).toBe(true)
   expect(await a.ev("import('/app.js').then((m) => [window.__samePage, location.pathname + location.search, m.state.app])")).toEqual([true, "/photos", "photos"])
+
+  // Filed under another year's folder, a photo with no taken time sits in that year in the gallery; its memory — dated
+  // by its own mtime, as the shells date it — still finds it, and counts it once.
+  await a.ev(`import('/app.js').then(async (m) => { const { drive } = await import('/drive.js'); await drive.journal({ op: "mv", from: "/photos/${year}/today.jpg", to: "/photos/2019/today.jpg" }); await m.refreshDrive(); return 1 })`)
+  expect(await a.until(`${record("today.jpg")}.then((e) => e?.path === "/photos/2019/today.jpg")`)).toBe(true)
+  expect(await route(`/photos?q=${encodeURIComponent(`${await day(Date.now())} ${year}`)}`)).toBe(true)
+  expect(await a.until(`${hits} === 1`)).toBe(true)
 }, 60_000)
 
 // A phone shell (a fake DriveShell answering the photos and files bridges): one Back up covers the camera roll and a
