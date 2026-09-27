@@ -4,7 +4,7 @@
 // own (Photos), or one of these by title (Drive, Advanced) — and pages with `pages()`. Every act, a choice's too, is
 // also a hit of the search (`actions`). The acts are the core's or the apps' (onAct): this screen only lays them out.
 import { BASE, drive } from "../drive.js"
-import { catchup, clock, contributions, diag, dispatch, esc, openedText, owned, pins, pretty, register, state, trash } from "../app.js"
+import { catchup, clock, contributions, diag, dispatch, driveLine, esc, openedText, owned, pins, pretty, register, state, trash } from "../app.js"
 
 const N = (n) => n.toLocaleString()
 const button = (act, label, data, on = false) => `<button class="alt${on ? " on" : ""}" data-act="${esc(act)}"${data ? Object.entries(data).map(([k, v]) => ` data-${k}="${esc(String(v))}"`).join("") : ""}>${esc(label)}</button>`
@@ -117,7 +117,7 @@ function model() {
   const trashed = Object.keys(trash).length
   const sections = [
     { title: "Drive", rows: [
-      { name: location.host + BASE, meta: `${pretty(Object.values(owned).reduce((n, e) => n + (e.size || 0), 0))} · ${N(Object.keys(owned).length)} files`, act: "logout", label: "Log out" },
+      { name: location.host + BASE, meta: driveLine(owned), act: "logout", label: "Log out" },
     ] },
     { title: "More", rows: Object.keys(allPages()).filter((id) => !own[id]).map(page) },
     { title: "Advanced", rows: [

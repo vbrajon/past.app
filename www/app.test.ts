@@ -265,6 +265,52 @@ test.skipIf(!CHROME)("photos: a memory's link opens the search on its day, and l
   expect(await a.ev("import('/app.js').then((m) => [window.__samePage, location.pathname + location.search, m.state.app])")).toEqual([true, "/photos", "photos"])
 }, 60_000)
 
+// A phone shell (a fake DriveShell answering the photos and files bridges): one Back up covers the camera roll and a
+// picked folder in one pass. A photo whose read fails stays owed — Settings says "1 left" — and the next pass takes
+// it; a folder file changed on the phone replaces its drive entry, one path, the new bytes. Photos access denied
+// leaves the folder to back up on its own, and Settings names the source that is down, never "up to date".
+test.skipIf(!CHROME)("backup: one pass over the camera roll and a picked folder; a failure stays owed; a newer folder file replaces its entry; Photos denied leaves the folder running", async () => {
+  const a = await firstDevice(await serve())
+  await a.ev(`(() => {
+    localStorage.driveBackupEvery = "off" // no unattended pass racing the button
+    const reply = (id, v, err) => window.__driveNativeDone(id, err ? null : JSON.stringify(v ?? null), err ?? null) // the callback is registered before the bridge is called: a synchronous answer is fine
+    const shell = window.__shell = { failB: true, denied: false, doc: "v1", docAt: ${Date.UTC(2021, 0, 1)} }
+    const photo = { p1: btoa("photo a"), p2: btoa("photo b") }
+    window.DriveShell = {
+      photosList: (_, id) => shell.denied ? reply(id, null, "photos access denied") : reply(id, [{ id: "p1", name: "a.jpg", mtime: ${Date.UTC(2020, 5, 1)} }, { id: "p2", name: "b.jpg", mtime: ${Date.UTC(2020, 5, 2)} }]),
+      photosExport: (_, id) => reply(id, null, "no export"),
+      photosRead: (json, id) => { const p = JSON.parse(json).id; p === "p2" && shell.failB ? reply(id, null, "offline") : reply(id, photo[p]) },
+      filesOp: (op, json, id) => reply(id, op === "filesTrees" ? [{ treeId: "t", name: "Docs" }] : op === "filesList" ? [{ id: "f1", relpath: "x.txt", size: shell.doc.length, mtime: shell.docAt }] : op === "filesRead" ? btoa(shell.doc) : null),
+    }
+    return 1 })()`)
+  await a.ev("import('/app.js').then((m) => { m.dispatch({ type: 'go', app: 'settings', path: '/' }); return 1 })")
+  expect(await a.until("!!document.querySelector('.settings [data-act=backup]')")).toBe(true)
+  const backupMeta = "[...document.querySelectorAll('.settings .row')].find((r) => r.querySelector('.name')?.textContent === 'Backup').querySelector('.meta').textContent"
+  const paths = "import('/app.js').then((m) => Object.values(m.owned).map((e) => e.path).filter((p) => !p.startsWith('/.')).sort())"
+
+  let done = a.dialog()
+  await a.click("backup")
+  expect(await done).toEqual({ type: "alert", message: "Backed up 2/3.\nFailed:\nb.jpg: offline" })
+  expect(await a.ev(paths)).toEqual(["/Docs/x.txt", "/photos/2020/a.jpg"])
+  expect(await a.until(`${backupMeta} === "Camera roll, Docs · 1 left"`)).toBe(true)
+
+  await a.ev(`(() => { Object.assign(window.__shell, { failB: false, doc: "v2 longer", docAt: ${Date.UTC(2021, 0, 2)} }); return 1 })()`)
+  done = a.dialog()
+  await a.click("backup")
+  expect(await done).toEqual({ type: "alert", message: "Backed up 2 items." })
+  expect(await a.ev(paths)).toEqual(["/Docs/x.txt", "/photos/2020/a.jpg", "/photos/2020/b.jpg"])
+  expect([await a.read("x.txt"), await a.read("b.jpg")]).toEqual(["v2 longer", "photo b"])
+  expect(await a.until(`${backupMeta} === "Camera roll, Docs · up to date"`)).toBe(true)
+  expect(await a.ev("[...document.querySelectorAll('.settings .row')].find((r) => r.querySelector('.name')?.textContent.startsWith('localhost')).querySelector('.meta').textContent")).toBe("0 MB · 3 files") // whole units, a plain count: no locale separator
+
+  await a.ev(`(() => { Object.assign(window.__shell, { denied: true, doc: "v3 longer still", docAt: ${Date.UTC(2021, 0, 3)} }); return 1 })()`)
+  done = a.dialog()
+  await a.click("backup")
+  expect(await done).toEqual({ type: "alert", message: "Backed up 1/1.\nFailed:\nCamera roll: photos access denied" })
+  expect(await a.read("x.txt")).toBe("v3 longer still")
+  expect(await a.until(`${backupMeta} === "Camera roll, Docs · Camera roll: photos access denied"`)).toBe(true)
+}, 60_000)
+
 // The core alone (no apps/ loads): a picture lands in the folder in view, nothing rides its record; Files previews it
 // from the original; a URL naming an app nobody registered is a dead address, and Files answers it.
 test.skipIf(!CHROME)("core alone: a picture lands where Files is, previews from the original; /photos falls back to Files", async () => {

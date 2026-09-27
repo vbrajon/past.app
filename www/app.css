@@ -270,8 +270,8 @@ audio.pv-player { width: min(100%, 480px); }
 .settings .row .alt.on { background: var(--btn); border-color: var(--btn); color: var(--on-btn); }
 .settings pre.diag { margin: 8px 0 0; font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; color: var(--muted); user-select: text; -webkit-user-select: text; }
 /* the drive's gauge under the Files root: the household's bytes against what is included, a segment per drive, this one
-   bright. It sits on the safe area's edge — right above the home indicator — with room on the sides */
-.foot { flex: none; padding: 12px 32px max(12px, env(safe-area-inset-bottom, 0px)); }
+   bright. On an iPhone it drops into the home indicator's band (34 px): 14 px from the edge, the line just clear of it */
+.foot { flex: none; padding: 12px 32px max(12px, calc(env(safe-area-inset-bottom, 0px) - 20px)); }
 .gauge .track { display: flex; gap: 2px; height: 3px; border-radius: 2px; overflow: hidden; background: var(--tile); mask-image: linear-gradient(90deg, #000 70%, transparent); } /* no right edge: the terabyte included is not a wall */
 .gauge .track i { display: block; height: 100%; background: var(--fg); opacity: .35; }
 .gauge .track i.me { opacity: 1; }
