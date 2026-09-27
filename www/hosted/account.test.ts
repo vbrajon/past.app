@@ -213,21 +213,27 @@ test("household: a live session makes an owner; invites fill up to MEMBERS_MAX m
 
 // The figure is a walk of the box under the alarm, one Depth 1 PROPFIND per directory, dot ones (`o/.p/` parts,
 // `.auth/`) included — a listing skips those. Asked again within the hour it is served as is, `fresh` walks again,
-// and `measuring` says a walk is under way.
-test("usage: the alarm walks every directory of the box, parts under o/.p/ included; a fresh figure is reused for an hour", async () => {
-  const dav: Record<string, number> = { "o/a": 100, "o/v": 40, "o/.p/v/1": 1000, "o/.p/v/2": 600, "t/a": 7, "j/1": 3, ".auth/state.json": 9, "x/y/z/deep": 1 }
+// and `measuring` says a walk is under way. A part folder no manifest names, whose parts are all a week old, is an
+// upload that died: the walk deletes it. One written yesterday, one whose dates the box does not give, and the parts
+// of a finished object stay.
+test("usage: the alarm walks every directory of the box, parts included, and sweeps uploads that died a week ago; a fresh figure is reused for an hour", async () => {
+  const DAY = 86400_000
+  const dav: Record<string, number> = { "o/a": 100, "o/v": 40, "o/.p/v/1": 1000, "o/.p/v/2": 600, "t/a": 7, "j/1": 3, ".auth/state.json": 9, "x/y/z/deep": 1, "o/.p/dead/1": 5000, "o/.p/dead/2": 3000, "o/.p/young/1": 700, "o/.p/undated/1": 400 }
+  const age: Record<string, number> = { "o/.p/v/1": 30 * DAY, "o/.p/v/2": 30 * DAY, "o/.p/dead/1": 9 * DAY, "o/.p/dead/2": 8 * DAY, "o/.p/young/1": DAY }
   const asked: string[] = []
   let down = false
   const box = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch(req) {
     const p = decodeURIComponent(new URL(req.url).pathname).replace(/^\/|\/$/g, "")
-    if (req.method !== "PROPFIND") return new Response(null, { status: 405 })
     if (down) return new Response(null, { status: 503 })
+    if (req.method === "GET") return p in dav ? new Response("x", { status: 206, headers: { "content-range": `bytes 0-0/${dav[p]}` } }) : new Response(null, { status: 404 })
+    if (req.method === "DELETE") { for (const k of Object.keys(dav)) if (k === p || k.startsWith(`${p}/`)) delete dav[k]; return new Response(null, { status: 204 }) }
+    if (req.method !== "PROPFIND") return new Response(null, { status: 405 })
     asked.push(p)
     const prefix = p ? `${p}/` : ""
     const dirs = new Set<string>(), files: string[] = []
     for (const k of Object.keys(dav)) { if (!k.startsWith(prefix)) continue; const i = k.indexOf("/", prefix.length); i < 0 ? files.push(k) : dirs.add(k.slice(0, i)) }
     if (p && !files.length && !dirs.size) return new Response(null, { status: 404 })
-    const one = (href: string, dir: boolean, size = 0) => `<D:response><D:href>/${href}${dir ? "/" : ""}</D:href><D:propstat><D:prop>${dir ? "<D:resourcetype><D:collection/></D:resourcetype>" : `<D:resourcetype/><D:getcontentlength>${size}</D:getcontentlength><D:getlastmodified>Sat, 27 Sep 2026 00:00:00 GMT</D:getlastmodified>`}</D:prop></D:propstat></D:response>`
+    const one = (href: string, dir: boolean, size = 0) => `<D:response><D:href>/${href}${dir ? "/" : ""}</D:href><D:propstat><D:prop>${dir ? "<D:resourcetype><D:collection/></D:resourcetype>" : `<D:resourcetype/><D:getcontentlength>${size}</D:getcontentlength>${href.endsWith("undated/1") ? "" : `<D:getlastmodified>${new Date(Date.now() - (age[href] ?? 0)).toUTCString()}</D:getlastmodified>`}`}</D:prop></D:propstat></D:response>`
     return new Response(`<?xml version="1.0"?><D:multistatus xmlns:D="DAV:">${one(p, true)}${[...dirs].map((d) => one(d, true)).join("")}${files.map((f) => one(f, false, dav[f])).join("")}</D:multistatus>`, { status: 207, headers: { "content-type": "application/xml" } })
   } })
   const P = { url: `http://127.0.0.1:${box.port}/`, user: "u", pass: "p" }
@@ -242,9 +248,10 @@ test("usage: the alarm walks every directory of the box, parts under o/.p/ inclu
     expect(await authz.usage()).toEqual({ bytes: 0, objects: 0, at: 0, parts: {}, measuring: true }) // nothing yet: a walk starts
     let steps = 0
     while (await ctx.storage.get("measure")) { await authz.alarm(); steps++ }
-    expect([steps, asked.sort()]).toEqual([2, ["", ".auth", "j", "o", "o/.p", "o/.p/v", "t", "x", "x/y", "x/y/z"]]) // eight directories a step
+    expect([steps, asked.sort()]).toEqual([2, ["", ".auth", "j", "o", "o/.p", "o/.p/dead", "o/.p/undated", "o/.p/v", "o/.p/young", "t", "x", "x/y", "x/y/z"]]) // eight directories a step, the sweep behind the last
+    expect(Object.keys(dav).filter((k) => k.startsWith("o/.p/")).sort()).toEqual(["o/.p/undated/1", "o/.p/v/1", "o/.p/v/2", "o/.p/young/1"])
     const u = await authz.usage()
-    expect(u).toEqual({ bytes: 1760, objects: 8, at: expect.any(Number), parts: { v: 1600 }, measuring: false })
+    expect(u).toEqual({ bytes: 2860, objects: 10, at: expect.any(Number), parts: { v: 1600, young: 700, undated: 400 }, measuring: false })
     expect(u!.at).toBeGreaterThanOrEqual(t0)
     dav["o/b"] = 50
     expect(await authz.usage()).toEqual(u) // within the hour: as is, no walk
@@ -252,7 +259,7 @@ test("usage: the alarm walks every directory of the box, parts under o/.p/ inclu
     expect(await authz.usage(true)).toEqual({ ...u!, measuring: true }) // asked: the old figure while the walk runs
     while (await ctx.storage.get("measure")) await authz.alarm()
     const u2 = await authz.usage()
-    expect(u2).toEqual({ bytes: 1810, objects: 9, at: expect.any(Number), parts: { v: 1600 }, measuring: false })
+    expect(u2).toEqual({ bytes: 2910, objects: 11, at: expect.any(Number), parts: { v: 1600, young: 700, undated: 400 }, measuring: false })
     // The box refuses: the walk ends, the old figure stays, and a page polling usage() does not restart it — Measure does.
     down = true
     expect(await authz.usage(true)).toEqual({ ...u2!, measuring: true })
