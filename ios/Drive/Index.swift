@@ -27,6 +27,11 @@ enum Index {
     private static var current: [String: Any] = [:]
     static var state: [String: Any] { lock.lock(); defer { lock.unlock() }; return current } // { indexed, pending, ocrPending, running, note } for the page — read on the bridge queue while the worker writes it
     private static var running = false
+    // The app in front: a Core ML pass over the library (gigabytes next to the gallery's WebContent) must never run
+    // beside it — the task stops, and the next charge resumes it. App.swift keeps this current.
+    private static var onScreen = false
+    static func screen(_ on: Bool) { lock.lock(); onScreen = on; lock.unlock() }
+    private static var inFront: Bool { lock.lock(); defer { lock.unlock() }; return onScreen }
 
     static func register() {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: taskId, using: nil) { task in
@@ -35,8 +40,9 @@ enum Index {
             var cancelled = false
             task.expirationHandler = { cancelled = true }
             DispatchQueue.global(qos: .utility).async {
-                let ok = run { cancelled }
-                Memories.plan(sharpen: true) { cancelled } // on the charger: a week of the memories' photos from their originals
+                let stop = { cancelled || inFront }
+                let ok = run(shouldStop: stop)
+                Memories.plan(sharpen: true, shouldStop: stop) // on the charger: a week of the memories' photos from their originals
                 task.setTaskCompleted(success: ok)
             }
         }
@@ -63,6 +69,8 @@ enum Index {
     @discardableResult
     static func run(shouldStop: @escaping () -> Bool) -> Bool {
         guard let ses = DiskSession.load(), let mkB64 = ses["mk"] as? String else { return true }
+        Diag.note("index: run") // Settings › History › Debug: the pass beside the page's own lines
+        let t0 = Date()
         let mk = DriveStore.b64u(mkB64)
         // Every image entry the page owns (the session carries no trash): id → thumb object.
         var photos: [(id: String, o: String)] = []
@@ -135,7 +143,7 @@ enum Index {
         }
         oflush()
         publish(indexed: indexed.count, pending: todo.count - vectors, ocrPending: ocrTodo().count, running: false)
-        log.notice("index: +\(vectors) vectors, +\(texts) texts, \(indexed.count) indexed, ok=\(ok)")
+        Diag.note("index: +\(vectors) vectors, +\(texts) texts, \(indexed.count) indexed, \(Int(Date().timeIntervalSince(t0))) s, ok=\(ok)\(shouldStop() ? " (stopped)" : "")")
         return ok
     }
 

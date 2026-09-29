@@ -56,6 +56,7 @@ struct DriveApp: App {
         }
         .onChange(of: phase) { _, now in
             Diag.note("scene \(now)")
+            Index.screen(now == .active) // a background index pass stops for the screen
             if now == .background { Backup.schedule(); Import.schedule(); Index.schedule(); Memories.schedule() } // refresh the requests each time we leave
             if now != .inactive { Memories.kick() } // in front, where a first plan of a big library has the time; on the way out, the ~30 s iOS grants
         }

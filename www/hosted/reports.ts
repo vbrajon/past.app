@@ -7,7 +7,7 @@ import { type Env } from "./account"
 export type ReportsEnv = Env & { REPORTS: DurableObjectNamespace<Reports> }
 type Row = { id: number; at: number; handle: string; version: string; shell: string; title: string; body: string }
 const KEEP_MS = 30 * 86400e3
-const PER_HANDLE_DAY = 10 // a device sends 3 a day at most (reporter.js); a household of phones, a few more
+const PER_HANDLE_DAY = 10 // a device sends as many a day at most (reporter.js PER_DAY): a phone's day of crashes, whole
 const BODY_MAX = 256 * 1024
 const ROWS_MAX = 5000
 // One bug, many reports: the same first line whatever its numbers (sizes, line:col drift, counts).
