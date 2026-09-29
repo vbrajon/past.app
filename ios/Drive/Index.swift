@@ -31,7 +31,7 @@ enum Index {
     // beside it — the task stops, and the next charge resumes it. App.swift keeps this current.
     private static var onScreen = false
     static func screen(_ on: Bool) { lock.lock(); onScreen = on; lock.unlock() }
-    private static var inFront: Bool { lock.lock(); defer { lock.unlock() }; return onScreen }
+    static var inFront: Bool { lock.lock(); defer { lock.unlock() }; return onScreen } // the background passes' stop, Memories' too
 
     static func register() {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: taskId, using: nil) { task in
@@ -144,6 +144,7 @@ enum Index {
         oflush()
         publish(indexed: indexed.count, pending: todo.count - vectors, ocrPending: ocrTodo().count, running: false)
         Diag.note("index: +\(vectors) vectors, +\(texts) texts, \(indexed.count) indexed, \(Int(Date().timeIntervalSince(t0))) s, ok=\(ok)\(shouldStop() ? " (stopped)" : "")")
+        towerCache = nil // the tower is hundreds of MB resident: it lives for the run, never for the process beside the gallery
         return ok
     }
 

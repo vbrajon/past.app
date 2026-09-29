@@ -37,7 +37,7 @@ enum Memories {
             schedule()
             var cancelled = false
             task.expirationHandler = { cancelled = true }
-            DispatchQueue.global(qos: .utility).async { task.setTaskCompleted(success: plan { cancelled }) }
+            DispatchQueue.global(qos: .utility).async { task.setTaskCompleted(success: plan { cancelled || Index.inFront }) }
         }
     }
 
@@ -58,8 +58,9 @@ enum Memories {
         DispatchQueue.global(qos: .utility).async { plan() }
     }
 
-    /// On opening and on the way to the background (then under the ~30 s task assertion iOS grants), at most once an hour — every ten
-    /// minutes while there is no plan it can read, or today's photos are still thumbs (a run cut short, a plan from before).
+    /// On the way to the background (under the ~30 s task assertion iOS grants), at most once an hour — every ten
+    /// minutes while there is no plan it can read, or today's photos are still thumbs (a run cut short, a plan from
+    /// before). Never beside the screen: a reopen stops it, like the index pass; its own task takes over at night.
     static func kick() {
         let soft = MemoriesPlan.load().map { $0.day(for: Date())?.photos.contains { !$0.hd } ?? false } ?? true
         guard on, Date().timeIntervalSince1970 - defaults.double(forKey: "memoriesAt") > (soft ? 600 : 3600) else { return }
@@ -67,7 +68,7 @@ enum Memories {
         var bg = UIBackgroundTaskIdentifier.invalid
         let end = { DispatchQueue.main.async { if bg != .invalid { UIApplication.shared.endBackgroundTask(bg); bg = .invalid } } }
         bg = UIApplication.shared.beginBackgroundTask(withName: "memories") { stop = true; end() }
-        DispatchQueue.global(qos: .utility).async { plan { stop }; end() }
+        DispatchQueue.global(qos: .utility).async { plan { stop || Index.inFront }; end() }
     }
 
     /// Everything off the disk and out of the notification centre: memories off, background off, the session forgotten.
