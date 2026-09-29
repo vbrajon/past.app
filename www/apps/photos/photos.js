@@ -2,8 +2,9 @@
 // registry, takes core's state and services from its exports and its thumbs from media.js (needed: the gallery is
 // thumbs). Delete this file's <script> in index.html and the page boots without a Photos app.
 import { drive } from "../../drive.js"
-import { IMAGE, VIDEO, catchup, deviceName, dispatch, esc, framed, painted, picked, pretty, register, render, searchBar, state, tint, wide } from "../../app.js"
-import { flushMeta, genThumb, genVideoThumb, listThumbs, loadThumb, phUrl, thumbCache, thumbKnown, thumbOnlyBytes, thumbsFetching, thumbsWarm, videoCells, warmThumbs } from "../media/media.js"
+import { IMAGE, VIDEO, catchup, deviceName, dispatch, esc, framed, painted, picked, register, render, searchBar, showcase, state, tint, wide } from "../../app.js"
+import { flushMeta, genThumb, genVideoThumb, listThumbs, loadThumb, phUrl, stageHead, stagePlace, thumbCache, thumbKnown, thumbOnlyBytes, thumbsWarm, videoCells, warmThumbs } from "../media/media.js"
+import { countryName } from "../media/places.js"
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -36,7 +37,8 @@ function mediaOf(entries) {
     const image = IMAGE.test(name)
     const video = VIDEO.test(name)
     if ((!image && !video) || e.trash) continue
-    const p = { id, o: e.o, path, size: e.size, k: e.k, mtime: e.mtime, t: e.t, cam: e.cam, lens: e.lens, city: e.city, state: e.state, country: e.country, by: e.by, dur: e.dur, ph: e.ph, desc: e.desc, fav: e.fav, from: e.from, people: e.people, title: e.title, name, image, video }
+    // The country as the gallery names it: ours for a code (media/places.js), else the name an import wrote (the demo's).
+    const p = { id, o: e.o, path, size: e.size, k: e.k, mtime: e.mtime, t: e.t, cam: e.cam, lens: e.lens, city: e.city, state: e.state, country: e.cc ? countryName(e.cc) : e.country, by: e.by, dur: e.dur, ph: e.ph, desc: e.desc, fav: e.fav, from: e.from, people: e.people, title: e.title, shot: e.shot, name, image, video }
     if (video) clips.push(p)
     else { stills.set(path.replace(/\.[^.]+$/, "").toLowerCase(), p); items.push(p) }
   }
@@ -73,7 +75,6 @@ function photoMonths(items) {
 }
 
 let photoCache = null
-let lastScroll = 0 // where the grid was at the last scroll event — or where the code just put it (railTo, restore): a scroll the code made is no scroll of the user's
 function photos() { // the library: every photo and video of the drive, whatever folder — thumbs, the index and Settings work on it
   if (photoCache && photoCache.entries === state.entries) return photoCache
   const items = mediaOf(state.entries)
@@ -100,14 +101,19 @@ function gallery() {
   const lib = photos(), at = folder()
   if (galleryCache && galleryCache.lib === lib && galleryCache.folder === at) return galleryCache
   const prefix = at + "/"
-  const value = photoMonths(lib.items.filter((p) => p.path.startsWith(prefix)))
+  const value = monthsOf(lib.items.filter((p) => p.path.startsWith(prefix)))
   value.lib = lib
   value.folder = at
-  value.monthByLabel = new Map(value.months.map((mo) => [mo.label, mo]))
   value.ids = new Set() // a seek hit on a Live Photo's clip counts for its still, as findPhoto resolves it
   for (const mo of value.months) for (const p of mo.items) { value.ids.add(p.id); if (p.live) value.ids.add(p.live.id) }
   value.keys = value.months.flatMap((mo) => mo.items.map(keyOf)) // what All takes, once per build: the header asks on every paint
   galleryCache = value
+  return value
+}
+// Months as a grid shows them: the gallery's, a search's hits.
+function monthsOf(items) {
+  const value = photoMonths(items)
+  value.monthByLabel = new Map(value.months.map((mo) => [mo.label, mo]))
   return value
 }
 
@@ -129,12 +135,14 @@ function mosaicHeight(n, tile, cols) {
   return rows * tile + (rows - 1) * gap
 }
 
-// Only the rows in and around the window hold tiles — in the grid's months, in the search pane's pages. Every
+// Only the rows in and around the window hold tiles — in a grid's months (the gallery's, a search's). Every
 // section is sized from its count first, so the scroll height is right before a tile exists. A phone's
 // WebContent cannot carry a thousand tiles (each blur placeholder is a composited layer, ~1 MB apiece), and a
 // month can hold that many. A section keeps its rows until the window nears their edge, then takes the rows a
-// screen past it: one rebuild per screen scrolled, not one per row.
-function fillWindow(scroller, itemsOf) {
+// screen past it: one rebuild per screen scrolled, not one per row. A grid another covers (`g.covered`: the gallery
+// under the search) holds none: two windows of layers beside the search engine loading is more than a phone carries.
+function fillWindow(g) {
+  const scroller = g.el
   const cols = photoCols()
   const cw = scroller.clientWidth
   if (!cw) return
@@ -146,6 +154,7 @@ function fillWindow(scroller, itemsOf) {
   const take = [scroller.scrollTop - H * 1.5, scroller.scrollTop + H * 2.5]
   let y = parseFloat(getComputedStyle(scroller).paddingTop) || 0
   for (const section of scroller.children) {
+    if (section.dataset.n == null) { y += section.offsetHeight; continue } // the search's chips, above its months
     const n = Number(section.dataset.n) || 0
     const rows = Math.ceil(n / cols)
     const h = mosaicHeight(n, tile, cols)
@@ -153,11 +162,11 @@ function fillWindow(scroller, itemsOf) {
     const top = y
     y += h
     const span = ([a, b]) => [Math.max(0, Math.floor((a - top) / pitch)), Math.min(rows, Math.ceil((b - top) / pitch))]
-    const [n0, n1] = span(need)
+    const [n0, n1] = g.covered?.() ? [0, 0] : span(need)
     const [r0, r1] = section.dataset.on ? section.dataset.on.split("-").map(Number) : [0, 0]
     if (n1 <= n0 ? r1 <= r0 : r0 <= n0 && n1 <= r1) continue
     const [t0, t1] = n1 <= n0 ? [0, 0] : span(take)
-    const items = t1 > t0 ? itemsOf(section) : []
+    const items = t1 > t0 ? g.ph.monthByLabel.get(section.dataset.label)?.items : []
     if (!items) continue
     section.firstElementChild.innerHTML = items.slice(t0 * cols, t1 * cols).map(tileHTML).join("")
     section.firstElementChild.style.marginTop = t1 > t0 ? t0 * pitch + "px" : ""
@@ -165,9 +174,53 @@ function fillWindow(scroller, itemsOf) {
   }
 }
 
-function fillPhotoWindow() {
-  const scroller = document.getElementById("scroller")
-  if (scroller) fillWindow(scroller, (section) => gallery().monthByLabel.get(section.dataset.label)?.items)
+// A grid of months beside its rail: the gallery's (#scroller) and the search's (#seekpane). `g`: { el, the scrolling
+// view; rail; chip, the month pill; ph, the months it shows; last, where el was at the last scroll event — or where
+// the code just put it (railTo, a restore): a scroll the code made is no scroll of the user's; covered, the gallery's
+// only: the search is over it }.
+const monthsHTML = (ph) => ph.months.map((mo) => `<div data-label="${esc(mo.label)}" data-n="${mo.items.length}"><div class="mosaic p"></div></div>`).join("")
+// A year's band, its badge where the band holds one — the first and the last always.
+const railHTML = (ph, height) => ph.years.map((yr, i) => {
+  const label = ((ph.yearCounts[yr] || 0) / (ph.total || 1)) * (height - CHIP) > 15 || i === 0 || i === ph.years.length - 1
+  return `<div class="rail-y${i === 0 ? " on" : ""}" style="flex:${ph.yearCounts[yr] || 1}">${label ? `<span>${yr}</span>` : ""}</div>`
+}).join("")
+
+// A moving grid shows its rail — the year badges, the month chip — for a second past the last scroll;
+// a scroll the code made (rail seek, restored position) is not the user's: no flash.
+function bindRail(g) {
+  const { el, rail } = g
+  let shown = 0
+  el.addEventListener("scroll", () => {
+    if (el.scrollTop !== g.last) {
+      rail.classList.add("scrolling")
+      clearTimeout(shown)
+      shown = setTimeout(() => rail.classList.remove("scrolling"), 1000)
+    }
+    onGridScroll(g)
+  }, { passive: true })
+  const onRail = (e) => {
+    const row = e.target.closest?.(".rail-y")
+    if (row && !(e.clientY > 0)) {
+      seekYear(g, [...rail.children].indexOf(row), 0.5)
+      return
+    }
+    railSeek(g, e)
+  }
+  // .live: the rail held — a finger from its touch, a mouse from its press; a mouse merely passing lights nothing.
+  rail.addEventListener("pointerdown", (e) => { rail.setPointerCapture?.(e.pointerId); rail.classList.add("live"); railSeek(g, e) })
+  rail.addEventListener("mousedown", onRail)
+  rail.addEventListener("click", onRail)
+  rail.addEventListener("pointermove", (e) => { hoverRail(g, e); if (e.buttons) railSeek(g, e) })
+  rail.addEventListener("pointerenter", (e) => { if (e.pointerType !== "mouse") rail.classList.add("live"); hoverRail(g, e) })
+  // Let go: the chip back on the position; at the grid's top the header, as always. A finger's badges linger 700 ms.
+  const rest = () => {
+    rail.classList.remove("live")
+    delete g.chip.dataset.hover
+    if (el.scrollTop < 8) document.querySelector(".root")?.classList.remove("away")
+    onGridScroll(g)
+  }
+  rail.addEventListener("pointerup", (e) => { if (e.pointerType === "mouse") rest() })
+  rail.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") rest(); else setTimeout(rest, 700) })
 }
 
 function paintPhotos(main) {
@@ -187,58 +240,21 @@ function paintPhotos(main) {
       }
     }
   }
-  const y0 = ph.years[0] || ""
   if (!previous) document.querySelector(".root")?.classList.remove("away")
+  const height = main.querySelector(".photos > .rail")?.clientHeight || innerHeight
   main.innerHTML = `<div class="photos">
-    <div class="view" id="scroller">${ph.months.map((mo) => `<div data-label="${esc(mo.label)}" data-n="${mo.items.length}">
-      <div class="mosaic p"></div>
-    </div>`).join("")}</div>
-    <div class="rail" id="rail">${ph.years.map((yr) => { const l = railLabel(yr, ph); return `<div class="rail-y${yr === y0 ? " on" : ""}" style="flex:${ph.yearCounts[yr] || 1}">${l ? `<span>${l}</span>` : ""}</div>` }).join("")}</div>
+    <div class="view" id="scroller">${monthsHTML(ph)}</div>
+    <div class="rail">${railHTML(ph, height)}</div>
     <div class="chip-date" style="top:${CHIP}px">${ph.months[0] ? esc(ph.months[0].label) : ""}</div>
   </div>`
-  const scroller = main.querySelector("#scroller")
-  const rail = main.querySelector("#rail")
-  // A moving grid shows its rail — the year badges, the month chip — for a second past the last scroll;
-  // a scroll the code made (rail seek, restored position) is not the user's: no flash.
-  let shown = 0
-  scroller.addEventListener("scroll", () => {
-    if (scroller.scrollTop !== lastScroll) {
-      rail.classList.add("scrolling")
-      clearTimeout(shown)
-      shown = setTimeout(() => rail.classList.remove("scrolling"), 1000)
-    }
-    onPhotoScroll(scroller)
-  }, { passive: true })
-  const onRail = (e) => {
-    const row = e.target.closest?.(".rail-y")
-    if (row && !(e.clientY > 0)) {
-      seekYear([...rail.querySelectorAll(".rail-y")].indexOf(row), 0.5)
-      return
-    }
-    railSeek(e)
-  }
-  // .live: the rail held — a finger from its touch, a mouse from its press; a mouse merely passing lights nothing.
-  rail.addEventListener("pointerdown", (e) => { rail.setPointerCapture?.(e.pointerId); rail.classList.add("live"); railSeek(e) })
-  rail.addEventListener("mousedown", onRail)
-  rail.addEventListener("click", onRail)
-  rail.addEventListener("pointermove", (e) => { hoverRail(e); if (e.buttons) railSeek(e) })
-  rail.addEventListener("pointerenter", (e) => { if (e.pointerType !== "mouse") rail.classList.add("live"); hoverRail(e) })
-  // Let go: the chip back on the position; at the grid's top the header, as always. A finger's badges linger 700 ms.
-  const rest = () => {
-    rail.classList.remove("live")
-    const chip = main.querySelector(".chip-date")
-    if (chip) delete chip.dataset.hover
-    if (scroller.scrollTop < 8) document.querySelector(".root")?.classList.remove("away")
-    onPhotoScroll(scroller)
-  }
-  rail.addEventListener("pointerup", (e) => { if (e.pointerType === "mouse") rest() })
-  rail.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") rest(); else setTimeout(rest, 700) })
+  const g = { el: main.querySelector("#scroller"), rail: main.querySelector(".photos > .rail"), chip: main.querySelector(".photos > .chip-date"), ph, last: 0, covered: () => !!document.getElementById("seekpane") }
+  bindRail(g)
   // Size every month before restoring: empty virtual sections cannot hold scrollTop.
   if (previous) {
     const cols = photoCols()
-    const tile = (scroller.clientWidth - 2 * (cols - 1)) / cols
-    let y = parseFloat(getComputedStyle(scroller).paddingTop)
-    for (const section of scroller.children) {
+    const tile = (g.el.clientWidth - 2 * (cols - 1)) / cols
+    let y = parseFloat(getComputedStyle(g.el).paddingTop)
+    for (const section of g.el.children) {
       const month = ph.monthByLabel.get(section.dataset.label)
       const height = mosaicHeight(month.items.length, tile, cols)
       section.style.height = height + "px"
@@ -246,26 +262,17 @@ function paintPhotos(main) {
       if (index !== -1) scrollTop = y + Math.floor(index / cols) * (tile + 2) - anchor.offset
       y += height
     }
-    scroller.scrollTop = scrollTop
+    g.el.scrollTop = scrollTop
   }
-  lastScroll = scroller.scrollTop
-  onPhotoScroll(scroller)
+  g.last = g.el.scrollTop
+  onGridScroll(g)
   performance.mark("photos:grid")
   backfillThumbs() // the warm pass runs at unlock (app.js); this only mints what t/ still lacks
 }
 
-function railLabel(year, ph) {
-  const h = ((ph.yearCounts[year] || 0) / (ph.total || 1)) * ((document.getElementById("rail")?.clientHeight || innerHeight) - CHIP)
-  return h > 15 || year === ph.years[0] || year === ph.years.at(-1) ? year : ""
-}
-
-function railRows() {
-  return [...document.querySelectorAll("#rail .rail-y")]
-}
-
-function railPoint(y) {
-  const { years } = gallery()
-  const rows = railRows()
+function railPoint(g, y) {
+  const { years } = g.ph
+  const rows = g.rail.children
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i].getBoundingClientRect()
     if (y < r.top) return { year: years[i], m: 12, within: 0 }
@@ -277,79 +284,72 @@ function railPoint(y) {
   return { year: years.at(-1), m: 1, within: 1 }
 }
 
-function railY(year, m, within) {
-  const { years } = gallery()
-  const i = years.indexOf(year)
+function railY(g, year, m, within) {
+  const i = g.ph.years.indexOf(year)
   if (i < 0) return CHIP
-  const r = railRows()[i]?.getBoundingClientRect()
+  const r = g.rail.children[i]?.getBoundingClientRect()
   if (!r) return CHIP
   return r.top + ((12 - m + within) / 12) * r.height
 }
 
-function seekYear(i, frac) {
-  const { years } = gallery()
-  const year = years[i]
-  const el = document.getElementById("scroller")
-  if (!year || !el) return
-  const sections = [...el.querySelectorAll(`[data-label$=" ${year}"]`)]
+function seekYear(g, i, frac) {
+  const year = g.ph.years[i]
+  if (!year) return
+  const sections = [...g.el.querySelectorAll(`[data-label$=" ${year}"]`)]
   if (!sections.length) return
   const start = sections[0].offsetTop
   const end = sections.at(-1).offsetTop + sections.at(-1).offsetHeight
-  railTo(el, start + frac * (end - start) - 80)
+  railTo(g, start + frac * (end - start) - 80)
 }
 
-function railSeek(event) {
+function railSeek(g, event) {
   event.preventDefault?.()
-  const el = document.getElementById("scroller")
-  const { years, by } = gallery()
-  const rows = railRows()
-  if (!el || !rows.length) return
+  const { years, by } = g.ph
+  const rows = g.rail.children
+  if (!rows.length) return
   if (event.clientY < rows[0].getBoundingClientRect().top) return
-  const { year, m, within } = railPoint(event.clientY)
+  const { year, m, within } = railPoint(g, event.clientY)
   const months = Object.keys(by[year] || {}).map(Number)
   const exact = months.includes(m)
   const target = exact ? m : Math.max(...months.filter((x) => x < m), -1)
   let section
-  if (target > 0) section = el.querySelector(`[data-label="${MONTHS_SHORT[target - 1]} ${year}"]`)
+  if (target > 0) section = g.el.querySelector(`[data-label="${MONTHS_SHORT[target - 1]} ${year}"]`)
   else {
     const next = years[years.indexOf(year) + 1]
-    section = next ? el.querySelector(`[data-label$=" ${next}"]`) : null
+    section = next ? g.el.querySelector(`[data-label$=" ${next}"]`) : null
   }
   if (!section) return
-  railTo(el, section.offsetTop + (exact ? within * section.offsetHeight : 0) - 80)
+  railTo(g, section.offsetTop + (exact ? within * section.offsetHeight : 0) - 80)
 }
 
-// The rail moves the grid and takes the chrome with it — a seek is a scroll down, whichever way it goes. lastScroll
+// The rail moves the grid and takes the chrome with it — a seek is a scroll down, whichever way it goes. g.last
 // follows at once, so the scroll events this raises — one or many, now or a frame late — find nothing moved.
-function railTo(el, top) {
-  el.scrollTop = Math.max(0, top)
-  lastScroll = el.scrollTop
+function railTo(g, top) {
+  g.el.scrollTop = Math.max(0, top)
+  g.last = g.el.scrollTop
   if (state.pq == null) document.querySelector(".root")?.classList.add("away")
-  const rail = document.getElementById("rail")
-  if (rail) { rail.classList.add("scrolling"); clearTimeout(rail._shown); rail._shown = setTimeout(() => rail.classList.remove("scrolling"), 1000) } // the jump lights the rail like a scroll would
+  const { rail } = g
+  rail.classList.add("scrolling"); clearTimeout(rail._shown); rail._shown = setTimeout(() => rail.classList.remove("scrolling"), 1000) // the jump lights the rail like a scroll would
 }
 
-function hoverRail(event) {
-  const { year, m } = railPoint(event.clientY)
+function hoverRail(g, event) {
+  const { year, m } = railPoint(g, event.clientY)
   if (!year) return
-  const rail = document.getElementById("rail")
-  const top = rail?.getBoundingClientRect().top || 0
-  const y = Math.max(CHIP, Math.min(event.clientY - top, rail?.clientHeight || innerHeight))
-  const chip = document.querySelector(".chip-date")
-  if (chip) {
-    chip.dataset.hover = "1"
-    chip.textContent = `${MONTHS_SHORT[m - 1]} ${year}`
-    chip.style.top = y + "px"
-  }
+  const top = g.rail.getBoundingClientRect().top
+  const y = Math.max(CHIP, Math.min(event.clientY - top, g.rail.clientHeight))
+  g.chip.dataset.hover = "1"
+  g.chip.textContent = `${MONTHS_SHORT[m - 1]} ${year}`
+  g.chip.style.top = y + "px"
 }
 
-function onPhotoScroll(el) {
-  fillPhotoWindow()
+function onGridScroll(g) {
+  const { el } = g
+  fillWindow(g)
   const root = document.querySelector(".root")
   const y = el.scrollTop
-  if (state.pq != null || (y < 8 && y !== lastScroll) || y < lastScroll - 4) root?.classList.remove("away")
-  else if (y > lastScroll + 4) root?.classList.add("away")
-  lastScroll = y
+  if (state.pq != null || (y < 8 && y !== g.last) || y < g.last - 4) root?.classList.remove("away")
+  else if (y > g.last + 4) root?.classList.add("away")
+  g.last = y
   const marker = el.scrollTop + 80
   let label = ""
   let progress = 0
@@ -359,21 +359,17 @@ function onPhotoScroll(el) {
       progress = Math.min(1, (marker - section.offsetTop) / Math.max(1, section.offsetHeight))
     }
   }
-  const chip = document.querySelector(".chip-date")
   if (label) {
     const [short, year] = label.split(" ")
     const m = MONTHS_SHORT.indexOf(short) + 1
     if (m) {
-      const y = railY(year, m, progress)
-      const rail = document.getElementById("rail")
-      const top = rail?.getBoundingClientRect().top || 0
-      const pill = Math.max(CHIP, y - top)
-      if (chip && !chip.dataset.hover) {
-        chip.textContent = label
-        chip.style.top = pill + "px"
+      const pill = Math.max(CHIP, railY(g, year, m, progress) - g.rail.getBoundingClientRect().top)
+      if (!g.chip.dataset.hover) {
+        g.chip.textContent = label
+        g.chip.style.top = pill + "px"
       }
-      const rows = railRows(), years = gallery().years
-      for (let i = 0; i < rows.length; i++) rows[i].classList.toggle("on", years[i] === year)
+      const { years } = g.ph
+      for (let i = 0; i < g.rail.children.length; i++) g.rail.children[i].classList.toggle("on", years[i] === year)
     }
   }
   sweepSoon()
@@ -442,7 +438,8 @@ setInterval(() => (pendingThumbs.size) && sweep(), 500)
 // After the warm pass, never beside it: one worker on the line. `now` is the user's own act.
 let backfillBusy = false
 const mint = { total: 0, done: 0 } // the pass under way: what the pill counts
-const MINT_PAR = drive.nativeKind() || /iPhone|iPad|Android/.test(navigator.userAgent) ? 1 : 2 // a phone decodes one original at a time; a desktop two
+const PHONE = !!drive.nativeKind() || /iPhone|iPad|Android/.test(navigator.userAgent)
+const MINT_PAR = PHONE ? 1 : 2 // a phone decodes one original at a time; a desktop two
 async function backfillThumbs(now = false) {
   if (backfillBusy || thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) return
   if (drive.paused() || (!now && !thumbsWarm())) return
@@ -484,10 +481,34 @@ async function backfillThumbs(now = false) {
     let i = 0
     await Promise.all(Array.from({ length: Math.min(MINT_PAR, stills.length) }, async () => { while (i < stills.length && !stop) await one(stills[i++]) }))
     for (const p of clips) { if (stop) break; await one(p) }
+    // What each still says about itself — made by a camera, a screenshot, received; the camera; the place — from its
+    // first 64 KiB (a PNG needs none): a desktop's backlog, eight heads at a time. A phone reads it only for what it
+    // mints (genThumb); the public demo, whose writes the worker refuses, never. A head the store refuses waits for the next page.
+    if (!PHONE && !showcase) {
+      const heads = photos().items.filter((p) => !p.video && !p._noHead && state.entries[p.id] && state.entries[p.id].shot === undefined && /\.(jpe?g|hei[cf]|png)$/i.test(p.name))
+      let h = 0
+      await Promise.all(Array.from({ length: Math.min(8, heads.length) }, async () => {
+        while (h < heads.length && !stop) {
+          const p = heads[h++]
+          await hold()
+          if (!drive.mk) return
+          try { stageHead(p.id, p.name, /\.png$/i.test(p.name) ? null : await drive.plainRange(`/o/${p.o}`, 0, Math.min(p.size, 64 << 10), { size: p.size, k: p.k })) }
+          catch (e) { if (e?.status === 429 || e?.status === 500 || e?.status === 503) stop = true; else p._noHead = true }
+        }
+      }))
+    }
+    // Where each photo with a position was taken, in words (media/places.js): any device — a phone names its own
+    // backups — but the public demo. The list is read once, when a position first needs naming; offline, the next pass.
+    if (!showcase) {
+      for (const p of photos().items) {
+        if (stop || !state.entries[p.id]?.ll || state.entries[p.id].cc !== undefined) continue
+        try { await stagePlace(p.id) } catch { break }
+      }
+    }
     if (minted && !document.querySelector(".lightbox")) kickSeek()
     await warmThumbs(photos().items)
     await flushMeta()
-  } catch {} finally { backfillBusy = false; catchup.make.end = performance.now(); paintWorkBadge(); cached = null; repaintSettings() }
+  } catch {} finally { backfillBusy = false; catchup.make.end = performance.now(); paintWorkBadge() }
 }
 // Minting no longer waits for the gallery: a drive is a drive whatever screen is on, and the
 // backlog is what makes every other device instant. Still off while the tab is hidden, while the
@@ -501,11 +522,10 @@ setInterval(() => { if (!document.hidden) backfillThumbs() }, 60_000)
 let photoSeek = { q: "", ids: [] }
 let pqTimer = null
 let seek = null // the seek layer below, once loaded; everything guards with seek?. — declared here: register() paints before that block runs
-let installedNow = () => {} // Settings › Search model: set once seek is in
-let cached = null // Settings › Photos: { here, store, bytes, toMake, makeBytes, failed } as of the last count; null asks for one
-// The Photos section of Settings follows the work while it is on screen: a count landed, a pass ended — and every 2 s
-// while thumbs are fetched or made. The screen repaints whole (settings.js keeps its scroll).
-const repaintSettings = () => { if (state.app === "settings" && state.path === "/") { painted.app = ""; render() } }
+let installedNow = () => {} // Settings › Photo search: set once seek is in
+// The Photos section of Settings follows the work while it is on screen: the index, the model, the memories. The
+// screen repaints whole (settings.js keeps its scroll).
+const repaintSettings = () => { if (state.app === "settings" && state.path === "/drive") { painted.app = ""; render() } }
 // Memories, the shells' "N years ago": off, or on with the hour of the day's notification — one row of choices. A
 // shell only (the row needs the bridge); off while background is off, because the plan needs the key. Asked on each
 // paint, the row follows.
@@ -515,51 +535,53 @@ function memoriesRowsOf() {
   if (!drive.hasFiles()) return []
   drive.nativeCall("memoriesGet").then((r) => { if (JSON.stringify(r) !== JSON.stringify(memories)) { memories = r; repaintSettings() } }).catch(() => {})
   if (!memories) return [{ name: "Memories", meta: "Looking…" }]
-  if (!memories.background) return [{ name: "Memories", meta: "Off · needs Background backup" }]
+  if (!memories.background) return [{ name: "Memories", meta: "Off · needs Backup › In the background" }]
   return [{
     name: "Memories", meta: memories.on ? `A photo from this day, on the home screen · notified at ${memories.hour}:00` : "Off",
     choices: [{ label: "Off", act: "memories-off", on: !memories.on }, ...MEMORY_HOURS.map((h) => ({ label: `${h}:00`, act: `memories-${h}`, on: memories.on && memories.hour === h }))],
   }]
 }
-setInterval(() => { if (backfillBusy || thumbsFetching()) repaintSettings() }, 2000)
-let counting = false
 // Metadata predicates: "2013", "june 2013", "2013-06", "sep 26" (that day in every year), "sep 26 2021" (a memory),
 // "redmi", "video", "italy", "monterosso al mare", "IMG_2193", "favourites", "partner", "anna", a word of a caption —
 // pure local filter on index fields (t, cam, lens, place, by, name, kind, and a Takeout's fav, from, people, desc,
 // title), instant, works without the model.
-// Unrecognized tokens hand the query to the vector search untouched.
+// Words no photo's metadata holds are the model's: `{ ids, text }` — the photos the metadata words keep (every photo
+// when there are none), and the words left over ("sunset" in "sunset 2024"), "" when there are none.
 // A filename token has to start the name or be one of its segments: "vacation.jpg" is no hit
 // for "cat" — that one is the model's job.
 const nameHit = (name, tok) => name.startsWith(tok) || name.split(/[^a-z0-9]+/).includes(tok)
 const KIND = { photo: "image", photos: "image", image: "image", images: "image", video: "video", videos: "video", clip: "video", clips: "video" }
 const placeOf = (p) => [p.city, p.state, p.country].filter(Boolean).join(" ").toLowerCase()
-// Where Google Photos says a picture came from (a Takeout's `from`), as the Origin chips name it.
+// Where Google Photos says a picture came from (a Takeout's `from`), as the Tags and Source chips name it.
 const FROM = { partner: "Partner", phone: "Phone", web: "Web", picasa: "Picasa", drive: "Drive", creation: "Creations" }
+// How a picture was made, as the file says (media/embed.js fileMeta), as the Source chips name it.
+const SHOT = { camera: "Camera", screenshot: "Screenshot", received: "Received" }
 // A caption or a name is words: a token is a hit on a word it starts, typed as far as it goes.
 const wordHit = (text, tok) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).some((w) => w.startsWith(tok))
 function metaHits(query) {
   const ph = gallery()
-  let year = null, month = null, day = null, kind = null
+  let year = null, month = null, day = null, kind = null, monthAt = -1, mine = false, shot = ""
   const toks = []
-  const nums = [] // 1…31: a day when a month is named, else a word like any other
-  for (const tok of query.toLowerCase().split(/\s+/).filter(Boolean)) {
+  const nums = [] // [at, 1…31]: a day beside a named month ("sep 26"), else a word like any other ("iphone 12")
+  for (const [at, tok] of query.toLowerCase().split(/\s+/).filter(Boolean).entries()) {
     const ym = tok.match(/^((?:19|20)\d{2})(?:-(\d{1,2}))?$/)
     if (ym) { year = ym[1]; if (ym[2] >= 1 && ym[2] <= 12) month = Number(ym[2]); continue }
     const mi = tok.length >= 3 ? MONTHS.findIndex((m) => m.toLowerCase().startsWith(tok)) : -1
-    if (mi >= 0) { month = mi + 1; continue }
+    if (mi >= 0) { month = mi + 1; monthAt = at; continue }
     if (KIND[tok]) { kind = KIND[tok]; continue }
-    if (/^([1-9]|[12]\d|3[01])$/.test(tok)) { nums.push(tok); continue }
+    if (tok === "mine") { mine = true; continue } // not a partner's: the Mine chip, never a file or a caption word
+    if (tok === "camera" || tok === "received" || /^screenshots?$/.test(tok)) { shot = tok.replace(/s$/, ""); continue } // a Source chip, the same
+    if (/^([1-9]|[12]\d|3[01])$/.test(tok)) { nums.push([at, tok]); continue }
     toks.push(tok)
   }
-  if (month != null && nums.length === 1) day = Number(nums[0])
-  else toks.push(...nums)
-  if (year == null && month == null && kind == null && !toks.length) return null
+  const d = nums.find(([at]) => monthAt >= 0 && Math.abs(at - monthAt) === 1)
+  if (d) day = Number(d[1])
+  toks.push(...nums.filter((n) => n !== d).map(([, tok]) => tok))
   const matches = (p, tok) => (p.cam || "").toLowerCase().includes(tok) || (p.lens || "").toLowerCase().includes(tok) || placeOf(p).includes(tok) || (p.by ? deviceName(p.by).toLowerCase().includes(tok) : false) || nameHit(p.name.toLowerCase(), tok)
     || (p.fav === true && /^favou?rites?$/.test(tok)) || FROM[p.from]?.toLowerCase() === tok || (p.people || []).some((n) => wordHit(n, tok)) || (p.desc ? wordHit(p.desc, tok) : false) || (p.title ? nameHit(p.title.toLowerCase(), tok) : false)
-  // Every leftover token must name a camera, a place, a file, a person, an origin or a caption word here, else it's a semantic query ("cat").
-  for (const tok of toks) {
-    if (!ph.months.some((mo) => mo.items.some((p) => matches(p, tok)))) return null
-  }
+  // A leftover token names a camera, a place, a file, a person, an origin or a caption word here, else it's the model's ("cat").
+  const text = toks.filter((tok) => !ph.months.some((mo) => mo.items.some((p) => matches(p, tok))))
+  const words = toks.filter((tok) => !text.includes(tok))
   // A day asked for ("sep 26", "sep 26 2021": a memory's link) is the photo's own date, as the shells date it (t, else
   // mtime) — not its month in the gallery, which falls back on the folder's year and the file's name.
   const at = (p) => new Date(p.t || p.mtime || 0)
@@ -569,33 +591,84 @@ function metaHits(query) {
     if (day == null && month != null && mo.m !== month) continue
     for (const p of mo.items) {
       if (kind === "video" ? !p.video : kind === "image" ? p.video : false) continue
+      if (mine && p.from === "partner") continue
+      if (shot && p.shot !== shot) continue
       if (day != null && (at(p).getDate() !== day || at(p).getMonth() + 1 !== month || (year != null && String(at(p).getFullYear()) !== year))) continue
-      if (!toks.every((tok) => matches(p, tok))) continue
+      if (!words.every((tok) => matches(p, tok))) continue
       ids.push(p.id)
     }
   }
-  return ids
+  return { ids, text: text.join(" ") }
 }
-// What the library holds, as chips: kind, favourites, origins, people, cameras, places, years — a tap types the filter.
-// Counts come from the index alone; nothing is fetched.
-function facetsHTML() {
+// What the gallery holds, as chips, a family per line: Type, Date, Place, People, Tags, Source. A tap toggles its word
+// in the field, one per step of a family: another chip of the step takes its place. Nothing moves on a tap: the lines
+// and their chips are the library's — the first LINES families with a value that is a filter (not every photo), their
+// TOP values — whatever the field says; a query only turns the counts, and dims a chip the other families' words leave
+// without a photo. Place and Date are funnels: a country chosen offers its cities, a year its months, right after it
+// on the same line (a typed city or month alone, at the line's start). A count keeps the width of the library's, so no
+// chip nudges the next. Nothing is fetched.
+// A step's `key` names a photo's values; `sub`, the funnel's next step; `order`, the values' order when not the counts;
+// `typed`, the chip a word metaHits takes for it stands for ("video", "clip" light Videos; "march", Mar).
+const monthOf = (tok) => (tok.length >= 3 ? MONTHS_SHORT[MONTHS.findIndex((m) => m.toLowerCase().startsWith(tok))] : undefined)
+const FACETS = [
+  { title: "Type", key: (p) => (p.video ? "Videos" : "Photos"), typed: (tok) => ({ image: "Photos", video: "Videos" })[KIND[tok]] },
+  { title: "Date", key: (p, mo) => mo.year, order: (ph) => ph.years, sub: { key: (p, mo) => MONTHS_SHORT[mo.m - 1], order: () => MONTHS_SHORT, typed: monthOf } },
+  { title: "Place", key: (p) => p.country, sub: { key: (p) => p.city } },
+  { title: "People", key: (p) => p.people },
+  { title: "Tags", key: (p) => [p.fav === true && "Favourites", p.from === "partner" ? "Partner" : "Mine"], typed: (tok) => (/^favou?rites?$/.test(tok) ? "Favourites" : tok === "partner" ? "Partner" : tok === "mine" ? "Mine" : undefined) },
+  { title: "Source", key: (p) => [SHOT[p.shot], p.cam, p.by && deviceName(p.by), p.from !== "partner" && FROM[p.from]] },
+]
+const LINES = 5
+const TOP = 12
+// A chip's word in the field: whole, any case, a phrase for a name of several words.
+const wordIn = (v) => new RegExp(`(^|[^\\p{L}\\p{N}])${v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[^\\p{L}\\p{N}])`, "iu")
+function facetsHTML(q) {
   const ph = gallery()
-  const all = ph.months.flatMap((mo) => mo.items)
-  const top = (key, n = 8) => { const c = {}; for (const p of all) for (const v of [key(p)].flat()) if (v) c[v] = (c[v] || 0) + 1; return Object.entries(c).sort((a, b) => b[1] - a[1]).slice(0, n) }
-  const chips = (title, rows, q = (v) => v) => rows.length ? `<div class="facet"><div class="meta">${title}</div><div class="chips">${rows.map(([v, n]) => `<button class="chip" data-act="pq-set" data-q="${esc(q(v))}">${esc(v)} <span>${n}</span></button>`).join("")}</div></div>` : ""
-  const videos = all.filter((p) => p.video).length
-  const favs = all.filter((p) => p.fav === true).length
-  return `<div class="facets">
-    ${chips("Type", [["Photos", all.length - videos], ["Videos", videos]].filter(([, n]) => n))}
-    ${chips("", favs ? [["Favourites", favs]] : [])}
-    ${chips("Origin", top((p) => FROM[p.from]))}
-    ${chips("People", top((p) => p.people))}
-    ${chips("Camera", top((p) => p.cam))}
-    ${chips("Device", top((p) => p.by && deviceName(p.by)))}
-    ${chips("Place", top((p) => p.country))}
-    ${chips("City", top((p) => p.city))}
-    ${chips("Year", ph.years.map((y) => [y, ph.yearCounts[y]]))}
-  </div>`
+  const tidy = (s) => s.replace(/\s+/g, " ").trim()
+  const drop = (s, w) => (w ? tidy(s.replace(wordIn(w), "$1")) : s)
+  const count = (key, keep) => {
+    const c = {}
+    for (const mo of ph.months) for (const p of mo.items) if (!keep || keep.has(p.id)) for (const v of new Set([key(p, mo)].flat())) if (v) c[v] = (c[v] || 0) + 1
+    return c
+  }
+  const toks = q.split(/\s+/)
+  // [the field's word a step's chip stands for, the chip], or [] when the field names none.
+  const chosen = (step, lib) => {
+    const w = !q ? "" : step.typed ? toks.find((t) => step.typed(t.toLowerCase())) : Object.keys(lib).sort((a, b) => b.length - a.length).find((v) => wordIn(v).test(q))
+    return w ? [w, step.typed ? step.typed(w.toLowerCase()) : w] : []
+  }
+  const chip = (v, n, lib, next, on, sub) => `<button class="chip${on ? " on" : ""}${sub ? " sub" : ""}" data-act="pq-set" data-q="${esc(next)}"${n || on ? "" : " disabled"}>${esc(v)} <span style="min-width:${String(lib || n).length}ch">${n}</span></button>`
+  // The photos a query keeps: its metadata words', within the model's answer to the rest once it is in — the same
+  // answer the hits come from, so a chip's count is what its tap shows. null: the library.
+  const within = (s) => {
+    if (!s) return null
+    const { ids, text } = metaHits(s)
+    const hits = text && photoSeek.text === text ? new Set(photoSeek.hits) : null
+    return new Set(hits ? ids.filter((id) => hits.has(id)) : ids)
+  }
+  const lines = []
+  for (const f of FACETS) {
+    if (lines.length === LINES) break
+    const lib1 = count(f.key)
+    const [w1, on1] = chosen(f, lib1)
+    const list = (f.order ? f.order(ph) : Object.keys(lib1).sort((a, b) => lib1[b] - lib1[a]).slice(0, TOP)).filter((v) => lib1[v] < ph.total)
+    if (on1 && !list.includes(on1)) list.push(on1) // typed past the library's top: at the end, nothing else moves
+    if (!list.length) continue
+    const lib2 = f.sub && count(f.sub.key)
+    const [w2, on2] = f.sub ? chosen(f.sub, lib2) : []
+    const rest = drop(drop(q, w1), w2) // the other families' words
+    const c1 = count(f.key, within(rest))
+    const chips = list.map((v) => chip(v, c1[v] || 0, lib1[v], v === on1 ? rest : tidy(`${rest} ${v}`), v === on1))
+    if (f.sub && (on1 || on2)) {
+      const base = w1 ? `${rest} ${w1}` : rest
+      const c2 = count(f.sub.key, within(base))
+      const subs = (f.sub.order ? f.sub.order(ph) : Object.keys(c2).sort((a, b) => c2[b] - c2[a])).filter((v) => c2[v]).slice(0, TOP)
+      if (on2 && !subs.includes(on2)) subs.push(on2)
+      chips.splice(on1 ? list.indexOf(on1) + 1 : 0, 0, ...subs.map((v) => chip(v, c2[v] || 0, lib2[v], v === on2 ? base : tidy(`${base} ${v}`), v === on2, true)))
+    }
+    lines.push(`<div class="facet"><div class="meta">${f.title}</div><div class="chips">${chips.join("")}</div></div>`)
+  }
+  return `<div class="facets rows">${lines.join("")}</div>`
 }
 let adopting = null
 let asked = "" // the query the last schedule took: a query set by other means (a ?q= scene) is scheduled when its pane paints
@@ -604,12 +677,12 @@ function schedulePhotoSeek() {
   clearTimeout(pqTimer)
   asked = q
   if (!q) return
-  const meta = metaHits(q)
-  if (meta) {
-    photoSeek = { q, ids: meta, lib: gallery() }
-    paintSeekPane()
-    return
-  }
+  const { ids, text } = metaHits(q)
+  const lib = gallery()
+  const keep = (hits) => { const at = new Set(ids); return hits.filter((id) => at.has(id)) }
+  if (!text) { photoSeek = { q, ids, lib }; paintSeekPane(); return }
+  // The model's answer to the same words (a chip tapped beside "sunset"): the metadata filters it again, at once.
+  if (photoSeek.text === text && photoSeek.hits) { photoSeek = { q, ids: keep(photoSeek.hits), text, hits: photoSeek.hits }; paintSeekPane(); return }
   if (!seek?.enabled()) {
     // Not opted in on this device yet — but an index in the store means some device was: adopt it and search,
     // rather than showing "Enable" to a visitor who typed a query (the site's "sunset" frame, a second device).
@@ -622,9 +695,11 @@ function schedulePhotoSeek() {
   // the perceived latency instead of protecting anything.
   pqTimer = setTimeout(async () => {
     try {
-      const ids = await seek.search(q, 60)
-      if (!ids || state.app !== "photos" || (state.pq || "").trim() !== q) return
-      photoSeek = { q, ids: ids.filter((id) => gallery().ids.has(id)) }
+      const found = await seek.search(text, 60)
+      if (!found || state.app !== "photos" || (state.pq || "").trim() !== q) return
+      // A Live Photo's clip counts as its still, once: the id the metadata and the chips know.
+      const hits = [...new Set(found.filter((id) => lib.ids.has(id)).map((id) => findPhoto(id).id))]
+      photoSeek = { q, ids: keep(hits), text, hits }
       paintSeekPane()
     } catch (e) {
       if (state.app !== "photos" || (state.pq || "").trim() !== q) return
@@ -639,18 +714,45 @@ function paintSeekPane() {
   const open = state.app === "photos" && state.pq != null
   const q = open ? state.pq.trim() : ""
   let pane = document.getElementById("seekpane")
-  if (!root || !open) { pane?.remove(); return }
+  // The gallery's window follows the pane: emptied under it, filled again once it is gone (fillWindow, `covered`).
+  const refill = () => document.getElementById("scroller")?.dispatchEvent(new Event("scroll"))
+  if (!root || !open) { if (pane) { pane.remove(); refill() } return }
   const n = document.querySelector(".hdr .bar .n")
   if (n) n.textContent = q && photoSeek.q === q && !photoSeek.err ? String(photoSeek.ids.length) : "" // the count rides the field, beside ✕
   if (!pane) {
     pane = document.createElement("div")
     pane.id = "seekpane"
-    pane.className = "view searchpane"
-    pane.addEventListener("scroll", () => { fillSeekWindow(); sweepSoon() }, { passive: true })
+    pane.innerHTML = `<div class="view searchpane"></div><div class="railbox"><div class="rail"></div><div class="chip-date" style="top:${CHIP}px"></div></div>`
     root.appendChild(pane)
+    refill()
+    pane.grid = { el: pane.firstChild, rail: pane.querySelector(".rail"), chip: pane.querySelector(".chip-date"), ph: monthsOf([]), last: 0 }
+    bindRail(pane.grid)
   }
-  if (!q) { // the field is open and empty: what there is to filter on
-    if (pane.dataset.key !== "facets") { pane.dataset.key = "facets"; pane.innerHTML = facetsHTML() }
+  const g = pane.grid
+  // Every paint is the chips over a body — the hits by month as the gallery lays them, or a note — and the rail, the
+  // pane's full height as the gallery's (the chips scroll away). The lines stay whatever the field holds, each where it
+  // was swiped to: a chip tapped stays under the finger. A line whose lit chips are all out of sight (a typed word, a
+  // memory's link) slides to the first; one in sight (a city tapped past its country) holds the line where it is.
+  const fill = (ph, note = "") => {
+    const xs = [...g.el.querySelectorAll(".facet .chips")].map((c) => c.scrollLeft)
+    g.ph = ph
+    g.el.innerHTML = facetsHTML(q) + (ph.months.length ? monthsHTML(ph) : note)
+    g.el.querySelectorAll(".facet .chips").forEach((c, i) => {
+      c.scrollLeft = xs[i] || 0
+      const box = c.getBoundingClientRect(), on = [...c.querySelectorAll(".chip.on")].map((b) => b.getBoundingClientRect())
+      if (on.length && on.every((r) => r.left < box.left || r.right > box.right)) c.scrollLeft += on[0].left - box.left
+    })
+    g.rail.innerHTML = railHTML(ph, g.el.clientHeight)
+    g.chip.textContent = ph.months[0]?.label ?? ""
+    onGridScroll(g)
+  }
+  if (!q) { // the field is open and empty: what there is to filter on, over the whole gallery the first tap narrows
+    const ph = gallery()
+    const key = `facets:${ph.folder}:${ph.total}`
+    if (pane.dataset.key === key) return
+    pane.dataset.key = key
+    photoSeek = { q: "", ids: ph.months.flatMap((mo) => mo.items.map((p) => p.id)) }
+    fill(ph)
     return
   }
   // Metadata hits are the gallery's as it was: a gallery the sync has since filled (a memory's link opens before the
@@ -659,10 +761,12 @@ function paintSeekPane() {
   if (stale || (photoSeek.q !== q && asked !== q)) { schedulePhotoSeek(); if (photoSeek.q === q) return }
   const fresh = photoSeek.q === q
   if (!seek?.enabled() && !fresh) {
-    pane.dataset.key = "off"
-    pane.innerHTML = seek
+    const key = `off:${q}:${!!seek}`
+    if (pane.dataset.key === key) return
+    pane.dataset.key = key
+    fill(monthsOf([]), seek
       ? `<div class="seek-note"><button class="go" data-act="seek-on">Enable photo search</button><div>One-time model download; indexing runs on this device. Dates, cameras and places ("june 2013", "redmi", "italy", "video") search instantly without it.</div></div>`
-      : `<div class="seek-note">No matches</div>` // seek layer absent: dates/cameras only
+      : `<div class="seek-note">No matches</div>`) // seek layer absent: dates/cameras only
     return
   }
   const key = `${q}:${fresh ? photoSeek.ids.length : "…"}:${photoSeek.err || ""}:${seek?.state ?? ""}`
@@ -671,31 +775,22 @@ function paintSeekPane() {
   if (!fresh) {
     // Keep the previous hits under the fingers while the next query embeds. A first search on
     // this device is a one-time download: say so here, the badge below only carries progress.
-    if (!pane.querySelector(".mosaic")) {
+    if (!g.el.querySelector(".mosaic")) {
       const once = /loading|downloading|compiling|warming/.test(seek?.state ?? "") ? "<div>First search on this device: the model downloads once, then every search runs here.</div>" : ""
-      pane.innerHTML = `<div class="seek-note">${esc(seek?.state || "Searching…")}${once}</div>`
+      fill(monthsOf([]), `<div class="seek-note">${esc(seek?.state || "Searching…")}${once}</div>`)
     }
     return
   }
   if (photoSeek.err) {
-    pane.innerHTML = `<div class="seek-note">Search failed: ${esc(photoSeek.err)}<div>Retry with a keystroke.</div></div>`
+    fill(monthsOf([]), `<div class="seek-note">Search failed: ${esc(photoSeek.err)}<div>Retry with a keystroke.</div></div>`)
     return
   }
   const empty = !seek ? "No matches"
     : !seek.count() ? "Nothing indexed yet — open the app on a desktop to build the index"
     : `No matches · ${seek.count()} indexed${/pending|waiting|indexing/.test(seek.state) ? ", still filling" : ""}`
-  // Hits in pages, tiles only around the window (fillWindow): a date or a camera names thousands.
-  pane.innerHTML = photoSeek.ids.length
-    ? Array.from({ length: Math.ceil(photoSeek.ids.length / PAGE) }, (_, i) => `<div data-i="${i}" data-n="${Math.min(PAGE, photoSeek.ids.length - i * PAGE)}"><div class="mosaic p"></div></div>`).join("")
-    : `<div class="seek-note">${esc(empty)}<div>${esc(seek?.state || "")}</div></div>`
-  fillSeekWindow()
-  sweepSoon()
-}
-const PAGE = 60
-function fillSeekWindow() {
-  const pane = document.getElementById("seekpane")
-  if (!pane?.firstElementChild?.dataset.n) return
-  fillWindow(pane, (section) => { const i = Number(section.dataset.i); return photoSeek.ids.slice(i * PAGE, (i + 1) * PAGE).map(findPhoto) })
+  // The chips, lit by the field: another tap narrows, widens or swaps. Then the hits, newest first by month — the
+  // model's best as well: the rail runs on dates.
+  fill(monthsOf(photoSeek.ids.map(findPhoto).filter(Boolean)), `<div class="seek-note">${esc(empty)}<div>${esc(seek?.state || "")}</div></div>`)
 }
 
 // One similarity ranking per viewer target, after the optional index has loaded.
@@ -775,14 +870,11 @@ const app = {
     if (act === "seek-index-now") { indexNow(); return true }
     if (act === "seek-pause") { seek.pause(true); painted.app = ""; render(); return true }
     if (act === "seek-resume") { seek.pause(false); kickSeek(); painted.app = ""; render(); return true }
-    // The user's own act relists t/ first: another device may have minted since this page opened.
-    if (act === "thumbs-mint") { cached = null; repaintSettings(); listThumbs(true).then(() => backfillThumbs(true)); return true }
-    if (act === "thumbs-warm") { listThumbs(true).then(() => { const pass = warmThumbs(photos().items); repaintSettings(); return pass }).then(() => backfillThumbs()).finally(() => { cached = null; repaintSettings() }); return true }
     if (act === "seek-warm") { seek.warmText().then(() => seek.installed()).then((i) => { installedNow(i) }); return true } // the text tower onto the disk and into RAM; the row follows seek.onchange
     if (state.app !== "photos") return false
-    if (act === "pq-set") { // a facet chip: the filter lands in the field as if typed
+    if (act === "pq-set") { // a facet chip: the field as the tap leaves it, its word added, swapped or taken out
       const q = document.querySelector(".pq")
-      if (q) { q.value = el.dataset.q; q.focus() }
+      if (q) q.value = el.dataset.q // no focus: a keyboard would cover the chips the next tap wants
       state.pq = el.dataset.q
       schedulePhotoSeek()
       paintSeekPane()
@@ -885,73 +977,40 @@ const seekReady = import("./seek.js").then((m) => {
   }
   app.kick = kickSeek
   app.landed = (rec) => { if (rec.tk) kickSeek() } // a thumb just went up with its original: the index may take it
+  app.giving = (put, ids) => seek.give(put, ids) // a give link carries the search rows of what it gives (drive.share `parts`)…
+  app.taking = (reader) => seek.take(reader) // …and the taker keeps them: none of those photos is embedded twice
   app.warm = () => { if (seek.enabled() && !seek.lean()) seek.warmText?.() } // the text tower; a lean device (phone, shell) keeps its RAM until the search bar opens
-  // Settings › Photos: the library in numbers, one per row. The store's thumbs from the Set the grid already keeps
-  // (listThumbs, fed by every mint and fetch here) — never a fresh listing of t/ for a row: 18k lines, 1.5 MB, on the
-  // link the work below saturates. The device's thumbs from one walk of the sealed store, sized from the same keys.
-  // Counted once per paint of Settings, again after a pass or on the user's own act; the mint's own row follows `mint`.
-  const countCached = async () => {
-    if (counting) return
-    counting = true
-    try {
-      const [cache, have] = await Promise.all([thumbCache(), listThumbs()])
-      const keys = cache ? await cache.keys() : []
-      const held = new Set(keys.map((k) => k.slice(3)))
-      const seen = new Set() // an album's copy names the same object: one thumb, counted once
-      let store = 0, here = 0
-      const toMake = [], failed = []
-      for (const p of photos().items) {
-        if (seen.has(p.o)) continue
-        seen.add(p.o)
-        if (have.has(p.o)) { store++; if (held.has(p.o)) here++ }
-        else if (p._noThumb) failed.push(`${p.name} (${p._noThumb})`)
-        else toMake.push(p)
-      }
-      cached = { here, store, bytes: cache ? await cache.size(keys) : 0, toMake: toMake.length, makeBytes: toMake.reduce((n, p) => n + (p.size || 0), 0), failed, fetched: catchup.fetch.n }
-    } catch { cached = { here: 0, store: 0, bytes: 0, toMake: 0, makeBytes: 0, failed: [], fetched: catchup.fetch.n } }
-    finally { counting = false }
-    repaintSettings()
-  }
   let installed = null
   installedNow = (i) => { installed = i; repaintSettings() }
-  // Settings › Photos: the library, then each layer this device builds over it — blurs, thumbnails, the index, the
-  // model — as what is left to do and what it holds here. One act per row, the next step of that layer.
+  // "N left" counts what no device indexed, so the index is read in first (the same load a search does) — on a
+  // building session only: sync loads it there anyway, while a phone holding it beside the thumbs' catch-up is
+  // jetsammed and reloaded into this very screen. The iOS shell counts natively (Index.swift); a lean browser has no count.
+  let indexHere = 0 // 0 not asked, 1 loading, 2 in
+  let nativeLeft = null // the iOS shell's `indexState`: null not asked, -1 asked, -2 never ran (Index.state is {} until then), else its pending count
+  // Settings › Photos: the library in numbers, the photo search as one state with its next step (opt in, download the
+  // model, pause or resume the index) and the memories.
   app.settings = () => {
     const items = photos().items
     if (!items.length) return null
-    let stills = 0, clips = 0, live = 0, ph = 0
-    for (const p of items) { if (p.video) clips++; else stills++; if (p.live) live++; if (p.ph) ph++ }
+    let stills = 0, clips = 0, live = 0
+    for (const p of items) { if (p.video) clips++; else stills++; if (p.live) live++ }
     const library = { name: "Library", meta: `${stills} photos${live ? ` · ${live} Live` : ""} · ${clips} videos` }
-    const blurs = { name: "Blurs", meta: ph < items.length ? `${items.length - ph} left` : "All made" }
-    // The thumbnails: on the store, on this device (the fast gallery — counted at the last count, plus what landed since),
-    // still to make here from the originals — and how many this device tried and could not.
-    const here = cached ? Math.min(cached.store, cached.here + catchup.fetch.n - cached.fetched) : 0
-    const failed = cached?.failed.length ? ` · ${cached.failed.length} failed` : ""
-    const held = cached ? `${here} here, ${pretty(cached.bytes)}` : ""
-    const thumbs = !cached ? { name: "Thumbnails", meta: "Counting…" }
-      : backfillBusy && mint.total ? { name: "Thumbnails", meta: `Making ${mint.done} of ${mint.total}${catchup.make.failed ? ` · ${catchup.make.failed} failed` : ""}` }
-      : thumbsFetching() ? { name: "Thumbnails", meta: `Fetching ${cached.store - here} · ${held}` }
-      : here < cached.store ? { name: "Thumbnails", meta: `${cached.store - here} to fetch${cached.toMake ? `, ${cached.toMake} to make` : ""} · ${held}`, act: "thumbs-warm", label: "Fetch now" }
-      : cached.toMake ? { name: "Thumbnails", meta: `${cached.toMake} to make, ${pretty(cached.makeBytes)} to read${failed}`, act: "thumbs-mint", label: "Make now" }
-      : { name: "Thumbnails", meta: `All here · ${here}, ${pretty(cached.bytes)}${failed}` }
-    const n = seekPending()
-    const indexes = !seek.enabled() ? { name: "Indexes", meta: "Off · dates and places still search", act: "seek-on", label: "Enable" }
-      : seek.paused() ? { name: "Indexes", meta: `${n} left · paused`, act: "seek-resume", label: "Resume" }
-      : drive.nativeKind() === "ios" && n ? { name: "Indexes", meta: `${n} left · on the charger`, act: "seek-index-now", label: "Index now" }
-      : n && seek.builds() ? { name: "Indexes", meta: `${n} left · ${/^indexing|^reading text/.test(seek.state) ? "indexing" : "after thumbnails"}`, act: "seek-pause", label: "Pause" }
-      : { name: "Indexes", meta: n ? `${n} left · needs an indexing device` : `All indexed · ${stills}` }
-    // Cold: on the disk, not in RAM (the first query pays the load). Warm: loaded, a query answers at once. Active: at work.
-    const busy = /downloading|compiling|warming/.test(seek.state)
-    const parts = installed ? [installed.text && "text", installed.vocab && "vocabulary", installed.vision && "vision"].filter(Boolean).join(", ") : ""
-    const model = !seek.enabled() ? null
-      : !installed ? { name: "Model", meta: "Looking…" }
-      : busy ? { name: "Model", meta: `Active · ${seek.state}` }
-      : !(installed.text && installed.vocab) ? { name: "Model", meta: "Not downloaded · ~280 MB", act: "seek-warm", label: "Download" }
-      : seek.warm() ? { name: "Model", meta: `Warm · ${parts}` }
-      : { name: "Model", meta: `Cold · ${parts}`, act: "seek-warm", label: "Warm up" }
+    const ios = drive.nativeKind() === "ios"
+    if (seek.enabled() && seek.builds() && !indexHere) { indexHere = 1; seek.load().catch(() => {}).finally(() => { indexHere = 2; repaintSettings() }) }
+    if (seek.enabled() && ios && nativeLeft == null) { nativeLeft = -1; drive.nativeCall("indexState").then((st) => { nativeLeft = typeof st?.pending === "number" ? st.pending : -2; repaintSettings() }, () => { nativeLeft = -2 }) }
+    const n = seek.builds() ? seekPending() : ios ? Math.max(0, nativeLeft) : 0
+    const search = !seek.enabled() ? { name: "Photo search", meta: "Off · dates, cameras and places still search", act: "seek-on", label: "Enable" }
+      : !installed ? { name: "Photo search", meta: "Looking…" }
+      : /downloading|compiling|warming/.test(seek.state) ? { name: "Photo search", meta: `Active · ${seek.state}` }
+      : !(installed.text && installed.vocab) ? { name: "Photo search", meta: "Model not downloaded · ~280 MB", act: "seek-warm", label: "Download" }
+      : (seek.builds() && indexHere < 2) || (ios && nativeLeft === -1) ? { name: "Photo search", meta: "Counting…" }
+      : ios && nativeLeft === -2 ? { name: "Photo search", meta: "On · counts at the next run on the charger", act: "seek-index-now", label: "Index now" }
+      : seek.paused() ? { name: "Photo search", meta: `${n} left · paused`, act: "seek-resume", label: "Resume" }
+      : ios && n ? { name: "Photo search", meta: `${n} left · on the charger`, act: "seek-index-now", label: "Index now" }
+      : n && seek.builds() ? { name: "Photo search", meta: `${n} left · ${/^indexing|^reading text/.test(seek.state) ? "indexing" : "after thumbnails"}`, act: "seek-pause", label: "Pause" }
+      : { name: "Photo search", meta: n ? `${n} left · needs an indexing device` : seek.builds() || ios ? `All indexed · ${stills}` : "On · the index other devices build" }
     if (seek.enabled() && !installed) seek.installed().then(installedNow)
-    if (!cached) countCached()
-    return { title: "Photos", rows: [library, blurs, thumbs, indexes, model, ...memoriesRowsOf()].filter(Boolean) }
+    return { title: "Photos", rows: [library, search, ...memoriesRowsOf()] }
   }
   app.flags = () => ({ seek: seek.enabled() }) // publishDisk: the shells' background tasks honour the opt-in
   if (state.pq && deckScene) seekOn() // a deck's ?q= scene (below): the search runs once seek is in; a memory's link is dates only
@@ -959,7 +1018,6 @@ const seekReady = import("./seek.js").then((m) => {
   return seek
 }).catch(() => null)
 app.pending = () => thumbActive > 0 || thumbQ.length > 0 // tiles the grid is reading: the warm pass and the index wait
-setInterval(() => { if (state.app === "settings" && cached && (backfillBusy || cached.here < cached.store)) repaintSettings() }, 10_000) // the row follows the work
 // A deck scene (?code=…&scene=photos&q=…, app.js paintScene) and a memory's link (/photos?q=sep+26): the search opens
 // on the query with the drive — at boot, or when the shell routes a memory into the page already open (`drive-open`,
 // app.js driveOpen). A memory's `q` leaves the URL, so a reload is the gallery again.

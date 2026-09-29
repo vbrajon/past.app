@@ -5,7 +5,8 @@
 import { drive } from "../../drive.js"
 import { IMAGE, VIDEO, adopt, applyRec, catchup, clock, contributions, diag, esc, icon, objOf, owned, register, state, wide } from "../../app.js"
 import { concat, movie, pickThumbs, videoTrack } from "./mp4.js"
-import { exifThumb, heifThumb } from "./embed.js"
+import { exifThumb, fileMeta, heifThumb } from "./embed.js"
+import { placeAt } from "./places.js"
 
 // --- § thumbs: the sealed cache, the blur, the mint, the warm pass ---
 // Thumb cache: sealed under the MK like the index, disposable, wiped with the account. The first open is timed:
@@ -69,6 +70,23 @@ export async function flushMeta() {
   if (!Object.keys(m).length || !drive.mk) return
   try { await drive.journal({ op: "meta", m }) } catch { Object.assign(metaPatch, m) }
 }
+// What the file says about itself (fileMeta: how it was made, the camera, the place), for the fields its entry lacks:
+// a sidecar's place, an earlier pass's word stay. The mint stages it from the head it reads anyway; photos.js reads the
+// heads of the rest.
+export function stageHead(id, name, head) {
+  const e = state.entries[id]
+  if (!e) return
+  const fresh = Object.fromEntries(Object.entries(fileMeta(name, head)).filter(([k]) => e[k] === undefined))
+  if (Object.keys(fresh).length) stageMeta(id, fresh)
+}
+// Where it was taken, in words (places.js: the town, the country's code), for an entry with a position and none yet —
+// from a sidecar, the head, a phone. Any device: the list is read once, when a position first needs naming.
+export async function stagePlace(id) {
+  const e = state.entries[id]
+  if (!e?.ll || e.cc !== undefined) return
+  const place = await placeAt(e.ll)
+  stageMeta(id, e.city === undefined && place.city ? place : { cc: place.cc }) // "": the open sea, looked at
+}
 // The thumbnail the camera already wrote, when the file carries one big enough to stand in for a
 // 384 px tile: a Range GET of the head (plus the item's extent for HEIC) instead of the whole
 // original — 16 KB against 4 MB on a phone photo. Below 256 px it would show, so we pay the
@@ -76,12 +94,8 @@ export async function flushMeta() {
 // The file key rides the entry until compaction moves it to /.keys; without it plainRange reads
 // the 64-byte head once more — still small reads, never the original.
 const EMBED_MIN = 256
-async function embedded(p, name) {
+async function embedded(p, name, head) {
   const jpeg = /\.jpe?g$/i.test(name)
-  const heic = /\.hei[cf]$/i.test(name)
-  if ((!jpeg && !heic) || p.size == null) return null
-  const path = `/o/${p.o}`
-  const head = await drive.plainRange(path, 0, Math.min(p.size, 64 << 10), { size: p.size, k: p.k }) // meta/EXIF live at the front
   if (jpeg) {
     const t = exifThumb(head)
     if (!t) return null
@@ -93,7 +107,7 @@ async function embedded(p, name) {
   if (!t || Math.max(t.width, t.height) < EMBED_MIN) return null
   const parts = []
   for (const [off, len] of t.ranges) {
-    parts.push(off + len <= head.length ? head.subarray(off, off + len) : await drive.plainRange(path, off, off + len, { size: p.size, k: p.k }))
+    parts.push(off + len <= head.length ? head.subarray(off, off + len) : await drive.plainRange(`/o/${p.o}`, off, off + len, { size: p.size, k: p.k }))
   }
   const frame = await decodeSample({ codec: t.codec, description: t.description }, concat(parts))
   return frame && oriented(frame)
@@ -116,8 +130,10 @@ function oriented(src, orientation = 1) {
 export async function genThumb(p) {
   const { id, o } = p
   const name = (p.path || p.name || state.entries[id]?.path || "").split("/").pop() || ""
-  const bmp = await embedded(p, name).catch(() => null) || await createImageBitmap(new Blob([await drive.get(`/o/${o}`)]))
+  const head = /\.(jpe?g|hei[cf])$/i.test(name) && p.size != null ? await drive.plainRange(`/o/${o}`, 0, Math.min(p.size, 64 << 10), { size: p.size, k: p.k }).catch(() => null) : null // meta/EXIF live at the front
+  const bmp = (head && await embedded(p, name, head).catch(() => null)) || await createImageBitmap(new Blob([await drive.get(`/o/${o}`)]))
   stageMeta(id, { ph: phOf(bmp) })
+  if (head || /\.png$/i.test(name)) stageHead(id, name, head)
   const t = await scaleBlob(bmp, 384, 0.7)
   bmp.close?.()
   const bytes = new Uint8Array(await t.arrayBuffer())
@@ -242,7 +258,6 @@ async function warmAll(list) {
   return cold.filter((p) => !warmed.has(p.o)).length
 }
 export const thumbsWarm = () => thumbsAllHere // every stored thumb is on this device — never true between two tries of the pass
-export const thumbsFetching = () => !!warming // a pass is on the line now: Settings shows it instead of offering one
 // The blur placeholder from thumb bytes already in hand: one 8 px decode, journalled in batch.
 async function stagePh(p, bytes) {
   if (!p?.id || p.ph) return
@@ -838,16 +853,21 @@ register("media", {
   dismiss() { if (!document.querySelector(".lightbox.photo")) return false; closePhoto(); return true },
   preview,
   // What rides a put record beside the bytes: the 8 px blur and the thumb's key, the thumb on the store before the
-  // original. `read()` is the file's head (2 MiB of a streamed one): enough for a still and a clip's first keyframe.
+  // original — and a still's own word on how it was made, its camera, its place (fileMeta), even one this browser
+  // cannot decode. `read()` is the file's head (2 MiB of a streamed one): enough for a still and a clip's first keyframe.
   async sidecar(id, path, read) {
     if (!IMAGE.test(path) && !VIDEO.test(path)) return null
+    let file = {}
     try {
-      const got = await localThumb(await read(), path)
-      if (!got) return null
+      const head = await read()
+      if (/\.(jpe?g|hei[cf]|png)$/i.test(path)) file = fileMeta(path.slice(path.lastIndexOf("/") + 1), head)
+      if (file.ll) Object.assign(file, await placeAt(file.ll).catch(() => ({}))) // offline: the pass names it later
+      const got = await localThumb(head, path)
+      if (!got) return file
       const tk = await drive.put(`/t/${id}`, got.bytes)
       rememberThumb(id)
-      return { ph: got.ph, tk }
-    } catch { return null } // undecodable here (HEIC…): thumb stays lazy
+      return { ...file, ph: got.ph, tk }
+    } catch { return file } // undecodable here (HEIC…): thumb stays lazy
   },
   act(act, el) {
     if (act !== "photo") return false

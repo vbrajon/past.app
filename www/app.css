@@ -204,6 +204,9 @@ audio.pv-player { width: min(100%, 480px); }
   opacity: 0; transition: opacity .15s;
 }
 .rail.live ~ .chip-date, .rail.scrolling ~ .chip-date { opacity: 1; }
+/* the photo search: its view over the gallery, its rail the full height beside it, as the gallery's */
+#seekpane { position: absolute; inset: 0; z-index: 3; }
+#seekpane .railbox { position: absolute; top: 0; right: 0; bottom: 0; width: var(--rail); z-index: 4; }
 .scrim { position: absolute; inset: 0; background: var(--scrim); z-index: 8; }
 /* the sheet: a card from the bottom edge, never taller than the page, scrolls inside. --gutter centres the content on wide screens. */
 .sheet {
@@ -260,6 +263,10 @@ audio.pv-player { width: min(100%, 480px); }
 .settings .meta { font-size: 12px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .settings .section.wrap .meta { white-space: normal; overflow-wrap: anywhere; }
 .settings .row .alt { flex: none; height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: transparent; font-size: 13px; white-space: nowrap; }
+.settings .row input { flex: 1 1 0; min-width: 0; } /* a row of fields (Follow a link) fits the width: nothing scrolls sideways */
+.settings .row input[type="password"] { flex: 0 1 110px; }
+.settings .row .go { flex: none; height: 32px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--btn); color: var(--on-btn); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.settings { overflow-x: hidden; }
 .settings .row.pick { flex-wrap: wrap; row-gap: 8px; }
 .settings .row.pick .body { flex: 1 1 160px; } /* the name keeps its room: too many choices go under it */
 .settings .choices { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -278,12 +285,17 @@ audio.pv-player { width: min(100%, 480px); }
 .searchpane .chip span { color: var(--muted); margin-left: 4px; font-variant-numeric: tabular-nums; }
 .searchpane .chip.on { background: var(--btn); color: var(--on-btn); }
 .searchpane .chip.on span { color: inherit; opacity: .7; }
-/* above the hits: a family per line, swiped sideways, so the photos stay in sight */
-.searchpane .facets.q { gap: 8px; padding-bottom: 12px; }
-.searchpane .facets.q .facet { display: flex; align-items: center; gap: 8px; }
-.searchpane .facets.q .facet .meta { flex: none; width: 52px; margin: 0; }
-.searchpane .facets.q .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-.searchpane .facets.q .chip { flex: none; white-space: nowrap; }
+/* Photo search: one line per family, its name at the left, lined up with the grid — the same empty or above the hits,
+   on a phone or a desk. A line never wraps, it slides sideways; a count holds its width (inline min-width, in digits).
+   A chip without a photo under the other filters dims in place; a funnel's step (a city, a month) is outlined. */
+.searchpane .facets.rows { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px 0 12px 16px; }
+.searchpane .facets.rows .facet { display: flex; align-items: flex-start; gap: 8px; }
+.searchpane .facets.rows .facet .meta { display: block; flex: none; width: 56px; margin: 0; line-height: 30px; }
+.searchpane .facets.rows .chips { flex: 1; min-width: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-right: 16px; }
+.searchpane .facets.rows .chip { flex: none; white-space: nowrap; }
+.searchpane .facets.rows .chip span { display: inline-block; text-align: left; }
+.searchpane .facets.rows .chip:disabled { opacity: .35; }
+.searchpane .facets.rows .chip.sub:not(.on) { background: none; box-shadow: inset 0 0 0 1px var(--line); }
 .busy {
   position: fixed; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); left: 50%; transform: translateX(-50%); z-index: 40;
   padding: 8px 16px; border-radius: 999px; background: var(--panel);

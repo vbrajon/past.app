@@ -132,7 +132,7 @@ async function picture(d: { ev: <T>(e: string) => Promise<T> }, name: string) {
   writeFileSync(file, Buffer.from(b64, "base64"))
   return file
 }
-const record = (name: string) => `import("/app.js").then((m) => { const e = Object.values(m.owned).find((e) => e.path.endsWith(${JSON.stringify("/" + name)})); return e && { path: e.path, ph: !!e.ph, tk: !!e.tk } })`
+const record = (name: string) => `import("/app.js").then((m) => { const e = Object.values(m.owned).find((e) => e.path.endsWith(${JSON.stringify("/" + name)})); return e && { path: e.path, ph: !!e.ph, tk: !!e.tk, shot: e.shot } })`
 
 test.skipIf(!CHROME)("first device: passkey, paper code, upload, reload; second device: code, passkey offered, file readable", async () => {
   const port = await serve()
@@ -186,12 +186,14 @@ test.skipIf(!CHROME)("first device: passkey, paper code, upload, reload; second 
   })()`)
   expect(reg).toEqual({ names: [expect.stringMatching(/^MacIntel [0-9a-f]{4}$/), expect.stringMatching(/^MacIntel [0-9a-f]{4}$/)], byA: true, cred: true })
   expect(reg.names[0]).not.toBe(reg.names[1])
-  // The page: devices by last write (A wrote, B did not), the ways in, the two passkeys, the paper code.
-  await b.ev("import('/app.js').then((m) => m.dispatch({ type: 'go', app: 'settings', path: '/devices' }))")
-  await b.until("document.querySelectorAll('.settings .section')[2]?.querySelectorAll('.row').length === 2")
-  const rows = await b.ev<string[][]>("[...document.querySelectorAll('.settings .section')].map((s) => [...s.querySelectorAll('.row .name')].map((n) => n.textContent))")
-  expect(rows).toEqual([reg.names, ["Add this device", "Add a computer", "Recovery code"], ["MacIntel", "MacIntel"], ["paper"]])
-  expect(await b.ev<string[]>("[...document.querySelectorAll('.settings .section')[0].querySelectorAll('.row .meta')].map((n) => n.textContent)")).toEqual([expect.stringMatching(/^1 files · \d/), "this device · 0 files · passkey MacIntel"])
+  // Access › Devices: one list, devices by last write (A wrote, B did not), each with the passkey it holds — A's
+  // revocable from B, B's own not — then the ways in. The paper code hangs off the Recovery code row, not the list.
+  await b.ev("import('/app.js').then((m) => m.dispatch({ type: 'go', app: 'settings', path: '/access' }))")
+  await b.until("[...document.querySelectorAll('.settings .section')[1]?.querySelectorAll('.row .meta') ?? []].filter((m) => /passkey/.test(m.textContent)).length === 2")
+  const rows = await b.ev<string[][]>("[...document.querySelectorAll('.settings .section')].map((s) => [s.querySelector('h2'), ...s.querySelectorAll('.row .name')].map((n) => n.textContent))")
+  expect(rows).toEqual([["Shares"], ["Devices", ...reg.names, "Add this device", "Add a computer", "Recovery code"]])
+  expect(await b.ev<string[]>("[...document.querySelectorAll('.settings .section')[1].querySelectorAll('.row .meta')].slice(0, 2).map((n) => n.textContent)")).toEqual([expect.stringMatching(/^1 files · .* · passkey MacIntel$/), "this device · 0 files · passkey MacIntel"])
+  expect(await b.ev<string[][]>("[...document.querySelectorAll('.settings .section')[1].querySelectorAll('.row')].slice(0, 2).map((r) => [...r.querySelectorAll('button')].map((b) => b.textContent))")).toEqual([["Rename", "Revoke"], ["Rename"]])
 }, 90_000)
 
 // With every app in: a picture uploaded from Files lands in the gallery by year, its blur and thumb journaled beside
@@ -201,7 +203,7 @@ test.skipIf(!CHROME)("apps: a picture lands in the gallery with its thumb, the g
   const a = await firstDevice(await serve())
   await a.pick(await picture(a, "smoke.jpg"))
   expect(await a.until(`${record("smoke.jpg")}.then((e) => !!e?.tk)`)).toBe(true)
-  expect(await a.ev(record("smoke.jpg"))).toEqual({ path: expect.stringMatching(/^\/photos\/\d{4}\/smoke\.jpg$/), ph: true, tk: true })
+  expect(await a.ev(record("smoke.jpg"))).toEqual({ path: expect.stringMatching(/^\/photos\/\d{4}\/smoke\.jpg$/), ph: true, tk: true, shot: "received" }) // a canvas writes no camera
   await a.ev("document.querySelector('.q-row[data-path=\"/photos\"]').click(); 1")
   expect(await a.until("import('/app.js').then((m) => m.state.app === 'photos' && !!document.querySelector('.th[data-act=photo]'))")).toBe(true)
   await a.ev(`import('/app.js').then((m) => m.dispatch({ type: 'go', app: 'files', path: '/photos/${new Date().getFullYear()}' }))`)
@@ -252,7 +254,7 @@ test.skipIf(!CHROME)("photos: the star journals fav on every entry of the object
     await m.refreshDrive(); return 1 })()`)
   const favs = `import("/app.js").then((m) => Object.values(m.owned).filter((e) => e.path.endsWith("/star.jpg")).map((e) => e.fav))`
   const star = "document.querySelector('.lightbox [data-act=fav]')?.textContent"
-  const favourites = "(() => { document.querySelector('[data-act=search]').click(); document.querySelector('.pq').value = 'favourites'; document.querySelector('.pq').dispatchEvent(new Event('input', { bubbles: true })); return 1 })()"
+  const favourites = "(() => { document.querySelector('[data-act=search]').click(); document.querySelector('.pq').value = 'favorite'; document.querySelector('.pq').dispatchEvent(new Event('input', { bubbles: true })); return 1 })()"
   const hits = "document.querySelectorAll('#seekpane .th[data-act=photo]').length"
   expect(await a.ev(favs)).toEqual([null, null]) // absent (undefined comes back null over CDP)
   await a.ev("document.querySelector('.q-row[data-path=\"/photos\"]').click(); 1")
@@ -265,6 +267,10 @@ test.skipIf(!CHROME)("photos: the star journals fav on every entry of the object
   await a.ev("document.querySelector('.lightbox [data-act=close]').click(); 1")
   await a.ev(favourites)
   expect(await a.until(`${hits} === 1`)).toBe(true)
+  // The word typed is the chip's: Favourites lit, and a tap takes the filter out of the field, not beside it.
+  expect(await a.until("document.querySelector('#seekpane .chip.on')?.firstChild.textContent.trim() === 'Favourites'")).toBe(true)
+  await a.ev("document.querySelector('#seekpane .chip.on').click(); 1")
+  expect(await a.ev("document.querySelector('.pq').value")).toBe("")
 
   await a.reload()
   expect(await a.until(`${favs}.then((f) => f.length === 2 && f.every((v) => v === true) && !!document.querySelector('.photos .th[data-act=photo]'))`)).toBe(true)
@@ -332,9 +338,9 @@ test.skipIf(!CHROME)("backup: one pass over the camera roll and a picked folder;
       filesOp: (op, json, id) => reply(id, op === "filesTrees" ? [{ treeId: "t", name: "Docs" }] : op === "filesList" ? [{ id: "f1", relpath: "x.txt", size: shell.doc.length, mtime: shell.docAt }] : op === "filesRead" ? btoa(shell.doc) : null),
     }
     return 1 })()`)
-  await a.ev("import('/app.js').then((m) => { m.dispatch({ type: 'go', app: 'settings', path: '/' }); return 1 })")
+  await a.ev("import('/app.js').then((m) => { m.dispatch({ type: 'go', app: 'settings', path: '/drive' }); return 1 })")
   expect(await a.until("!!document.querySelector('.settings [data-act=backup]')")).toBe(true)
-  const backupMeta = "[...document.querySelectorAll('.settings .row')].find((r) => r.querySelector('.name')?.textContent === 'Backup').querySelector('.meta').textContent"
+  const backupMeta = "[...document.querySelectorAll('.settings .row')].find((r) => r.querySelector('.name')?.textContent === 'Back up').querySelector('.meta').textContent"
   const paths = "import('/app.js').then((m) => Object.values(m.owned).map((e) => e.path).filter((p) => !p.startsWith('/.')).sort())"
 
   let done = a.dialog()
@@ -350,7 +356,8 @@ test.skipIf(!CHROME)("backup: one pass over the camera roll and a picked folder;
   expect(await a.ev(paths)).toEqual(["/Docs/x.txt", "/photos/2020/a.jpg", "/photos/2020/b.jpg"])
   expect([await a.read("x.txt"), await a.read("b.jpg")]).toEqual(["v2 longer", "photo b"])
   expect(await a.until(`${backupMeta} === "Camera roll, Docs · up to date"`)).toBe(true)
-  expect(await a.ev("[...document.querySelectorAll('.settings .row')].find((r) => r.querySelector('.name')?.textContent.startsWith('localhost')).querySelector('.meta').textContent")).toBe("0 MB · 3 files") // whole units, a plain count: no locale separator
+  // The drive row, same screen: whole units, a plain count: no locale separator.
+  expect(await a.ev("[...document.querySelectorAll('.settings .row')].find((r) => r.querySelector('.name')?.textContent.startsWith('localhost')).querySelector('.meta').textContent")).toBe("0 MB · 3 files")
 
   await a.ev(`(() => { Object.assign(window.__shell, { denied: true, doc: "v3 longer still", docAt: ${Date.UTC(2021, 0, 3)} }); return 1 })()`)
   done = a.dialog()
