@@ -7,6 +7,7 @@
 // move a given file from one home to another on the same box without copying its bytes.
 import { handleOf, type Env } from "./account"
 import html from "./fleet.html"
+import { reportsPage } from "./reports"
 
 type FleetEnv = Env & { HETZNER_TOKEN?: string; ACCESS_TEAM?: string; ACCESS_AUD?: string }
 type StorageBoxJson = {
@@ -209,6 +210,7 @@ export async function fleet(req: Request, env: Env, url: URL, forget: (handle: s
   const fe = env as FleetEnv // vars and secrets declared in wrangler.jsonc next to this file
   if (!(await person(req, fe))) return Response.json({ error: "access required" }, { status: 401 })
   if (req.method === "GET" && url.pathname === "/") return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } })
+  if (req.method === "GET" && /^\/reports(\/|$)/.test(url.pathname)) return reportsPage(env, url)
   if (!fe.HETZNER_TOKEN) return Response.json({ error: "HETZNER_TOKEN not set" }, { status: 503 })
   const hz = hetzner(fe.HETZNER_TOKEN)
   try {

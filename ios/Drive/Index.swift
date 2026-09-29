@@ -104,9 +104,10 @@ enum Index {
             }
             for p in todo {
                 if shouldStop() { ok = false; break }
-                guard let img = thumb(p.o) else { continue }
-                guard let group = embed(img, tower) else { continue }
-                staged.append((p.id, group.map { $0.row }, group.map { $0.s }))
+                autoreleasepool { // a whole library in one GCD block: without a pool per photo the thumbs, crops and Vision results pile up until the run ends — gigabytes, and iOS kills the app
+                    guard let img = thumb(p.o), let group = embed(img, tower) else { return }
+                    staged.append((p.id, group.map { $0.row }, group.map { $0.s }))
+                }
                 if staged.count >= flushVectors { flush() }
             }
             flush()
@@ -126,8 +127,10 @@ enum Index {
         }
         for p in ocrTodo() {
             if shouldStop() { ok = false; break }
-            guard let img = thumb(p.o) else { continue }
-            ostaged.append((p.id, recognize(img)))
+            autoreleasepool {
+                guard let img = thumb(p.o) else { return }
+                ostaged.append((p.id, recognize(img)))
+            }
             if ostaged.count >= flushText { oflush() }
         }
         oflush()
@@ -140,9 +143,16 @@ enum Index {
 
     private static func ids(_ ses: [String: Any], mk: Data, folded: String, prefix: String) throws -> Set<String> {
         var out = Set<String>()
+        // A chunk's header: v1 is JSON whole (the rows in base64 inside); v2 (seek.js packIndex) is "SEK2", the
+        // header's length, the header, then the rows — the ids are in the header, the rows are never parsed.
         let read = { (path: String) -> [String: Any]? in
             guard let sealed = try? DriveStore.get(ses, path: path), let plain = try? DriveCrypto.decrypt(mk: mk, input: sealed),
                   let gz = try? DriveStore.gunzip(plain) else { return nil }
+            if gz.count >= 8, gz.prefix(4) == Data("SEK2".utf8) {
+                let b = [UInt8](gz.prefix(8)), len = Int(b[4]) | Int(b[5]) << 8 | Int(b[6]) << 16 | Int(b[7]) << 24
+                guard gz.count >= 8 + len else { return nil }
+                return try? JSONSerialization.jsonObject(with: gz.dropFirst(8).prefix(len)) as? [String: Any]
+            }
             return try? JSONSerialization.jsonObject(with: gz) as? [String: Any]
         }
         // seek.js unpackIndex's gate: a foreign tower's or fidelity's vectors are not indexed, the page re-embeds them

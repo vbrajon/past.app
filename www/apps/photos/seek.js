@@ -42,15 +42,15 @@ export function quantize8(vec) {
   return { row, s }
 }
 
-// Query stays float. Rows are flat (VECS per photo): the photo's score is the
+// Query stays float. Rows are flat (VECS per photo) in ONE Int8Array, row r at r * DIM: the photo's score is the
 // MAX over its views — the crop that contains the object wins.
-export function floatScores(q, rows, scales, vpp = 1) {
-  const n = (rows.length / vpp) | 0
+export function floatScores(q, flat, scales, vpp = 1) {
+  const R = flat.length / DIM, n = (R / vpp) | 0
   const out = new Float32Array(n).fill(-Infinity)
-  for (let r = 0; r < rows.length; r++) {
-    const row = rows[r]
+  for (let r = 0; r < R; r++) {
+    const at = r * DIM
     let d = 0
-    for (let j = 0; j < DIM; j++) d += q[j] * row[j]
+    for (let j = 0; j < DIM; j++) d += q[j] * flat[at + j]
     const s = d * scales[r]
     const g = (r / vpp) | 0
     if (s > out[g]) out[g] = s
@@ -61,17 +61,16 @@ export function floatScores(q, rows, scales, vpp = 1) {
 // Several query vectors, one pass over the rows: per-photo max across
 // queries x views. One memory sweep instead of one per variant. `views` caps how
 // many of a photo's views count — a whole picture as query needs the global one only.
-export function floatScoresMulti(qs, rows, scales, vpp = 1, views = vpp) {
-  const n = (rows.length / vpp) | 0
+export function floatScoresMulti(qs, flat, scales, vpp = 1, views = vpp) {
+  const n = (flat.length / DIM / vpp) | 0
   const out = new Float32Array(n).fill(-Infinity)
   for (let g = 0; g < n; g++) {
     for (let v = 0; v < views; v++) {
-      const r = g * vpp + v
-      const row = rows[r]
+      const r = g * vpp + v, at = r * DIM
       for (let i = 0; i < qs.length; i++) {
         const q = qs[i]
         let d = 0
-        for (let j = 0; j < DIM; j++) d += q[j] * row[j]
+        for (let j = 0; j < DIM; j++) d += q[j] * flat[at + j]
         const s = d * scales[r]
         if (s > out[g]) out[g] = s
       }
@@ -83,20 +82,21 @@ export function floatScoresMulti(qs, rows, scales, vpp = 1, views = vpp) {
 // One picture against the GLOBAL view of each photo (row 0 of a group): whole-image likeness,
 // not shared corners. int8·int8 dot, no model needed — the query row is one of the stored ones,
 // a photo's own or a video moment's.
-export function likeScores(q, qs, rows, scales, vpp = 1) {
-  const n = (rows.length / vpp) | 0
+export function likeScores(q, qs, flat, scales, vpp = 1) {
+  const n = (flat.length / DIM / vpp) | 0
   const out = new Float32Array(n)
   for (let p = 0; p < n; p++) {
-    const row = rows[p * vpp]
+    const at = p * vpp * DIM
     let d = 0
-    for (let j = 0; j < DIM; j++) d += q[j] * row[j]
+    for (let j = 0; j < DIM; j++) d += q[j] * flat[at + j]
     out[p] = d * qs * scales[p * vpp]
   }
   return out
 }
 
-export function similarScores(at, rows, scales, vpp = 1) {
-  return likeScores(rows[at * vpp], scales[at * vpp], rows, scales, vpp)
+export function similarScores(at, flat, scales, vpp = 1) {
+  const r = at * vpp
+  return likeScores(flat.subarray(r * DIM, (r + 1) * DIM), scales[r], flat, scales, vpp)
 }
 
 export function topk(scores, k, skip = -1) {
@@ -106,34 +106,88 @@ export function topk(scores, k, skip = -1) {
   return ids.slice(0, k)
 }
 
-export function packIndex({ version = "", ids, rows, scales }) {
-  const vpp = ids.length ? (rows.length / ids.length) | 0 : VECS
-  const flat = new Uint8Array(rows.length * DIM)
-  rows.forEach((r, i) => flat.set(new Uint8Array(r.buffer, r.byteOffset, DIM), i * DIM))
-  const sc = new Float32Array(scales.length)
-  scales.forEach((s, i) => { sc[i] = s })
-  return new TextEncoder().encode(JSON.stringify({
-    model: MODEL, dim: DIM, quant: QUANT, vis: VIS, vpp, version, ids,
-    bits: drive.b64enc(flat), scales: drive.b64enc(new Uint8Array(sc.buffer)),
-  }))
+// A chunk of the index: `ids`, their rows (`flat`, or `rows` — one Int8Array each — from a build's staging) and
+// `scales`. Two shapes on the wire. v1 is JSON with the vectors in base64: a 30k-photo fold is a 148 MB document,
+// and reading it as text (`TextDecoder`, `JSON.parse`, the `bits` string, the decode) peaks near 600 MB — what
+// killed a phone's WebContent — and writing it, 1.3 GB. v2 is bytes: "SEK2", the header's length, the header
+// (JSON: model, dim, quant, vis, vpp, version, ids), then the int8 rows, then the float32 scales. Every reader
+// takes both. The store still gets v1 (`V2_STORE`) until every installed reader — this page's older build under
+// sw.js, the shells' Index.swift — takes v2; a device's own local copy is v2 already.
+const MAGIC = new TextEncoder().encode("SEK2")
+export const V2_STORE = false
+export function packIndex({ version = "", ids, rows, flat, scales }, v2 = V2_STORE) {
+  if (!flat) { flat = new Uint8Array(rows.length * DIM); rows.forEach((r, i) => flat.set(new Uint8Array(r.buffer, r.byteOffset, DIM), i * DIM)) }
+  const nRows = flat.length / DIM
+  const vpp = ids.length ? (nRows / ids.length) | 0 : VECS
+  const sc = new Float32Array(nRows)
+  for (let i = 0; i < nRows; i++) sc[i] = scales[i]
+  const head = { model: MODEL, dim: DIM, quant: QUANT, vis: VIS, vpp, version, ids }
+  if (!v2) return new TextEncoder().encode(JSON.stringify({ ...head, bits: drive.b64enc(new Uint8Array(flat.buffer, flat.byteOffset, flat.length)), scales: drive.b64enc(new Uint8Array(sc.buffer)) }))
+  const h = new TextEncoder().encode(JSON.stringify(head))
+  const out = new Uint8Array(8 + h.length + flat.length + sc.byteLength)
+  out.set(MAGIC, 0)
+  new DataView(out.buffer).setUint32(4, h.length, true)
+  out.set(h, 8)
+  out.set(new Uint8Array(flat.buffer, flat.byteOffset, flat.length), 8 + h.length)
+  out.set(new Uint8Array(sc.buffer), 8 + h.length + flat.length)
+  return out
 }
 
 // null on any mismatch: a foreign model's, quantization's, fidelity's or view-count's
 // vectors are not merged, just re-embedded (regenerable cache doctrine). `vpp` says which
 // shape is expected: VECS for photos, one view for the moments of a film.
+// Returns { version, ids, flat: Int8Array, scales: Float32Array } — one buffer, rows by offset.
 export function unpackIndex(bytes, vpp = VECS) {
+  const gate = (j) => j?.model === MODEL && j?.dim === DIM && j?.quant === QUANT && j?.vis === VIS && j?.vpp === vpp && Array.isArray(j.ids)
+  if (bytes.length >= 8 && MAGIC.every((b, i) => bytes[i] === b)) {
+    const hl = new DataView(bytes.buffer, bytes.byteOffset).getUint32(4, true)
+    let j
+    try { j = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + hl))) } catch { return null }
+    if (!gate(j)) return null
+    const nRows = j.ids.length * vpp, at = 8 + hl
+    if (bytes.length !== at + nRows * DIM + nRows * 4) return null
+    const sc = bytes.slice(at + nRows * DIM) // aligned copy: a Float32Array view needs a multiple of 4
+    return { version: j.version || "", ids: j.ids, flat: new Int8Array(bytes.buffer, bytes.byteOffset + at, nRows * DIM), scales: new Float32Array(sc.buffer, 0, nRows) }
+  }
+  // v1: the vectors' base64 is decoded straight from the bytes — never the whole document as a string.
+  const bits = field(bytes, "bits")
+  if (!bits) return null
   let j
-  try { j = JSON.parse(new TextDecoder().decode(bytes)) } catch { return null }
-  if (j?.model !== MODEL || j?.dim !== DIM || j?.quant !== QUANT || j?.vis !== VIS || j?.vpp !== vpp || !Array.isArray(j.ids)) return null
-  const flat = drive.b64dec(j.bits || "")
+  try { j = JSON.parse(new TextDecoder().decode(bytes.subarray(0, bits[0])) + new TextDecoder().decode(bytes.subarray(bits[1]))) } catch { return null }
+  if (!gate(j)) return null
+  const flat = b64bytes(bytes, bits[0], bits[1])
   const sc = drive.b64dec(j.scales || "")
   const nRows = j.ids.length * vpp
-  if (flat.length !== nRows * DIM || sc.length !== nRows * 4) return null
-  const scales = new Float32Array(sc.buffer, sc.byteOffset, nRows)
-  return {
-    version: j.version || "", ids: j.ids, scales: [...scales],
-    rows: Array.from({ length: nRows }, (_, i) => new Int8Array(flat.buffer, flat.byteOffset + i * DIM, DIM)),
+  if (!flat || flat.length !== nRows * DIM || sc.length !== nRows * 4) return null
+  return { version: j.version || "", ids: j.ids, flat: new Int8Array(flat.buffer, flat.byteOffset, flat.length), scales: new Float32Array(sc.slice().buffer, 0, nRows) }
+}
+// Where a top-level string field's value sits in JSON bytes: [start, end) of the quoted content, or null.
+function field(bytes, name) {
+  const key = new TextEncoder().encode(`"${name}":"`)
+  outer: for (let i = 0; i + key.length <= bytes.length; i++) {
+    for (let k = 0; k < key.length; k++) if (bytes[i + k] !== key[k]) continue outer
+    const start = i + key.length
+    for (let e = start; e < bytes.length; e++) if (bytes[e] === 34) return [start, e] // base64 holds no quotes or escapes
+    return null
   }
+  return null
+}
+const B64 = new Int8Array(256).fill(-1)
+for (let i = 0; i < 64; i++) B64["ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".charCodeAt(i)] = i
+function b64bytes(bytes, from, to) {
+  while (to > from && bytes[to - 1] === 61) to-- // '='
+  const n = to - from
+  if (n % 4 === 1) return null
+  const out = new Uint8Array(((n * 3) / 4) | 0)
+  let o = 0, acc = 0, bits = 0
+  for (let i = from; i < to; i++) {
+    const v = B64[bytes[i]]
+    if (v < 0) return null
+    acc = (acc << 6) | v
+    bits += 6
+    if (bits >= 8) { bits -= 8; out[o++] = (acc >> bits) & 255 }
+  }
+  return out
 }
 
 // OCR text is a model-independent sidecar: its own chunks (ocr/<ts>-<rand>) and
@@ -471,7 +525,11 @@ if (IN_WORKER) {
 
 // ---- main: index + backfill + search ----
 
-let idx = { ids: [], rows: [], scales: [], pos: new Map(), version: "" }
+// An index in RAM: one Int8Array of rows (row r at r * DIM, a photo's `vpp` rows together), one Float32Array of
+// scales, ids in row-group order, pos: id → group ordinal. The buffers grow by a quarter (1,024 groups at least) as
+// they fill: ~4 KB per photo, no object per row — 30k photos are 115 MB and 30k Map entries, nothing else.
+const store = (vpp) => ({ vpp, ids: [], flat: new Int8Array(0), scales: new Float32Array(0), pos: new Map(), version: "" })
+let idx = store(VECS)
 let loadP = null
 let worker = null
 let seq = 0
@@ -480,25 +538,45 @@ let syncBusy = false
 let ocr = new Map() // id -> normalized OCR text ("" = recognized, nothing readable)
 let ocrVersion = ""
 
-// rows/scales: arrays of VECS entries per photo; idx stores them flat, pos
-// maps id -> photo ordinal (row base = ordinal * VECS).
-function adopt(id, rows, scales) {
-  const at = idx.pos.get(id)
-  if (at != null) {
-    for (let v = 0; v < VECS; v++) { idx.rows[at * VECS + v] = rows[v]; idx.scales[at * VECS + v] = scales[v] }
-    return
+// One group (a photo's VECS rows, a moment's one) from a chunk's buffers at ordinal `i`, into the store.
+function adoptInto(st, id, flat, scales, i) {
+  const { vpp } = st
+  let at = st.pos.get(id)
+  if (at == null) {
+    at = st.ids.length
+    if ((at + 1) * vpp * DIM > st.flat.length) {
+      const rows = (st.ids.length + Math.max(1024, st.ids.length >> 2)) * vpp
+      const f = new Int8Array(rows * DIM); f.set(st.flat); st.flat = f
+      const s = new Float32Array(rows); s.set(st.scales); st.scales = s
+    }
+    st.pos.set(id, at)
+    st.ids.push(id)
   }
-  idx.pos.set(id, idx.ids.length)
-  idx.ids.push(id)
-  for (let v = 0; v < VECS; v++) { idx.rows.push(rows[v]); idx.scales.push(scales[v]) }
+  st.flat.set(flat.subarray(i * vpp * DIM, (i + 1) * vpp * DIM), at * vpp * DIM)
+  st.scales.set(scales.subarray(i * vpp, (i + 1) * vpp), at * vpp)
 }
+const adopt = (id, flat, scales, i) => adoptInto(idx, id, flat, scales, i)
+// An empty store takes a chunk's buffers as its own (the folded copy, first): the deltas grow from there.
+function seedInto(st, got) {
+  if (st.ids.length) { got.ids.forEach((id, i) => adoptInto(st, id, got.flat, got.scales, i)); return }
+  st.ids = got.ids.slice(); st.flat = got.flat; st.scales = got.scales; st.pos = new Map(got.ids.map((id, i) => [id, i]))
+}
+// The store's rows as a chunk's: what packIndex takes.
+const chunkOf = (st) => ({ version: st.version, ids: st.ids, flat: st.flat.subarray(0, st.ids.length * st.vpp * DIM), scales: st.scales.subarray(0, st.ids.length * st.vpp) })
+// A group's rows out of a store, for a query (a moment's row against the photos).
+const rowOf = (st, at) => st.flat.subarray(at * st.vpp * DIM, (at * st.vpp + 1) * DIM)
 
 function w() {
   if (!worker) {
     worker = new Worker(import.meta.url, { type: "module" })
     worker.postMessage({ op: "init", shell: seek.lean() })
     worker.onmessage = (e) => {
-      if (e.data.status) { seek.state = e.data.status; seek.onchange?.(); return }
+      if (e.data.status) {
+        seek.state = e.data.status
+        if (!/\d%$/.test(seek.state)) seek.note?.(`search model: ${seek.state}`) // phases, not every percent
+        seek.onchange?.()
+        return
+      }
       const job = jobs.get(e.data.id)
       if (!job) return
       jobs.delete(e.data.id)
@@ -520,40 +598,48 @@ function embed(msg, transfer = []) {
 // OPFS (drive.sealed), namespaced by MK fingerprint like thumbs — a session pays the store once
 // per device, then only the s/ delta. Disposable: truth stays /.seek + s/ chunks.
 let savedVersion = ""
+// A device's own copy is v2 under its own names: an older build of this page reads "/.seek" and "/.seek-frames" only.
 const localIndex = () => drive.sealed("drv-seek")
 async function saveLocal() {
   if (idx.version === savedVersion || !idx.ids.length) return
   savedVersion = idx.version
   const cache = await localIndex()
-  cache?.put("/.seek", await gzip(packIndex({ version: idx.version, ids: idx.ids, rows: idx.rows, scales: idx.scales }))).catch(() => {})
+  cache?.put("/.seek2", await gzip(packIndex(chunkOf(idx), true))).then(() => cache.delete("/.seek")).catch(() => {})
 }
+// The store a load started with is the one it fills: `unload` between two awaits swaps `idx` for an empty one, and
+// the rows in flight must land in the old, dropped store — not refill the page behind a closed search.
 async function loadIndex() {
+  const t = performance.now(), st = idx
+  seek.note?.("search index: opening")
   const cache = await localIndex()
-  const hit = cache && await cache.match("/.seek")
+  const hit = cache && await cache.match("/.seek2")
   try {
     const got = unpackIndex(await gunzip(hit ?? new Uint8Array(await drive.get("/.seek"))))
-    if (got) { got.ids.forEach((id, i) => adopt(id, got.rows.slice(i * VECS, (i + 1) * VECS), got.scales.slice(i * VECS, (i + 1) * VECS))); idx.version = got.version }
-    if (hit) savedVersion = idx.version
+    if (got) { seedInto(st, got); st.version = got.version }
+    if (hit) savedVersion = st.version
   } catch {}
-  await loadDelta()
+  await loadDelta(st)
   await loadOcr()
+  if (st !== idx) return
   await saveLocal()
+  try { localStorage.seekN = String(idx.ids.length) } catch {} // a lean session's Settings row between two searches
+  seek.note?.(`search index: ${idx.ids.length} photos in ${((performance.now() - t) / 1000).toFixed(1)} s`)
 }
 
 // Fold s/ chunks newer than our version — called again on every sync kick, so a
 // phone converges live on the index a desktop is building.
-async function loadDelta() {
+async function loadDelta(st = idx) {
   let keys = []
-  try { keys = (await drive.ls("/s")).map((o) => o.path.slice(3)).filter((k) => k > idx.version).sort() } catch {}
+  try { keys = (await drive.ls("/s")).map((o) => o.path.slice(3)).filter((k) => k > st.version).sort() } catch {}
   for (const k of keys) {
     try {
       const got = unpackIndex(await gunzip(await drive.get(`/s/${k}`)))
-      got?.ids.forEach((id, i) => adopt(id, got.rows.slice(i * VECS, (i + 1) * VECS), got.scales.slice(i * VECS, (i + 1) * VECS)))
+      got?.ids.forEach((id, i) => adoptInto(st, id, got.flat, got.scales, i))
     } catch {}
-    idx.version = k
+    st.version = k
   }
-  if (keys.length >= COMPACT_N && seek.builds()) {
-    drive.put("/.seek", await gzip(packIndex({ version: idx.version, ids: idx.ids, rows: idx.rows, scales: idx.scales }))).catch(() => {})
+  if (keys.length >= COMPACT_N && seek.builds() && st === idx) {
+    drive.put("/.seek", await gzip(packIndex(chunkOf(idx)))).catch(() => {})
   }
 }
 
@@ -562,25 +648,18 @@ async function loadDelta() {
 // picture to land on. One global view each (768 bytes, no crops), their own chunks (f/) and
 // folded copy (/.seek-frames), loaded the first time a film is opened — a library of photos
 // never pays for them. Same tower, same space as the photos they are ranked against.
-let fidx = { ids: [], rows: [], scales: [], pos: new Map(), version: "" }
+let fidx = store(1)
 let framesP = null
 let framesBusy = false
-
-function adoptFrame(id, row, scale) {
-  const at = fidx.pos.get(id)
-  if (at != null) { fidx.rows[at] = row; fidx.scales[at] = scale; return }
-  fidx.pos.set(id, fidx.ids.length)
-  fidx.ids.push(id)
-  fidx.rows.push(row)
-  fidx.scales.push(scale)
-}
+// A moment's row from a build (quantize8), as a one-row chunk.
+const adoptFrame = (id, row, scale) => adoptInto(fidx, id, row, Float32Array.of(scale), 0)
 
 async function loadFrames() {
   const cache = await localIndex()
-  const hit = cache && await cache.match("/.seek-frames")
+  const hit = cache && await cache.match("/.seek-frames2")
   try {
     const got = unpackIndex(await gunzip(hit ?? new Uint8Array(await drive.get("/.seek-frames"))), 1)
-    if (got) { got.ids.forEach((id, i) => adoptFrame(id, got.rows[i], got.scales[i])); fidx.version = got.version }
+    if (got) { got.ids.forEach((id, i) => adoptInto(fidx, id, got.flat, got.scales, i)); fidx.version = got.version }
   } catch {}
   await loadFrameDelta()
   await saveFrames()
@@ -589,7 +668,7 @@ async function loadFrames() {
 async function saveFrames() {
   if (!fidx.ids.length) return
   const cache = await localIndex()
-  cache?.put("/.seek-frames", await gzip(packIndex({ version: fidx.version, ids: fidx.ids, rows: fidx.rows, scales: fidx.scales }))).catch(() => {})
+  cache?.put("/.seek-frames2", await gzip(packIndex(chunkOf(fidx), true))).then(() => cache.delete("/.seek-frames")).catch(() => {})
 }
 
 async function loadFrameDelta() {
@@ -598,12 +677,12 @@ async function loadFrameDelta() {
   for (const k of keys) {
     try {
       const got = unpackIndex(await gunzip(await drive.get(`/f/${k}`)), 1)
-      got?.ids.forEach((id, i) => adoptFrame(id, got.rows[i], got.scales[i]))
+      got?.ids.forEach((id, i) => adoptInto(fidx, id, got.flat, got.scales, i))
     } catch {}
     fidx.version = k
   }
   if (keys.length >= COMPACT_N && seek.builds()) {
-    drive.put("/.seek-frames", await gzip(packIndex({ version: fidx.version, ids: fidx.ids, rows: fidx.rows, scales: fidx.scales }))).catch(() => {})
+    drive.put("/.seek-frames", await gzip(packIndex(chunkOf(fidx)))).catch(() => {})
   }
 }
 
@@ -716,16 +795,24 @@ export const seek = {
   // Who builds: a desktop page of its own. Framed on past.app (the site's demo, the deck) it must never run the
   // vision tower on a visitor's machine — it searches the index other devices built.
   builds() { return !this.lean() && parent === window },
-  // Text tower (encoder + embedding table) into the worker, plus the index; a dummy forward
-  // pays WebGPU's ~1 s shader compile now, so the first typed query answers in ~100 ms.
+  // Text tower (encoder + embedding table) into the worker, after the index — the two peaks never add up; a dummy
+  // forward pays WebGPU's ~1 s shader compile now, so the first typed query answers in ~100 ms.
   // Shells call it when the search bar opens; desktops from `sync`, ahead of any query.
   warmText() {
-    this.load().catch(() => {})
-    return (this._textP ??= embed({ op: "warmText" })
+    return (this._textP ??= this.load().catch(() => {}).then(() => embed({ op: "warmText" }))
       .then(() => { this._textWarm = true; this.state = idx.ids.length ? `${idx.ids.length} indexed` : ""; this.onchange?.() })
       .catch(() => { this._textP = null }))
   },
+  // A lean session's search closed: nothing of the index, the moments or the tower stays in the page. The next
+  // search open reads the device's own copy again (`/.seek2`, one gunzip).
+  unload() {
+    worker?.terminate(); worker = null; jobs.clear()
+    idx = store(VECS); fidx = store(1); framesP = null; loadP = null; savedVersion = ""; qCache.clear()
+    this._textP = null; this._textWarm = false
+  },
   count() { return idx.ids.length },
+  known() { return idx.ids.length || Number(localStorage.seekN) || 0 }, // loaded, else the count of the last load (a lean session between two searches)
+  text(id) { return ocr.get(id) }, // what was read off a photo: "" when nothing readable, undefined when not read yet
   warm() { return !!this._textP && this._textWarm }, // the text tower in RAM: a query answers without a load
   // What is on this device's disk, for Settings: the text tower (encoder + vocabulary) answers every query; the
   // vision model only a building session needs. Names as OPFS holds them (the worker's `opfs.key`).
@@ -749,7 +836,8 @@ export const seek = {
     if (!idx.ids.length) return []
     this.state = `${idx.ids.length} indexed`
     if (!vecs || qLatest !== q) return null
-    const scores = floatScoresMulti(vecs, idx.rows, idx.scales, VECS)
+    const { flat, scales } = chunkOf(idx) // the rows in use: the buffers run past them
+    const scores = floatScoresMulti(vecs, flat, scales, VECS)
     // OCR fusion: reciprocal-rank blend of the vector ranking with literal
     // text hits — "Vitale" is printed on the card. Queries with no text hit
     // keep the pure vector order.
@@ -759,7 +847,8 @@ export const seek = {
   similar(id, k = 12) {
     const at = idx.pos.get(id)
     if (at == null) return []
-    return topk(similarScores(at, idx.rows, idx.scales, VECS), k, at).map((i) => idx.ids[i])
+    const { flat, scales } = chunkOf(idx)
+    return topk(similarScores(at, flat, scales, VECS), k, at).map((i) => idx.ids[i])
   },
 
   // Look-alikes of one picture rather than of one entry: a video frame is a subject of its own,
@@ -773,7 +862,8 @@ export const seek = {
     await this.load()
     if (!idx.ids.length) return []
     const vec = await embed({ op: "image", bytes: bytes.buffer }, [bytes.buffer])
-    return topk(floatScoresMulti([vec.subarray(0, DIM)], idx.rows, idx.scales, VECS, 1), k).map((i) => idx.ids[i])
+    const { flat, scales } = chunkOf(idx)
+    return topk(floatScoresMulti([vec.subarray(0, DIM)], flat, scales, VECS, 1), k).map((i) => idx.ids[i])
   },
 
   // The moments of the films, once per device. Loaded only when a film is opened or indexed.
@@ -785,7 +875,8 @@ export const seek = {
   frameLike(id, i, k = 12) {
     const at = fidx.pos.get(`${id}#${i}`)
     if (at == null || !idx.ids.length) return null
-    return topk(likeScores(fidx.rows[at], fidx.scales[at], idx.rows, idx.scales, VECS), k).map((x) => idx.ids[x])
+    const { flat, scales } = chunkOf(idx)
+    return topk(likeScores(rowOf(fidx, at), fidx.scales[at], flat, scales, VECS), k).map((x) => idx.ids[x])
   },
 
   hasFrames(id) { return fidx.pos.has(`${id}#0`) },
@@ -797,10 +888,16 @@ export const seek = {
     await this.load()
     await Promise.all([loadDelta(), loadOcrDelta(), this.frames().then(loadFrameDelta)])
     const keep = new Set(ids)
-    const at = idx.ids.flatMap((id, i) => (keep.has(id) ? [i] : []))
-    if (at.length) await put("s", await gzip(packIndex({ ids: at.map((i) => idx.ids[i]), rows: at.flatMap((i) => idx.rows.slice(i * VECS, (i + 1) * VECS)), scales: at.flatMap((i) => idx.scales.slice(i * VECS, (i + 1) * VECS)) })))
-    const fat = fidx.ids.flatMap((id, i) => (keep.has(id.slice(0, id.indexOf("#"))) ? [i] : []))
-    if (fat.length) await put("f", await gzip(packIndex({ ids: fat.map((i) => fidx.ids[i]), rows: fat.map((i) => fidx.rows[i]), scales: fat.map((i) => fidx.scales[i]) })))
+    const pick = (st, test) => { // the groups whose id passes, as one chunk
+      const at = st.ids.flatMap((id, i) => (test(id) ? [i] : [])), g = st.vpp * DIM
+      const flat = new Int8Array(at.length * g), scales = new Float32Array(at.length * st.vpp)
+      at.forEach((i, j) => { flat.set(st.flat.subarray(i * g, (i + 1) * g), j * g); scales.set(st.scales.subarray(i * st.vpp, (i + 1) * st.vpp), j * st.vpp) })
+      return { ids: at.map((i) => st.ids[i]), flat, scales }
+    }
+    const rows = pick(idx, (id) => keep.has(id))
+    if (rows.ids.length) await put("s", await gzip(packIndex(rows)))
+    const moments = pick(fidx, (id) => keep.has(id.slice(0, id.indexOf("#"))))
+    if (moments.ids.length) await put("f", await gzip(packIndex(moments)))
     const read = [...ocr].filter(([id]) => keep.has(id))
     if (read.length) await put("ocr", await gzip(packText({ ids: read.map(([id]) => id), txt: read.map(([, t]) => t) })))
   },
@@ -865,7 +962,8 @@ export const seek = {
     const vecs = await embedQuery(q + " ")
     const embedMs = performance.now() - t
     t = performance.now()
-    const scores = floatScoresMulti(vecs, idx.rows, idx.scales, VECS)
+    const { flat, scales } = chunkOf(idx)
+    const scores = floatScoresMulti(vecs, flat, scales, VECS)
     const scanMs = performance.now() - t
     t = performance.now()
     topk(scores, 60)
@@ -881,6 +979,17 @@ export const seek = {
     if (!drive.mk || syncBusy) return
     syncBusy = true
     try {
+      // Lean sessions (shells, phone browsers) consume the index, they never build it in the page: one phone
+      // process cannot hold the vision tower + thumb decode loop and survive jetsam — nor pay the index on every
+      // kick: it comes in when the search bar opens or a picture asks for its look-alikes, and goes when the search
+      // closes (photos.js). The iOS shell builds natively instead (ios/Drive/Index.swift, on the charger); elsewhere
+      // a desktop session embeds.
+      if (!this.builds()) {
+        const n = this.known()
+        this.state = n ? `${n} indexed` : ""
+        this.onchange?.()
+        return
+      }
       await this.load()
       await loadDelta()
       await loadOcrDelta()
@@ -892,16 +1001,6 @@ export const seek = {
         this.enable()
       }
       const todo = list.filter((p) => !idx.pos.has(p.id))
-      // Lean sessions (shells, phone browsers) consume the index, they never build it in the page: one phone
-      // process cannot hold the vision tower + thumb decode loop and survive jetsam. The iOS shell builds it
-      // natively instead (ios/Drive/Index.swift, on the charger); elsewhere a desktop session embeds. Either
-      // way the delta above brings the chunks here.
-      if (!this.builds()) {
-        const by = drive.nativeKind() === "ios" ? "in the background" : "on desktop" // the iOS shell indexes natively
-        this.state = todo.length ? `${idx.ids.length} indexed · ${todo.length} pending ${by}` : (idx.ids.length ? `${idx.ids.length} indexed` : "")
-        this.onchange?.()
-        return
-      }
       if (this.paused()) {
         this.state = todo.length ? `${idx.ids.length} indexed · ${todo.length} pending · paused` : (idx.ids.length ? `${idx.ids.length} indexed` : "")
         this.onchange?.()
@@ -942,7 +1041,8 @@ export const seek = {
           const vec = await embed({ op: "image", bytes: bytes.buffer }, [bytes.buffer])
           const group = []
           for (let v = 0; v < VECS; v++) group.push(quantize8(vec.subarray(v * DIM, (v + 1) * DIM)))
-          adopt(todo[i].id, group.map((g) => g.row), group.map((g) => g.s))
+          const rows = new Int8Array(VECS * DIM); group.forEach((g, v) => rows.set(g.row, v * DIM))
+          adopt(todo[i].id, rows, Float32Array.from(group, (g) => g.s), 0)
           staged.push({ id: todo[i].id, rows: group.map((g) => g.row), scales: group.map((g) => g.s) })
           this.state = `indexing ${++n}/${todo.length}`
           this.onchange?.()
@@ -992,8 +1092,8 @@ export const seek = {
 // Index is account state: drop it with the session (same doctrine as driveIndex).
 if (!IN_WORKER && typeof window !== "undefined") {
   window.addEventListener("drive-lock", () => {
-    idx = { ids: [], rows: [], scales: [], pos: new Map(), version: "" }
-    fidx = { ids: [], rows: [], scales: [], pos: new Map(), version: "" }
+    idx = store(VECS)
+    fidx = store(1)
     framesP = null
     ocr = new Map()
     ocrVersion = ""

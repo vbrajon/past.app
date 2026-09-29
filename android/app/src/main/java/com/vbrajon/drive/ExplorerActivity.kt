@@ -310,6 +310,14 @@ class ExplorerActivity : Activity() {
                 startActivity(Intent(Intent.ACTION_VIEW, request.url))
                 return true
             }
+            // The renderer died (killed for memory, or crashed): left alone, the app goes with it. The line is what the
+            // page's crash report sends at the next open; a new activity brings a new WebView.
+            override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                Diag.note(this@ExplorerActivity, "webcontent gone didCrash=${detail.didCrash()} priority=${detail.rendererPriorityAtExit()}")
+                (view.parent as? android.view.ViewGroup)?.removeView(view)
+                recreate()
+                return true
+            }
         }
         // DevTools would read the master key out of the page's memory: never outside debug.
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true)

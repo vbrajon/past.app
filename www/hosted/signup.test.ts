@@ -163,7 +163,7 @@ test("demo: household writes are refused, the household view still answers", asy
 
 test("the app page carries the members module and remembers the drive in a cookie; a share page sets no cookie", async () => {
   const page = await go("/pam/")
-  expect(await page.text()).toContain(`<script type="module" src="app.js"></script><script type="module" src="members.js"></script>`)
+  expect(await page.text()).toContain(`<script type="module" src="app.js"></script><script type="module" src="members.js"></script><script type="module" src="apps/reporter.js"></script>`)
   expect(page.headers.get("set-cookie")).toBe("handle=pam; Domain=past.app; Path=/; Max-Age=31536000; Secure; SameSite=Lax")
   const share = await go(`/pam/s/${"a".repeat(32)}`)
   expect([share.status, share.headers.get("set-cookie"), (await share.text()).includes(`src="app.js"`)]).toEqual([200, null, true])

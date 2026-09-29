@@ -89,6 +89,7 @@ async function browser() {
       dialog: () => { const w = Promise.withResolvers<Dialog>(); dialogs.set(sessionId, [...(dialogs.get(sessionId) ?? []), w]); return w.promise },
       open: (path = "/") => send("Page.navigate", { url: `http://localhost:${port}${path}` }, sessionId).then(() => until("!!document.querySelector('.lock, .q-row, .photos')")),
       reload: () => send("Page.reload", {}, sessionId),
+      cdp: (method: string, params = {}) => send(method, params, sessionId), // the tab's own protocol: an emulated phone, a blocked CDN
       // Runs in every document this tab opens, before the page's own scripts: what a paint showed on the way.
       onNewDocument: (source: string) => send("Page.addScriptToEvaluateOnNewDocument", { source }, sessionId),
       click: (act: string) => ev(`document.querySelector('[data-act=${act}]').click(); 1`),
@@ -194,6 +195,144 @@ test.skipIf(!CHROME)("first device: passkey, paper code, upload, reload; second 
   expect(rows).toEqual([["Shares"], ["Devices", ...reg.names, "Add this device", "Add a computer", "Recovery code"]])
   expect(await b.ev<string[]>("[...document.querySelectorAll('.settings .section')[1].querySelectorAll('.row .meta')].slice(0, 2).map((n) => n.textContent)")).toEqual([expect.stringMatching(/^1 files · .* · passkey MacIntel$/), "this device · 0 files · passkey MacIntel"])
   expect(await b.ev<string[][]>("[...document.querySelectorAll('.settings .section')[1].querySelectorAll('.row')].slice(0, 2).map((r) => [...r.querySelectorAll('button')].map((b) => b.textContent))")).toEqual([["Rename", "Revoke"], ["Rename"]])
+  // Revoking A's passkey from B drops A's row with it: B stands alone, its name without the id's head.
+  await b.ev("document.querySelector('[data-act=cred-revoke]').click(); 1")
+  expect(await b.until("import('/app.js').then((m) => Object.keys(m.devices).length === 1)")).toBe(true)
+  expect(await b.ev<string[]>("[...document.querySelectorAll('.settings .section')[1].querySelectorAll('.row .name')].map((n) => n.textContent)")).toEqual(["MacIntel", "Add this device", "Add a computer", "Recovery code"])
+}, 90_000)
+
+// A device with nothing left to revoke (opened by the recovery code, its passkey revoked), or a stale twin of this
+// browser holding this very passkey (its id lost with a cleared profile): Forget drops its row, and a reload keeps
+// it gone. A logout keeps this device's id: the next open updates its row rather than adding a twin.
+test.skipIf(!CHROME)("devices: Forget drops a row with no credential of its own for good; a logout keeps this device's id", async () => {
+  const a = await firstDevice(await serve())
+  const reg = "import('/app.js').then((m) => Object.fromEntries(Object.entries(m.devices).map(([k, d]) => [k, d.name ?? d.model])))"
+  const me = await a.ev<string>("import('/drive.js').then(({ drive }) => drive.deviceId())")
+  await a.ev("import('/app.js').then(async (m) => { const { drive } = await import('/drive.js'); await drive.journal({ op: 'meta', d: { zz11: { model: 'MacIntel' }, zz22: { model: 'MacIntel', name: 'Old laptop' }, zz33: { model: 'MacIntel', cred: drive.credId() } } }); await m.refreshDrive(); m.dispatch({ type: 'go', app: 'settings', path: '/access' }); return 1 })")
+  expect(await a.until("document.querySelectorAll('[data-act=device-forget]').length === 3")).toBe(true)
+  expect(await a.ev<string[][]>("[...document.querySelectorAll('.settings .row')].filter((r) => r.querySelector('[data-act=device-rename]')).map((r) => [r.querySelector('.name').textContent, ...[...r.querySelectorAll('button')].map((b) => b.textContent)])")).toEqual([["MacIntel " + me.slice(0, 4), "Rename"], ["MacIntel zz11", "Rename", "Forget"], ["Old laptop", "Rename", "Forget"], ["MacIntel zz33", "Rename", "Forget"]])
+  for (const id of ["zz11", "zz33"]) {
+    await a.ev(`document.querySelector('[data-act=device-forget][data-id=${id}]').click(); 1`)
+    expect(await a.until(`${reg}.then((d) => !d.${id})`)).toBe(true)
+  }
+  await a.reload()
+  expect(await a.until("!document.querySelector('.lock') && !!document.querySelector('.settings .row')")).toBe(true)
+  expect(await a.ev(reg)).toEqual({ [me]: "MacIntel", zz22: "Old laptop" })
+  await a.ev("import('/app.js').then((m) => m.dispatch({ type: 'go', app: 'settings', path: '/drive' }))")
+  await a.click("logout")
+  expect(await a.until("!!document.querySelector('[data-act=unlock]')")).toBe(true)
+  await a.click("unlock")
+  expect(await a.until(`!document.querySelector('.lock') && ${reg}.then((d) => Object.keys(d).length === 2)`)).toBe(true)
+  expect(await a.ev(`import('/drive.js').then(({ drive }) => drive.deviceId()).then((id) => ${reg}.then((d) => [id, d]))`)).toEqual([me, { [me]: "MacIntel", zz22: "Old laptop" }])
+}, 90_000)
+
+// Activity: the journal's days from their keys, a day opening into bursts — puts two minutes apart from one device are
+// one line, a move half an hour on is its own, another device's put cuts — and a file added, deleted and purged, spelled
+// out by name (the purge record keeps it once the trash forgot). Time travel to between the add and the delete shows
+// the purged file beside a live one: Gone, and Restore.
+test.skipIf(!CHROME)("history: days from keys, bursts on open, a purge is named and its file cannot be restored", async () => {
+  const a = await firstDevice(await serve())
+  // Yesterday, at chosen minutes (a key is its ms): Activity reads j/ itself. Today, for real: c.jpg from another
+  // device, b.jpg from this one; `mid` is b.jpg's own moment, before it goes.
+  const mid = await a.ev<number>(`(async () => { const { drive } = await import('/drive.js'), m = await import('/app.js')
+    const day = new Date().setHours(0, 0, 0, 0) - 864e5, at = (h, mn) => day + h * 36e5 + mn * 6e4, by = drive.deviceId()
+    const put = (t, rec) => drive.put('/j/' + t + '-' + ('00000' + (t % 0xffffff).toString(16)).slice(-6), new TextEncoder().encode(JSON.stringify(rec)))
+    for (let i = 1; i <= 12; i++) await put(at(14, 2 * i), { op: 'put', id: 'p' + i, o: 'p' + i, path: '/Trip/a-' + i + '.jpg', size: i, mtime: day, by })
+    await put(at(16, 30), { op: 'mv', from: '/Trip/a-3.jpg', to: '/Trip/old' })
+    await drive.journal({ op: 'put', id: 'c', o: 'c', path: '/Trip/c.jpg', size: 1, mtime: day, by: 'zz' })
+    const kb = await drive.journal({ op: 'put', id: 'b', o: 'b', path: '/Trip/b.jpg', size: 1, mtime: day, by })
+    await m.refreshDrive()
+    m.dispatch({ type: 'go', app: 'files', path: '/Trip' })
+    return Number(kb.split('-')[0]) })()`)
+  const preview = async (name: string, id: string) => {
+    await a.lists(name)
+    await a.ev(`document.querySelector('.q-row[data-name=${JSON.stringify(name)}]').click(); 1`)
+    expect(await a.until(`document.querySelector('.pv')?.dataset.id === '${id}'`)).toBe(true)
+    return a.ev<[string, boolean, string][]>("[...document.querySelector('.pv .acts').querySelectorAll('button')].map((b) => [b.textContent, b.disabled, b.dataset.act ?? ''])")
+  }
+  await preview("b.jpg", "b")
+  await a.click("rm")
+  expect(await a.until("import('/app.js').then((m) => !!m.trash.b)")).toBe(true)
+  await a.ev("import('/app.js').then((m) => m.dispatch({ type: 'go', app: 'files', path: '/Trash/Trip' }))")
+  await preview("b.jpg", "b")
+  await a.click("purge") // the confirm is accepted (browser)
+  expect(await a.until("import('/app.js').then((m) => !m.trash.b)")).toBe(true)
+  await a.ev("import('/app.js').then((m) => m.dispatch({ type: 'go', app: 'settings', path: '/' }))")
+  await a.click("page-history")
+  const rows = (sel: string) => a.ev<string[][]>(`[...[...document.querySelectorAll('.settings .section')].find((s) => s.querySelector('h2').textContent === 'Activity').querySelectorAll('${sel}')].map((r) => [r.querySelector('.name').textContent, r.querySelector('.meta').textContent, ...[...r.querySelectorAll('button')].map((b) => b.textContent)])`)
+  expect(await a.until("document.querySelectorAll('.settings [data-act=day]').length === 2")).toBe(true)
+  const time = "\\d{1,2}:\\d\\d(?:\\s[AP]M)?" // en-US puts U+202F before AM/PM
+  expect(await rows(".row.pick")).toEqual([["Today", expect.stringMatching(new RegExp(`^\\d+ changes · ${time}(–${time})?$`)), "Before", "Open"], ["Yesterday", expect.stringMatching(new RegExp(`^13 changes · ${time}–${time}$`)), "Before", "Open"]])
+  for (const day of [0, 1]) await a.ev(`document.querySelectorAll('.settings [data-act=day]')[${day}].click(); 1`) // each open repaints: the next button is a new one
+  expect(await a.until("document.querySelectorAll('.settings .row.sub').length === 4")).toBe(true)
+  expect(await rows(".row.pick, .row.sub")).toEqual([
+    ["Today", expect.stringMatching(new RegExp(`^Added 2 · Deleted 1 · Deleted permanently 1 · ${time}(–${time})?$`)), "Before", "Close"],
+    ["Added b.jpg · Deleted b.jpg · Deleted permanently b.jpg", expect.stringMatching(new RegExp(`^${time}(–${time})? · MacIntel$`)), "Before"],
+    ["Added c.jpg", expect.stringMatching(new RegExp(`^${time} · zz$`)), "Before"],
+    ["Yesterday", expect.stringMatching(new RegExp(`^Added 12 · Moved 1 · ${time}–${time}$`)), "Before", "Close"],
+    ["Moved a-3.jpg → /Trip/old", expect.stringMatching(new RegExp(`^${time}$`)), "Before"],
+    ["Added a-1.jpg and 11 more", expect.stringMatching(new RegExp(`^${time}–${time} · MacIntel$`)), "Before"],
+  ])
+  // Between the add and the delete: b.jpg is there, its bytes are not — c.jpg's are.
+  await a.ev(`(() => { const b = document.querySelector('.settings [data-act=view-at]'); b.dataset.at = '${mid}'; b.click(); return 1 })()`)
+  expect(await a.until("import('/app.js').then((m) => !!m.state.past && m.state.app === 'files')")).toBe(true)
+  await a.ev("import('/app.js').then((m) => m.dispatch({ type: 'go', app: 'files', path: '/Trip' }))")
+  expect(await preview("b.jpg", "b")).toEqual([["Gone", true, ""], ["", false, "download"]])
+  expect(await preview("c.jpg", "c")).toEqual([["Restore", false, "restore-past"], ["", false, "download"]])
+}, 90_000)
+
+// Empty trash, on History after Activity, takes the history with it: the trash and every past state go, nothing
+// before now to travel to. A second device that opened before it boots on its cache: the fold's mark in the records
+// past that cache sends it to the index, so it sees the trash empty rather than replaying what it never saw.
+test.skipIf(!CHROME)("history: Empty trash purges and resets the history; a device cached before it reads the index", async () => {
+  const port = await serve()
+  const { device } = await devices()
+  const a = await device(port)
+  await a.open()
+  const paper = a.dialog()
+  await a.click("unlock")
+  const code = (await paper).message.match(/[0-9a-f]{4}(?:-[0-9a-f]{4}){7}/)![0]
+  await a.until("!document.querySelector('.lock')")
+  const t0 = Date.now()
+  const file = join(dir("past-history-file-"), "gone.txt")
+  writeFileSync(file, "soon gone")
+  await a.pick(file)
+  expect(await a.lists("gone.txt")).toBe(true)
+  await a.ev("import('/app.js').then(async (m) => { const { drive } = await import('/drive.js'); const id = Object.keys(m.owned).find((k) => m.owned[k].path === '/gone.txt'); await drive.journal({ op: 'rm', id }); await m.refreshDrive(); return 1 })")
+  expect(await a.until("import('/app.js').then((m) => Object.keys(m.trash).length === 1)")).toBe(true)
+
+  const b = await device(port)
+  await b.open()
+  await b.click("code")
+  await b.until("!!document.querySelector('input.field')")
+  await b.ev(`document.querySelector('input.field').value = ${JSON.stringify(code)}; 1`)
+  const offer = b.dialog()
+  await b.click("recover")
+  await offer
+  expect(await b.until("import('/app.js').then((m) => Object.keys(m.trash).length === 1)")).toBe(true) // B's cache holds the trashed file
+
+  await a.ev("import('/app.js').then((m) => m.dispatch({ type: 'go', app: 'settings', path: '/history' }))")
+  expect(await a.until("!!document.querySelector('.settings [data-act=empty-trash]')")).toBe(true)
+  expect(await a.ev("[...document.querySelectorAll('.settings .section h2')].map((h) => h.textContent).slice(0, 2)")).toEqual(["Activity", "Trash"])
+  await a.click("empty-trash") // the confirm is accepted as it opens
+  expect(await a.until("import('/app.js').then((m) => !Object.keys(m.trash).length)")).toBe(true)
+  expect(await a.ev(`import('/drive.js').then(async ({ drive }) => [(await drive.ls('/x')).length, await drive.stateAt(${t0}).then(() => 'a past', (e) => e.message)])`)).toEqual([1, "no history that far back"])
+  expect(await a.until("[...document.querySelectorAll('.settings .section')].find((s) => s.querySelector('h2').textContent === 'Trash')?.querySelector('.row .name')?.textContent === 'Empty'")).toBe(true)
+
+  // B boots on its cache, behind the fold: the index, not a replay of what it never saw.
+  await b.reload()
+  expect(await b.until("!document.querySelector('.lock') && import('/app.js').then((m) => m.catchup.paintAt && Object.keys(m.trash).length === 0)")).toBe(true)
+  expect(await b.ev("import('/app.js').then((m) => [m.catchup.cached, Object.keys(m.trash), Object.values(m.owned).map((e) => e.path)])")).toEqual([true, [], []])
+
+  // B open while A empties again: its next tick meets the fold's mark and takes the store's state whole.
+  await a.ev("import('/app.js').then(async (m) => { const { drive } = await import('/drive.js'); await drive.journal({ op: 'put', id: 'g2', o: 'g2', path: '/gone2.txt', size: 1, mtime: 1 }); await drive.journal({ op: 'rm', id: 'g2' }); await m.refreshDrive(); return 1 })")
+  await b.ev("import('/app.js').then((m) => m.syncTick(true))")
+  expect(await b.ev("import('/app.js').then((m) => Object.keys(m.trash))")).toEqual(["g2"])
+  expect(await a.until("!!document.querySelector('.settings [data-act=empty-trash]')")).toBe(true)
+  await a.click("empty-trash")
+  expect(await a.until("import('/app.js').then((m) => !Object.keys(m.trash).length)")).toBe(true)
+  await b.ev("import('/app.js').then((m) => m.syncTick(true))")
+  expect(await b.ev("import('/app.js').then((m) => [Object.keys(m.trash), m.catchup.cached])")).toEqual([[], true]) // no reload: the same page
 }, 90_000)
 
 // With every app in: a picture uploaded from Files lands in the gallery by year, its blur and thumb journaled beside
@@ -240,6 +379,23 @@ test.skipIf(!CHROME)("video: a film plays from the service worker's stream and s
   expect(await a.until("(() => { const v = document.querySelector('video.pv-player'); return v.readyState >= 2 && v.currentTime > 0.3 })()")).toBe(true)
   await a.ev("(() => { const v = document.querySelector('video.pv-player'); v.currentTime = v.duration - 0.5; return 1 })()")
   expect(await a.until("(() => { const v = document.querySelector('video.pv-player'); return !v.seeking && v.currentTime >= v.duration - 0.6 && !v.error })()")).toBe(true)
+}, 60_000)
+
+// The shell is one snapshot of one deploy (sw.js). A deploy that adds a module names it in the page, which goes
+// network-first: before the fix that file came from the network over the snapshot's old modules (reporter.js importing
+// an export the old settings.js lacked). Now a page naming a file the snapshot lacks takes the new snapshot first.
+test.skipIf(!CHROME)("shell: a page naming a file the snapshot lacks lands the whole new deploy, not one new file over old ones", async () => {
+  const a = await firstDevice(await serve())
+  expect(await a.until("!!navigator.serviceWorker.controller")).toBe(true)
+  const rows = `(async (fn) => { const d = await new Promise((ok, ko) => { const r = indexedDB.open("app-shell", 1); r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error) })
+    const tx = d.transaction("files", "readwrite"), s = tx.objectStore("files"), out = await fn(s, (r) => new Promise((ok) => { r.onsuccess = () => ok(r.result) }))
+    await new Promise((ok) => { tx.oncomplete = ok }); return out })`
+  expect(await a.until(`${rows}(async (s, w) => (await w(s.getAllKeys())).some((k) => k.endsWith("/apps/transfer.js")))`)).toBe(true)
+  // The snapshot as an older deploy left it: settings.js an old body, transfer.js — a file the page names — not there at all.
+  await a.ev(`${rows}(async (s, w) => { const k = (await w(s.getAllKeys())).find((k) => k.endsWith("/apps/settings.js")); const row = await w(s.get(k)); s.put({ ...row, body: new TextEncoder().encode("export const OLD = 1").buffer }, k); s.delete(k.replace("settings.js", "transfer.js")); return 1 })`)
+  await a.open()
+  expect(await a.until("!document.querySelector('.lock') && !!navigator.serviceWorker.controller")).toBe(true)
+  expect(await a.ev(`${rows}(async (s, w) => { const ks = await w(s.getAllKeys()); const row = await w(s.get(ks.find((k) => k.endsWith("/apps/settings.js")))); return [ks.some((k) => k.endsWith("/apps/transfer.js")), new TextDecoder().decode(row.body).startsWith("export const OLD")] })`)).toEqual([true, false])
 }, 60_000)
 
 // A star is the picture's, not the name's: the viewer's toggle journals `fav` on every live entry of the object (its
@@ -317,6 +473,103 @@ test.skipIf(!CHROME)("photos: a memory's link opens the search on its day, and l
   await a.ev(`import('/app.js').then(async (m) => { const { drive } = await import('/drive.js'); await drive.journal({ op: "mv", from: "/photos/${year}/today.jpg", to: "/photos/2019/today.jpg" }); await m.refreshDrive(); return 1 })`)
   expect(await a.until(`${record("today.jpg")}.then((e) => e?.path === "/photos/2019/today.jpg")`)).toBe(true)
   expect(await route(`/photos?q=${encodeURIComponent(`${await day(Date.now())} ${year}`)}`)).toBe(true)
+  expect(await a.until(`${hits} === 1`)).toBe(true)
+}, 60_000)
+
+// The index reports every item it reads ("reading text 600/12000", seek.onchange): the search pane over the gallery
+// keeps its hits and its scroll through it — the progress is the pill's, not a repaint of what was found.
+test.skipIf(!CHROME)("photos: the index's progress leaves the search pane where it was scrolled", async () => {
+  const a = await firstDevice(await serve())
+  await a.pick(await picture(a, "keep.jpg"))
+  expect(await a.until(`${record("keep.jpg")}.then((e) => !!e?.tk)`)).toBe(true)
+  const hits = "document.querySelectorAll('#seekpane .th[data-act=photo]').length"
+  const pane = "document.querySelector('#seekpane .view')"
+  await a.open(`/photos?q=${new Date().getFullYear()}`)
+  expect(await a.until(`${hits} === 1`)).toBe(true)
+  // Scrolled to the bottom of a pane short enough to scroll: a repaint empties the months (their tiles come with the
+  // next window fill), and the browser would clamp the scroll to the chips above them.
+  await a.ev(`${pane}.style.height = '60px'; ${pane}.scrollTop = 1e6; 1`)
+  const y = await a.ev<number>(`${pane}.scrollTop`)
+  expect(y).toBeGreaterThan(0)
+  await a.ev("import('/apps/photos/seek.js').then((m) => { for (const n of [1, 2]) { m.seek.state = `reading text ${n}/2`; m.seek.onchange() } return 1 })")
+  expect(await a.ev(`[${pane}.scrollTop, ${hits}, document.getElementById('workbadge')?.textContent]`)).toEqual([y, 1, "reading text 2/2"])
+}, 60_000)
+
+// Settings › Photos counts the index against the library: the film with no strip and the poster nobody read are
+// "left", the id of a photo no longer here is not. A phone's browser (its UA) never builds: it reads the index in and
+// shows the same counts.
+test.skipIf(!CHROME)("photos: Settings counts the index, its filmstrips and its text against the library, on a desktop and a phone", async () => {
+  const a = await firstDevice(await serve())
+  await a.cdp("Fetch.enable", { patterns: [{ urlPattern: "*jsdelivr*" }, { urlPattern: "*r2.dev*" }] }) // no model download: the rows count, they never embed
+  await a.pick(await picture(a, "one.jpg"))
+  expect(await a.until(`${record("one.jpg")}.then((e) => !!e?.tk)`)).toBe(true)
+  const b64 = await a.ev<string>(`(async () => {
+    const c = document.createElement("canvas"); c.width = 320; c.height = 240; const x = c.getContext("2d")
+    const rec = new MediaRecorder(c.captureStream(30), { mimeType: "video/mp4" }), parts = []
+    rec.ondataavailable = (e) => parts.push(e.data)
+    const done = new Promise((ok) => { rec.onstop = ok })
+    rec.start(250)
+    for (let i = 0; i < 60; i++) { x.fillStyle = "hsl(" + i * 4 + ", 80%, 50%)"; x.fillRect(0, 0, 320, 240); await new Promise((r) => requestAnimationFrame(r)) }
+    rec.stop(); await done
+    const buf = new Uint8Array(await new Blob(parts).arrayBuffer()); let s = ""; for (const b of buf) s += String.fromCharCode(b); return btoa(s) })()`)
+  const film = join(dir("past-app-film-"), "film.mp4")
+  writeFileSync(film, Buffer.from(b64, "base64"))
+  await a.pick(film)
+  expect(await a.until(`${record("film.mp4")}.then((e) => !!e)`)).toBe(true)
+  // The text tower on disk (its names), search on, and an index another device built: the photo's vectors and its
+  // text, the film's vectors, and a photo that left the library since — read, indexed, and not counted.
+  const chunk = (part: string, body: string) => `(async () => { const m = await import("/apps/photos/seek.js"), { drive } = await import("/drive.js"), app = await import("/app.js")
+    const id = (re) => Object.entries(app.owned).find(([, e]) => re.test(e.path))[0], gone = "f".repeat(32)
+    const q = (k) => m.quantize8(Float32Array.from({ length: m.DIM }, (_, i) => Math.sin(i + k)))
+    const vecs = (ids, n) => { const rows = [], scales = []; for (let v = 0; v < ids.length * n; v++) { const g = q(v); rows.push(g.row); scales.push(g.s) } return { ids, rows, scales } }
+    const gz = async (b) => new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer())
+    await drive.put("/${part}/" + Date.now() + "-aaaaaa", await gz(${body})); return 1 })()`
+  await a.ev(`(async () => { const d = await (await navigator.storage.getDirectory()).getDirectoryHandle("seek-models", { create: true })
+    for (const n of ["seek-text-encoder-384-fp16.onnx", "tok-embed-384.i8"]) await d.getFileHandle(n, { create: true })
+    localStorage.seek = "1"; return 1 })()`)
+  await a.ev(chunk("s", "m.packIndex(vecs([id(/one\\.jpg$/), id(/film\\.mp4$/), gone], m.VECS))"))
+  await a.ev(chunk("ocr", "m.packText({ ids: [id(/one\\.jpg$/), gone], txt: ['carte vitale', 'gone'] })"))
+  const rows = "[...document.querySelectorAll('.settings .section')].find((s) => s.querySelector('h2')?.textContent === 'Photos')?.querySelectorAll('.row') ?? []"
+  const settings = async (last = "Photo text") => {
+    await a.ev("import('/app.js').then((m) => { m.dispatch({ type: 'go', app: 'settings', path: '/drive' }); return 1 })")
+    expect(await a.until(`[...${rows}].some((r) => r.querySelector('.name').textContent === ${JSON.stringify(last)}) && ![...${rows}].some((r) => /Looking|Counting/.test(r.querySelector('.meta')?.textContent))`)).toBe(true) // the model's names and the count land after the paint
+    return a.ev<string[][]>(`[...${rows}].map((r) => [r.querySelector('.name').textContent, r.querySelector('.meta')?.textContent, ...[...r.querySelectorAll('button')].map((b) => b.textContent)])`)
+  }
+  await a.open() // a fresh page reads the chunks in with the index
+  expect(await a.until("!document.querySelector('.lock')")).toBe(true)
+  expect(await settings()).toEqual([["Library", "1 photos · 1 videos"], ["Photo search", "1 indexed"], ["Photo text", "1 text · 1 left"], ["Filmstrips", "0 indexed · 1 left"]])
+  // A desktop's filmstrip pass wrote the film's moments; a phone opens the same drive. A phone holds the index only
+  // while a search is open: its rows count from the last load (the photos), the text and the moments are not counted.
+  await a.ev(chunk("f", "m.packIndex(vecs([id(/film\\.mp4$/) + '#0'], 1))"))
+  const opened = "JSON.parse(localStorage.diagLog || '[]').filter((l) => /search index: opening/.test(l.msg)).length"
+  const loads = await a.ev<number>(opened)
+  await a.cdp("Emulation.setUserAgentOverride", { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1" })
+  await a.open()
+  expect(await a.until("!document.querySelector('.lock')")).toBe(true)
+  expect(await settings("Photo search")).toEqual([["Library", "1 photos · 1 videos"], ["Photo search", "1 indexed"]])
+  expect(await a.ev<number>(opened)).toBe(loads) // the phone never loaded the index
+}, 90_000)
+
+// The model answers before the drive is in (the site's frame, a memory's link): its ids are none of an empty gallery's,
+// and the pane said "No matches" for good. Now the gallery filled by the sync folds the same answer again — no second
+// embed — and the note under "No matches" is the index's one line, not its count twice.
+test.skipIf(!CHROME)("photos: a search answered before the gallery was in shows its hits once the gallery is", async () => {
+  const a = await firstDevice(await serve())
+  await a.cdp("Fetch.enable", { patterns: [{ urlPattern: "*jsdelivr*" }, { urlPattern: "*r2.dev*" }] })
+  await a.pick(await picture(a, "sun.jpg"))
+  expect(await a.until(`${record("sun.jpg")}.then((e) => !!e?.tk)`)).toBe(true)
+  const hits = "document.querySelectorAll('#seekpane .th[data-act=photo]').length"
+  const note = "document.querySelector('#seekpane .seek-note')?.innerText.split('\\n').filter(Boolean)"
+  // The engine answers the photo's id at once; the drive is emptied under the page, as before its first sync.
+  await a.ev(`(async () => { const m = await import("/app.js"), { seek } = await import("/apps/photos/seek.js")
+    localStorage.seek = "1"
+    const id = Object.entries(m.owned).find(([, e]) => e.path.endsWith("/sun.jpg"))[0]
+    seek.load = async () => {}; seek.count = () => 1; seek.search = async () => [id]; seek.state = "1 indexed · 4 pending on desktop"
+    window.__entries = m.state.entries; m.state.entries = {}
+    m.dispatch({ type: "go", app: "photos", path: "/" }); m.dispatch({ type: "pq", value: "sunset" }); return 1 })()`)
+  expect(await a.until(`${note}?.length === 2`)).toBe(true)
+  expect(await a.ev(`[${hits}, ${note}]`)).toEqual([0, ["No matches", "1 indexed · 4 pending on desktop"]])
+  await a.ev("import('/app.js').then((m) => { m.state.entries = window.__entries; m.render(); return 1 })") // the sync brings the drive in
   expect(await a.until(`${hits} === 1`)).toBe(true)
 }, 60_000)
 

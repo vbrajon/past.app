@@ -10,11 +10,12 @@ import type { BlobStore } from "../server/store"
 import { Authz, handleOf, type Env } from "./account"
 import { fleet } from "./fleet"
 import members from "./members.js"
+import { report, Reports } from "./reports"
 import { meter, reap, signup } from "./signup"
 import { take } from "./take"
 import { wish, Wish } from "./wish"
 
-export { Authz, Wish }
+export { Authz, Reports, Wish }
 
 const COOKIE = /(?:^|;\s*)handle=([a-z0-9-]+)/
 const SHARE_PAGE = /^\/s\/[0-9a-f]{32}$/
@@ -103,7 +104,7 @@ async function page(env: Env, origin: string, handle: string): Promise<Response>
   const r = await env.ASSETS.fetch(new Request(new URL("/index.html", origin)))
   const t = new HTMLRewriter()
     .on("base", { element(e) { e.setAttribute("href", `/${handle}/`) } })
-    .on("script[src='app.js']", { element(e) { e.after(`<script type="module" src="members.js"></script>`, { html: true }) } })
+    .on("script[src='app.js']", { element(e) { e.after(`<script type="module" src="members.js"></script><script type="module" src="apps/reporter.js"></script>`, { html: true }) } })
     .transform(r)
   return new Response(t.body, t)
 }
@@ -159,6 +160,8 @@ export default {
     const handle = handleOf(url.pathname)
     if (!handle) return Response.json({ error: "no such drive" }, { status: 404 })
     const rest = url.pathname.slice(handle.length + 1) || "/"
+    // Crash reports, the demo's too: the reporter.js module posts here (reports.ts).
+    if (rest === "/report" && req.method === "POST") return (await plane(env, handle)) ? report(req, env, handle) : Response.json({ error: "no such drive" }, { status: 404 })
     if (env.DEMO && handle === env.DEMO) {
       // Public demo: its recovery code rides the page URL, and nothing on it can be written, household routes included.
       // A deck scene (`?scene=lock` on the marketing page) drives its own unlock state: no code appended. The rest of the

@@ -1,12 +1,12 @@
 // Settings: what is set once and read rarely. Three screens behind a root of three rows — Drive (the drive, its
-// backup, its photos), Access (shares, devices, members), History (activity, debug) — each a few sections. A section
+// backup, its photos), Access (shares, devices, members), History (activity, debug, reports) — each a few sections. A section
 // is rows of name + meta + one act, or a few `choices` (the one in force lit). An app adds rows with `settings()` —
 // { title, rows } or an array of them, onto the section of that title (Drive, Backup, Photos; a title no screen names
 // joins the Drive screen) — and whole sections with `panels()`: { id: { title, meta(), open(), fill(main), html(),
 // acts() } }, html being the section's rows. Every act, a choice's too, is a hit of the search (`actions`). The acts
 // are the core's or the apps' (onAct): this screen only lays them out.
 import { BASE, drive } from "../drive.js"
-import { catchup, clock, contributions, diag, dispatch, driveLine, esc, openedText, owned, painted, pastLabel, pins, pretty, register, render, state, trash, update, version } from "../app.js"
+import { byDay, catchup, clock, contributions, diag, dispatch, driveLine, esc, openedText, owned, painted, pastLabel, pins, pretty, register, render, state, trash, update, version } from "../app.js"
 
 const button = (act, label, data, on = false) => `<button class="alt${on ? " on" : ""}" data-act="${esc(act)}"${data ? Object.entries(data).map(([k, v]) => ` data-${k}="${esc(String(v))}"`).join("") : ""}>${esc(label)}</button>`
 const rowHTML = (r) => `<div class="row${r.choices ? " pick" : ""}"><div class="body"><div class="name">${esc(r.name)}</div>${r.meta ? `<div class="meta"${r.id ? ` id="${r.id}"` : ""}>${esc(r.meta)}</div>` : ""}</div>${r.choices ? `<div class="choices">${r.choices.map((c) => button(c.act, c.label, null, c.on)).join("")}</div>` : r.act ? button(r.act, r.label, r.data) : ""}</div>`
@@ -23,7 +23,7 @@ const acts = (rows) => rows.flatMap((r) => r.choices ? r.choices.map((c) => ({ n
 let report = null // the last `diag` answer, or the page's own lines shaped like one
 let reportAt = 0
 const shell = () => drive.hasFiles()
-async function readReport() {
+export async function readReport() {
   if (shell()) {
     try { report = await drive.nativeCall("diag") } catch (e) { report = { error: e.message, crashes: [], log: [] } }
   } else {
@@ -62,7 +62,7 @@ const catchupText = () => {
 }
 // A run that ends without a "scene background" or a "terminate" line before the next "launch" died on screen.
 const CLEAN = /scene (background|inactive)|terminate/
-function foregroundDeaths(log) {
+export function foregroundDeaths(log) {
   const out = []
   let prev = ""
   for (const l of log) {
@@ -107,10 +107,14 @@ const own = {
         ...(r?.crashes ?? []).map((c, i) => ({ name: crashLine(c), meta: `${c.diagnosticMetaData?.appVersion ?? ""} (${c.diagnosticMetaData?.appBuildVersion ?? ""}) · iOS ${c.diagnosticMetaData?.osVersion ?? ""} · ${c.diagnosticMetaData?.deviceType ?? ""}`, act: "copy-crash", label: "Copy", data: { i } })),
         ...foregroundDeaths(r?.log ?? []).reverse().map((l) => ({ name: `Died on screen · ${l.split(" ").slice(1).join(" ")}`, meta: when(l.split(" ")[0]) })),
         ...(exits ? [exitRow("foreground", exits.foregroundExitData), exitRow("background", exits.backgroundExitData)].filter(Boolean) : []),
-        { name: "Log", meta: r?.error || "Newest first · shell and page", act: "copy-diag", label: "Copy all" },
+        { name: "Log", meta: r?.error || "Shell and page · a day opens newest first", act: "copy-diag", label: "Copy all" },
       ]
     },
-    html() { return `${this.rows().map(rowHTML).join("")}<pre class="diag">${esc((report?.log ?? []).slice().reverse().join("\n") || (report ? "Nothing yet." : "Reading…"))}</pre>` },
+    // Under the rows, the log by day (app.js byDay), as Activity's: a row per day, its lines under it once opened.
+    html() {
+      const log = report ? byDay(report.log ?? [], (l) => Date.parse(l.split(" ")[0])) : []
+      return this.rows().map(rowHTML).join("") + (report ? log.map((d) => rowHTML({ name: d.label, meta: `${d.items.length} line${d.items.length === 1 ? "" : "s"} · ${d.span}`, act: "log-day", label: logOpen.has(d.day) ? "Close" : "Open", data: { day: d.day } }) + (logOpen.has(d.day) ? `<pre class="diag">${esc(d.items.slice().reverse().join("\n"))}</pre>` : "")).join("") || `<div class="row"><div class="meta">Nothing yet.</div></div>` : `<div class="row"><div class="meta">Reading…</div></div>`)
+    },
     acts() { return acts(this.rows()) },
     fill(main) {
       navigator.storage?.estimate?.().then((est) => { storage = est?.usage || 0; const el = main.querySelector("#cache"); if (el) el.textContent = cacheText() }).catch(() => {})
@@ -118,32 +122,34 @@ const own = {
     },
   },
 }
+const logOpen = new Set() // the log's days unfolded, by their start
 // The Debug rows follow the device while History is up: one `diag` every 2 s, the metas rewritten in place.
 setInterval(() => {
   if (state.app !== "settings" || state.path !== "/history" || document.hidden) return
   readReport().then(() => { for (const [id, text] of [["load", loadText(report)], ["crashes", crashesText(report)], ["catchup", catchupText()]]) { const el = document.getElementById(id); if (el) el.textContent = text } })
 }, 2000)
 
-// The core's own rows: the drive and its trash. The apps' join by title; a title no screen names lands after them.
+// The core's own rows: the drive, and its trash — on History, after Activity: emptying it resets the history too.
+// The apps' join by title; a title no screen names lands after them on Drive.
 function rowSections() {
   const trashed = Object.keys(trash).length
   const sections = [
     { title: "Drive", rows: [{ name: location.host + BASE, meta: driveLine(owned), act: "logout", label: "Log out" }] },
     { title: "Backup", rows: [] },
     { title: "Photos", rows: [] },
+    { title: "Trash", rows: [trashed ? { name: `${trashed} item${trashed === 1 ? "" : "s"}`, meta: "Gone for good after 30 days · emptying resets the history too", act: "empty-trash", label: "Empty trash" } : { name: "Empty", meta: "Deleted files wait here for 30 days" }] },
   ]
   for (const s of contributions("settings").flat()) {
     const at = sections.find((x) => x.title === s.title)
     if (at) at.rows.push(...s.rows); else sections.push(s)
   }
-  sections[1].rows.push({ name: "Trash", meta: trashed ? `${trashed} item${trashed === 1 ? "" : "s"} · 30 days` : "Empty", act: trashed ? "empty-trash" : "", label: "Empty trash" })
   return sections
 }
 // The three screens: the parts of each, as row sections (by title) or panels (by id), in this order.
 const SCREENS = [
   { id: "drive", title: "Drive", parts: ["Drive", "Backup", "Photos"], meta: () => driveLine(owned) },
   { id: "access", title: "Access", parts: ["shares", "devices", "members"], meta: () => ["shares", "devices"].map((id) => panels()[id]?.meta()).filter(Boolean).join(" · ") },
-  { id: "history", title: "History", parts: ["activity", "debug"], meta: () => ["activity", "debug"].map((id) => panels()[id]?.meta()).filter(Boolean).join(" · ") },
+  { id: "history", title: "History", parts: ["activity", "Trash", "debug", "Reports"], meta: () => ["activity", "debug"].map((id) => panels()[id]?.meta()).filter(Boolean).join(" · ") },
 ]
 const screenOf = () => SCREENS.find((s) => s.id === state.path.slice(1))
 function screenHTML(screen) {
@@ -178,6 +184,7 @@ register("settings", {
       return true
     }
     if (act === "update") { update("asked"); return true }
+    if (act === "log-day") { const day = Number(el.dataset.day); if (!logOpen.delete(day)) logOpen.add(day); painted.app = ""; render(); return true }
     if (!act.startsWith("page-")) return false
     const screen = SCREENS.find((s) => s.id === act.slice(5))
     if (!screen) return false

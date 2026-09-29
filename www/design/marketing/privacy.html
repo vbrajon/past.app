@@ -14,7 +14,7 @@
     <p class="meta">Version 1 · effective 1 November 2026 · <a href="terms.html">Terms</a> · <a href="legal.html">Legal notice</a></p>
 
     <div class="tldr">
-      <p><b>In short.</b> Your files, photos, file names and folders are encrypted on your device with keys we never have. What we can see: your handle, your billing details at Stripe, the size and number of your encrypted objects, when they move, and the technical logs any web service has. No analytics, no advertising, no sale of data.</p>
+      <p><b>In short.</b> Your files, photos, file names and folders are encrypted on your device with keys we never have. What we can see: your handle, your billing details at Stripe, the size and number of your encrypted objects, when they move, crash reports from your devices (you can turn them off), and the technical logs any web service has. No analytics, no advertising, no sale of data.</p>
     </div>
 
     <h2>1. Controller</h2>
@@ -32,6 +32,7 @@
       <tr><td>Email, card details, billing address, country, invoices</td><td>Payment (contract), accounting (legal obligation)</td><td>Stripe. We see the email, the customer and subscription IDs, never the card number</td><td>Invoices 10 years (French commercial law)</td></tr>
       <tr><td>Share links: visit count, read count, coarse device type of visitors</td><td>Showing you how your links are used (contract)</td><td>Cloudflare Durable Objects</td><td>Until the link is deleted or expires</td></tr>
       <tr><td>Technical logs: IP address, user agent, URL, timestamp, status</td><td>Security, abuse prevention, debugging (legitimate interest)</td><td>Cloudflare</td><td>Short-lived; Cloudflare's standard retention</td></tr>
+      <tr><td>Crash reports: your handle, the app version, device model and system, memory and CPU figures, the app's own log and crash traces, cleaned on your device of paths, file names, quoted names and links before they leave. Off in Settings › History › Reports</td><td>Fixing crashes (legitimate interest)</td><td>Cloudflare Durable Objects</td><td>30 days</td></tr>
       <tr><td>Emails you send us</td><td>Support (legitimate interest)</td><td>Our mailbox at Google (Gmail), relayed by Forward Email</td><td>3 years after the last exchange</td></tr>
     </table>
 

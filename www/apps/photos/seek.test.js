@@ -21,6 +21,13 @@ function photoGroup(seed) {
   const qz = Array.from({ length: VECS }, (_, v) => quantize8(vec(seed + 1000 * v)))
   return { rows: qz.map((x) => x.row), scales: qz.map((x) => x.s) }
 }
+// Groups as an index holds them: one Int8Array of rows, one Float32Array of scales.
+function flatten(groups) {
+  const rows = groups.flatMap((g) => g.rows)
+  const flat = new Int8Array(rows.length * DIM)
+  rows.forEach((r, i) => flat.set(r, i * DIM))
+  return { flat, scales: Float32Array.from(groups.flatMap((g) => g.scales)) }
+}
 
 test("quantize8 dequantizes back to ~the unit vector", () => {
   const v = vec(7)
@@ -31,12 +38,11 @@ test("quantize8 dequantizes back to ~the unit vector", () => {
 
 test("grouped scoring: a photo wins via ANY of its views", () => {
   const groups = Array.from({ length: 60 }, (_, i) => photoGroup(i + 1))
-  const rows = groups.flatMap((g) => g.rows)
-  const scales = groups.flatMap((g) => g.scales)
+  const { flat, scales } = flatten(groups)
   // query near photo 17's CROP 3 (not its global view)
   const noise = lcg(4242)
   const q = Float32Array.from(vec(17 + 1 + 3000), (x) => x + noise() * 0.3)
-  const scores = floatScores(q, rows, scales, VECS)
+  const scores = floatScores(q, flat, scales, VECS)
   expect(scores.length).toBe(60)
   expect(topk(scores, 1)[0]).toBe(17)
 })
@@ -44,8 +50,7 @@ test("grouped scoring: a photo wins via ANY of its views", () => {
 
 test("multi-query fused scan equals per-query max", () => {
   const groups = Array.from({ length: 30 }, (_, i) => photoGroup(i + 1))
-  const rows = groups.flatMap((g) => g.rows)
-  const scales = groups.flatMap((g) => g.scales)
+  const { flat: rows, scales } = flatten(groups)
   const qs = [vec(500), vec(501), vec(502)]
   const fused = floatScoresMulti(qs, rows, scales, VECS)
   const manual = qs.map((q) => floatScores(q, rows, scales, VECS))
@@ -55,23 +60,26 @@ test("multi-query fused scan equals per-query max", () => {
 })
 test("similar uses global views: self closest, skip works", () => {
   const groups = Array.from({ length: 40 }, (_, i) => photoGroup(i + 1))
-  const rows = groups.flatMap((g) => g.rows)
-  const scales = groups.flatMap((g) => g.scales)
-  const s = similarScores(7, rows, scales, VECS)
+  const { flat, scales } = flatten(groups)
+  const s = similarScores(7, flat, scales, VECS)
   expect(s.length).toBe(40)
   expect(topk(s, 1)[0]).toBe(7)
   expect(topk(s, 1, 7)[0]).not.toBe(7)
 })
 
-test("pack/unpack roundtrip preserves ids, grouped rows, scales, version", () => {
+// Both shapes on the wire: v1 (JSON, base64) as every device wrote until now, v2 (bytes) as a device's own copy is
+// kept — one reader, one result: one buffer of rows, scales as float32.
+test("pack/unpack roundtrip preserves ids, grouped rows, scales, version — in v1 and v2", () => {
   const ids = ["a".repeat(32), "b".repeat(32), "c".repeat(32)]
   const groups = ids.map((_, i) => photoGroup(i + 40))
-  const got = unpackIndex(packIndex({ version: "123-abc", ids, rows: groups.flatMap((g) => g.rows), scales: groups.flatMap((g) => g.scales) }))
-  expect(got.version).toBe("123-abc")
-  expect(got.ids).toEqual(ids)
-  expect(got.rows.length).toBe(ids.length * VECS)
-  got.rows.forEach((r, i) => expect([...r]).toEqual([...groups[(i / VECS) | 0].rows[i % VECS]]))
-  got.scales.forEach((s, i) => expect(s).toBeCloseTo(groups[(i / VECS) | 0].scales[i % VECS], 10))
+  const { flat, scales } = flatten(groups)
+  for (const v2 of [false, true]) {
+    const bytes = packIndex({ version: "123-abc", ids, rows: groups.flatMap((g) => g.rows), scales: groups.flatMap((g) => g.scales) }, v2)
+    expect(new TextDecoder().decode(bytes.subarray(0, 4))).toBe(v2 ? "SEK2" : `{"mo`)
+    const got = unpackIndex(bytes)
+    expect([got.version, got.ids, [...got.flat], [...got.scales].map((s) => s.toFixed(6))]).toEqual(["123-abc", ids, [...flat], [...scales].map((s) => s.toFixed(6))])
+    expect(unpackIndex(packIndex(got, v2))).toEqual(got) // a store's chunk re-packed (give, the fold) is the same chunk
+  }
 })
 
 test("unpack rejects foreign model, quant, view count, or corrupt payloads", () => {
@@ -79,11 +87,37 @@ test("unpack rejects foreign model, quant, view count, or corrupt payloads", () 
   expect(unpackIndex(new TextEncoder().encode("not json"))).toBeNull()
   const ids = ["x".repeat(32)]
   const g = photoGroup(1)
-  const packed = JSON.parse(new TextDecoder().decode(packIndex({ ids, rows: g.rows, scales: g.scales })))
+  const packed = JSON.parse(new TextDecoder().decode(packIndex({ ids, rows: g.rows, scales: g.scales }, false)))
   const single = { ...packed, vpp: 1 } // pre-crop single-vector chunks must be re-embedded, not half-loaded
   expect(unpackIndex(new TextEncoder().encode(JSON.stringify(single)))).toBeNull()
   const bad = { ...packed, bits: packed.bits.slice(4) }
   expect(unpackIndex(new TextEncoder().encode(JSON.stringify(bad)))).toBeNull()
+  const v2 = packIndex({ ids, rows: g.rows, scales: g.scales }, true)
+  expect(unpackIndex(v2.subarray(0, v2.length - 3))).toBeNull()
+  expect(unpackIndex(v2, 1)).toBeNull()
+})
+
+// The index's buffers grow by doubling: what is scored is the rows in use, never the spare tail — a zero row would
+// outrank every real one on a query with negative scores, and the result would name no photo.
+test("search over a store with spare capacity names real photos only", async () => {
+  const saved = { xfer: drive.xfer, ls: drive.ls, url: drive.url, mk: drive.mk }
+  const box = new Map()
+  drive.xfer = async (method, path, body) => {
+    if (method === "PUT") { box.set(path, new Uint8Array(await new Response(body).arrayBuffer())); return { ok: true, status: 201 } }
+    const b = box.get(path)
+    return b ? { ok: true, status: 200, arrayBuffer: async () => b.slice().buffer } : { ok: false, status: 404 }
+  }
+  drive.ls = async (prefix) => [...box.keys()].filter((k) => k.startsWith(`${prefix}/`)).map((k) => ({ path: k }))
+  drive.url = async (_method, path) => path
+  try {
+    drive.mk = crypto.getRandomValues(new Uint8Array(32))
+    const ids = ["7".repeat(32), "8".repeat(32), "9".repeat(32)]
+    const groups = ids.map((_, i) => photoGroup(i + 70))
+    await drive.put("/.seek", await new Response(new Blob([packIndex({ version: "1-aaaaaa", ids, rows: groups.flatMap((g) => g.rows), scales: groups.flatMap((g) => g.scales) })]).stream().pipeThrough(new CompressionStream("gzip"))).bytes())
+    seek.unload() // a fresh store, whatever an earlier test loaded
+    await seek.load()
+    expect([seek.count(), seek.similar(ids[1], 12).sort()]).toEqual([3, [ids[0], ids[2]].sort()])
+  } finally { Object.assign(drive, saved); seek.unload() }
 })
 
 test("normTxt folds case, accents, punctuation, whitespace", () => {
@@ -179,7 +213,7 @@ test("give/take: the given ids' rows reach the taker's drive as its own chunks",
     const [s] = await read("s", (b) => unpackIndex(b))
     const [fr] = await read("f", (b) => unpackIndex(b, 1))
     const [ocr] = await read("ocr", unpackText)
-    expect([Object.keys(parts).sort(), s.ids, fr.ids, fr.scales, ocr.ids, ocr.txt, [...box.keys()].filter((k) => k.startsWith("bob/")).length]).toEqual([["f", "ocr", "s"], [p1, p3], [`${p1}#0`, `${p1}#1`], [1, 2], [p1, p3], ["carte vitale", ""], 3])
-    expect(s.rows.map((r) => [...r])).toEqual([...g[0].rows, ...g[2].rows].map((r) => [...r]))
-  } finally { Object.assign(drive, saved) }
+    expect([Object.keys(parts).sort(), s.ids, fr.ids, [...fr.scales], ocr.ids, ocr.txt, [...box.keys()].filter((k) => k.startsWith("bob/")).length]).toEqual([["f", "ocr", "s"], [p1, p3], [`${p1}#0`, `${p1}#1`], [1, 2], [p1, p3], ["carte vitale", ""], 3])
+    expect([...s.flat]).toEqual([...flatten([g[0], g[2]]).flat])
+  } finally { Object.assign(drive, saved); seek.unload() }
 })

@@ -32,6 +32,7 @@ function concat(...parts) {
   return out
 }
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("")
+const today = () => new Date().toISOString().slice(0, 10) // the day a snapshot (x/<day>) and maintAt are named by
 
 function abortable(promise, signal) {
   if (!signal) return promise
@@ -213,7 +214,7 @@ export const drive = {
   // Revoked: this device's credential is gone. Nothing cached here may outlive it —
   // the local envelope, index, thumbs, vectors, and the shell's Keychain device code.
   async forget() {
-    try { for (const k of Object.keys(localStorage)) if (k.startsWith("drive") && k.endsWith(BASE ? `@${BASE}` : "")) localStorage.removeItem(k) } catch {}
+    try { for (const k of Object.keys(localStorage)) if (k.startsWith("drive") && k !== "driveDeviceId" && k.endsWith(BASE ? `@${BASE}` : "")) localStorage.removeItem(k) } catch {} // the device id is no secret, and stays: a re-enrolment updates this row rather than adding one
     try { for (const k of await caches.keys()) if (k.startsWith("drv-")) await caches.delete(k) } catch {}
     try { const dir = await navigator.storage.getDirectory(); for await (const name of dir.keys()) if (name.startsWith("drv-") || name.startsWith("index-")) await dir.removeEntry(name, { recursive: true }) } catch {} // the sealed stores (index, thumbs, seek) per account; index-*: one build's home for the boot index
     this._dirs.clear()
@@ -933,7 +934,8 @@ export const drive = {
   sha256,
   hash(bytes) { const s = sha256(); s.update(bytes); return s.digest() },
   // Record a mutation: { op: "put"|"rm"|"purge"|"mv"|"meta"|"share"|"unshare"|"follow"|"unfollow", ... } —
-  // rm takes id or ids[] (live → trash), purge takes ids[] (trash → gone), mv is a prefix rename { from, to }
+  // rm takes id or ids[] (live → trash), purge takes ids[] and their paths (trash → gone; the trash forgets the names,
+  // Activity still says them), mv is a prefix rename { from, to }
   // (objects stay put, only paths change), meta patches entries (`m`) and device rows (`d`: whole row, last wins).
   // No new op: sw.js is stale-while-revalidate, so the first boot after a deploy runs the old build, whose apply
   // lands an unknown op as an entry and compacts it into the shared index. Extend `meta` instead.
@@ -950,7 +952,7 @@ export const drive = {
   // keeps its object. The one deletion that does not wait for RETENTION; a history restore of these files would
   // name an object that is gone.
   async purge({ entries, trash }, ids) {
-    const rec = { op: "purge", ids }
+    const rec = { op: "purge", ids, paths: ids.map((id) => trash[id]?.path ?? "") }
     await this.journal(rec)
     const gone = new Set(ids)
     const named = new Set([...Object.values(entries), ...Object.entries(trash).filter(([id]) => !gone.has(id)).map(([, t]) => t)].map((e) => e.o))
@@ -982,7 +984,7 @@ export const drive = {
         if (!e) continue
         for (const [k, v] of Object.entries(patch)) { if (v == null) delete e[k]; else e[k] = v }
       }
-      if (devices) for (const [id, row] of Object.entries(rec.d || {})) devices[id] = { seen: devices[id]?.seen ?? 0, ...row }
+      if (devices) for (const [id, row] of Object.entries(rec.d || {})) { if (row) devices[id] = { seen: devices[id]?.seen ?? 0, ...row }; else delete devices[id] } // a forgotten device: a later put of its brings it back bare
     }
     else if (rec.op === "share") { if (shares) shares[rec.sid] = rec }
     else if (rec.op === "unshare") { if (shares) delete shares[rec.sid] }
@@ -1015,12 +1017,13 @@ export const drive = {
     }
     return out
   },
-  // Records after `version`, in order (bounded parallel GETs). The whole delta is signed in
-  // one POST /sign before the first GET: a boot with 40 records cost 40 round trips otherwise.
-  // `last`: the newest N only — a page of history, not the whole import behind it.
-  async journalSince(version, last = Infinity) {
-    let keys = (await this.ls("/j", version ? `/j/${version}` : "")).map((o) => o.path.slice(3)).filter((k) => k > version).sort()
-    if (keys.length > last) keys = keys.slice(-last)
+  // Records after `version`, in order.
+  async journalSince(version) {
+    return this.journalRead((await this.ls("/j", version ? `/j/${version}` : "")).map((o) => o.path.slice(3)).filter((k) => k > version).sort())
+  },
+  // The records behind `keys`, in that order (bounded parallel GETs). All of them are signed in one POST /sign before
+  // the first GET: a boot with 40 records cost 40 round trips otherwise.
+  async journalRead(keys) {
     await Promise.all(keys.map((k) => this.url("GET", `/j/${k}`).catch(() => {})))
     const out = []
     await each(keys, async (k, i) => { out[i] = [k, json.dec(await this.get(`/j/${k}`))] })
@@ -1047,8 +1050,9 @@ export const drive = {
         onPaint?.(view)
       }
       // Young cache: the store's own replay for the screen and the running state. Not for compaction — that path
-      // rereads .index (app.js boot): a cache must never seed what rewrites the store.
-      if (cached.tomb && cached.shares && cached.devices && ms(cached.version) > Date.now() - this.RETENTION / 2) {
+      // rereads .index (app.js boot): a cache must never seed what rewrites the store. A fold since the cache (its
+      // mark rides the head, `fold`) took records this device never saw: .index then, whatever the cache's age.
+      if (cached.tomb && cached.shares && cached.devices && ms(cached.version) > Date.now() - this.RETENTION / 2 && !head.some(([, r]) => r.fold > cached.version)) {
         Object.assign(st, { entries: { ...cached.entries }, trash: { ...cached.trash }, tomb: { ...cached.tomb }, shares: { ...cached.shares }, devices: { ...cached.devices }, maintAt: cached.maintAt || "" })
         version = cached.version
         for (const [k, rec] of head) { this.apply(st, rec, ms(k)); version = k }
@@ -1093,7 +1097,14 @@ export const drive = {
   },
   // Lazy compaction: gzip before encrypt (we generate the index). Once a day the same
   // bytes also land in x/<day>, then maintenance runs (see maintain).
-  async compact({ entries, tomb = {}, shares = {}, trash = {}, devices = {}, maintAt = "" }, version) {
+  async compact(st, version) {
+    const daily = st.maintAt !== today()
+    const index = await this.snapshot(st, version, daily)
+    if (daily) await this.maintain(index)
+  },
+  // The state as .index (its keys off to /.keys), and as x/<day> when `daily`: the day's snapshot, what history is
+  // read from once the journal under it is folded. Returns the index written.
+  async snapshot({ entries, tomb = {}, shares = {}, trash = {}, devices = {} }, version, daily) {
     const keys = await this.loadKeys()
     let learned = false
     const slim = (map) => Object.fromEntries(Object.entries(map).map(([id, e]) => {
@@ -1103,15 +1114,31 @@ export const drive = {
       return [id, rest]
     }))
     const now = Date.now()
-    const day = new Date(now).toISOString().slice(0, 10)
-    const index = { version, entries: slim(entries), tomb: {}, shares, trash: {}, devices, maintAt: day }
+    const index = { version, entries: slim(entries), tomb: {}, shares, trash: {}, devices, maintAt: today() }
     for (const [p, t] of Object.entries(tomb)) if (t > now - 90 * 864e5) index.tomb[p] = t // outlives every mirror's sync cadence
     for (const [id, e] of Object.entries(slim(trash))) if (e.at > now - this.RETENTION) index.trash[id] = e
     const bytes = await gzip(json.enc(index))
     if (learned) await this.put("/.keys", await gzip(json.enc(keys)))
-    if (maintAt !== day) await this.put(`/x/${day}`, bytes)
+    if (daily) await this.put(`/x/${today()}`, bytes)
     await this.put("/.index", bytes)
-    if (maintAt !== day) await this.maintain(index)
+    return index
+  },
+  // Emptying the trash takes the history with it: nothing left in Activity or a past view may name bytes that are
+  // gone. The state as of `version` becomes the one snapshot; the other snapshots and every record up to it go.
+  async resetHistory(st, version) {
+    await this.snapshot(st, version, true)
+    const keep = `/x/${today()}`
+    await each((await this.ls("/x")).map((o) => o.path).filter((p) => p !== keep), (p) => this.rm(p))
+    await this.fold(version)
+  },
+  // Records up to `version` go: the snapshot at it holds them. The fold leaves its mark as a record of its own, first —
+  // a device whose cache is behind it has lost records it never saw, and reads .index instead (loadDrive); one that
+  // lists between the mark and the deletes reads the index too, and loses nothing.
+  async fold(version) {
+    const folded = (await this.ls("/j")).map((o) => o.path.slice(3)).filter((k) => k <= version).sort().slice(0, 20000)
+    if (!folded.length) return
+    await this.journal({ op: "meta", fold: version })
+    await each(folded, (k) => this.rm(`/j/${k}`))
   },
   // Retention, once a day, all idempotent (two devices may race, deletes are 404-safe):
   //   snapshots  x/<day> older than RETENTION go — except the newest, history must stay anchored
@@ -1129,10 +1156,7 @@ export const drive = {
     await each(days.filter((d) => !kept.includes(d)), (d) => this.rm(`/x/${d}`))
     const anchor = kept.filter((d) => Date.parse(d) + 864e5 <= now - this.JOURNAL_DAYS * 864e5).at(-1) ?? kept[0]
     const oldest = json.dec(await gunzip(await this.get(`/x/${anchor}`)))
-    if (oldest.version) {
-      const folded = (await this.ls("/j")).map((o) => o.path.slice(3)).filter((k) => k <= oldest.version).sort().slice(0, 20000)
-      await each(folded, (k) => this.rm(`/j/${k}`))
-    }
+    if (oldest.version) await this.fold(oldest.version)
     const live = new Set([...Object.values(index.entries), ...Object.values(index.trash)].map((e) => e.o))
     for (const kind of ["o", "t"]) {
       const dead = (await this.ls(`/${kind}`)).filter((o) => !live.has(o.path.slice(3)) && o.mtime > 0 && o.mtime < now - age)

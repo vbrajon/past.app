@@ -2,7 +2,7 @@
 // registry, takes core's state and services from its exports and its thumbs from media.js (needed: the gallery is
 // thumbs). Delete this file's <script> in index.html and the page boots without a Photos app.
 import { drive } from "../../drive.js"
-import { IMAGE, VIDEO, catchup, deviceName, dispatch, esc, framed, painted, picked, register, render, searchBar, showcase, state, tint, wide } from "../../app.js"
+import { IMAGE, VIDEO, catchup, deviceName, diag, dispatch, esc, framed, painted, picked, register, render, searchBar, showcase, state, tint, wide } from "../../app.js"
 import { flushMeta, genThumb, genVideoThumb, listThumbs, loadThumb, phUrl, stageHead, stagePlace, thumbCache, thumbKnown, thumbOnlyBytes, thumbsWarm, videoCells, warmThumbs } from "../media/media.js"
 import { countryName } from "../media/places.js"
 
@@ -681,8 +681,11 @@ function schedulePhotoSeek() {
   const lib = gallery()
   const keep = (hits) => { const at = new Set(ids); return hits.filter((id) => at.has(id)) }
   if (!text) { photoSeek = { q, ids, lib }; paintSeekPane(); return }
-  // The model's answer to the same words (a chip tapped beside "sunset"): the metadata filters it again, at once.
-  if (photoSeek.text === text && photoSeek.hits) { photoSeek = { q, ids: keep(photoSeek.hits), text, hits: photoSeek.hits }; paintSeekPane(); return }
+  // The model's answer as the gallery holds it: a Live Photo's clip counts as its still, once — the ids the metadata
+  // and the chips know. Folded again whenever it is used: a gallery the sync filled after the answer holds more of it.
+  const fold = (found) => [...new Set(found.filter((id) => lib.ids.has(id)).map((id) => findPhoto(id).id))]
+  // The same words (a chip tapped beside "sunset"): the metadata filters the answer again, at once.
+  if (photoSeek.text === text && photoSeek.found) { const hits = fold(photoSeek.found); photoSeek = { q, ids: keep(hits), text, found: photoSeek.found, hits, lib }; paintSeekPane(); return }
   if (!seek?.enabled()) {
     // Not opted in on this device yet — but an index in the store means some device was: adopt it and search,
     // rather than showing "Enable" to a visitor who typed a query (the site's "sunset" frame, a second device).
@@ -697,9 +700,8 @@ function schedulePhotoSeek() {
     try {
       const found = await seek.search(text, 60)
       if (!found || state.app !== "photos" || (state.pq || "").trim() !== q) return
-      // A Live Photo's clip counts as its still, once: the id the metadata and the chips know.
-      const hits = [...new Set(found.filter((id) => lib.ids.has(id)).map((id) => findPhoto(id).id))]
-      photoSeek = { q, ids: keep(hits), text, hits }
+      const hits = fold(found)
+      photoSeek = { q, ids: keep(hits), text, found, hits, lib }
       paintSeekPane()
     } catch (e) {
       if (state.app !== "photos" || (state.pq || "").trim() !== q) return
@@ -755,8 +757,9 @@ function paintSeekPane() {
     fill(ph)
     return
   }
-  // Metadata hits are the gallery's as it was: a gallery the sync has since filled (a memory's link opens before the
-  // drive is in) takes them again. A metadata query paints itself as it is scheduled: this pass has nothing to add.
+  // Hits are the gallery's as it was: a gallery the sync has since filled (a memory's link or the site's frame opens
+  // before the drive is in) takes them again — the model's answer folded anew, no second embed. A query that answers
+  // at once (metadata, or words already answered) paints itself as it is scheduled: this pass has nothing to add.
   const stale = photoSeek.q === q && photoSeek.lib && photoSeek.lib !== gallery()
   if (stale || (photoSeek.q !== q && asked !== q)) { schedulePhotoSeek(); if (photoSeek.q === q) return }
   const fresh = photoSeek.q === q
@@ -769,7 +772,9 @@ function paintSeekPane() {
       : `<div class="seek-note">No matches</div>`) // seek layer absent: dates/cameras only
     return
   }
-  const key = `${q}:${fresh ? photoSeek.ids.length : "…"}:${photoSeek.err || ""}:${seek?.state ?? ""}`
+  // The index's progress ("reading text 600/12000", seek.onchange on every item) only reads in a note: with hits on
+  // screen it is not a repaint, which would send the scroll back to the top.
+  const key = `${q}:${fresh ? photoSeek.ids.length : "…"}:${photoSeek.err || ""}:${fresh && photoSeek.ids.length ? "" : seek?.state ?? ""}`
   if (pane.dataset.key === key) return
   pane.dataset.key = key
   if (!fresh) {
@@ -785,12 +790,12 @@ function paintSeekPane() {
     fill(monthsOf([]), `<div class="seek-note">Search failed: ${esc(photoSeek.err)}<div>Retry with a keystroke.</div></div>`)
     return
   }
-  const empty = !seek ? "No matches"
-    : !seek.count() ? "Nothing indexed yet — open the app on a desktop to build the index"
-    : `No matches · ${seek.count()} indexed${/pending|waiting|indexing/.test(seek.state) ? ", still filling" : ""}`
+  // Under "No matches", the index as it stands: its own word on the work (sync's "3618 indexed · 4 pending on desktop"), else its count.
+  const empty = seek && !seek.count() ? "Nothing indexed yet — open the app on a desktop to build the index" : "No matches"
+  const line = seek ? seek.state || (seek.count() ? `${seek.count()} indexed` : "") : ""
   // The chips, lit by the field: another tap narrows, widens or swaps. Then the hits, newest first by month — the
   // model's best as well: the rail runs on dates.
-  fill(monthsOf(photoSeek.ids.map(findPhoto).filter(Boolean)), `<div class="seek-note">${esc(empty)}<div>${esc(seek?.state || "")}</div></div>`)
+  fill(monthsOf(photoSeek.ids.map(findPhoto).filter(Boolean)), `<div class="seek-note">${esc(empty)}<div>${esc(line)}</div></div>`)
 }
 
 // One similarity ranking per viewer target, after the optional index has loaded.
@@ -881,7 +886,7 @@ const app = {
       return true
     }
     if (act === "search") { document.querySelector(".root")?.classList.remove("away"); if (seek?.enabled()) seek.warmText?.(); dispatch({ type: "pq", value: "" }); return true }
-    if (act === "photo-search-off") { photoSeek = { q: "", ids: [] }; document.querySelector(".root")?.classList.remove("away"); dispatch({ type: "pq", value: null }); return true }
+    if (act === "photo-search-off") { photoSeek = { q: "", ids: [] }; document.querySelector(".root")?.classList.remove("away"); dispatch({ type: "pq", value: null }); if (seek?.lean()) seek.unload(); return true }
     if (act === "up") { dispatch({ type: "go", app: "files", path: folder() }); return true } // Back: the folder behind the gallery; its own Back is the root
     if (act === "photo-search-clear") {
       const q = document.querySelector(".pq")
@@ -914,6 +919,9 @@ const app = {
       const index = await seekReady
       if (!current()) return
       if (!index) { paintLook(overlay, id, [], "Similar unavailable"); return }
+      // The index comes in here on every device (the flat store, no model): a phone pays one gunzip of its own copy
+      // the first time, then keeps it until a search closes — the tower it never loads outside a search.
+      if (!index.count()) index.note?.("look-alikes: loading the index")
       await index.load()
       if (!current()) return
       if (!index.count()) { paintLook(overlay, id, [], "Nothing indexed yet"); return }
@@ -966,6 +974,7 @@ const app = {
 // would crash this app when the file is removed; this one just degrades.
 const seekReady = import("./seek.js").then((m) => {
   seek = m.seek
+  seek.note = (msg) => diag.note(msg) // the engine's phases in the Debug log: a page that dies loading it says so (apps/reporter.js)
   let fetching = false // the model on its way down: when that ends, the disk is asked again
   seek.onchange = () => {
     const busy = /downloading|compiling|warming/.test(seek.state)
@@ -982,35 +991,52 @@ const seekReady = import("./seek.js").then((m) => {
   app.warm = () => { if (seek.enabled() && !seek.lean()) seek.warmText?.() } // the text tower; a lean device (phone, shell) keeps its RAM until the search bar opens
   let installed = null
   installedNow = (i) => { installed = i; repaintSettings() }
-  // "N left" counts what no device indexed, so the index is read in first (the same load a search does) — on a
-  // building session only: sync loads it there anyway, while a phone holding it beside the thumbs' catch-up is
-  // jetsammed and reloaded into this very screen. The iOS shell counts natively (Index.swift); a lean browser has no count.
+  // Every count is against the library (trashed photos and other drives' ids stay in the index): the index is read in
+  // first, the same load a search does, the films' moments with it when the library has films — on every session but
+  // the iOS shell, which counts natively (Index.swift) while it indexes: its page holding the index beside the thumbs'
+  // catch-up is jetsammed and reloaded into this very screen.
   let indexHere = 0 // 0 not asked, 1 loading, 2 in
-  let nativeLeft = null // the iOS shell's `indexState`: null not asked, -1 asked, -2 never ran (Index.state is {} until then), else its pending count
+  let native = null // the iOS shell's `indexState`: null not asked, false asked, {} never ran (Index.state until then), else { indexed, pending, ocrPending, running }
   // Settings › Photos: the library in numbers, the photo search as one state with its next step (opt in, download the
-  // model, pause or resume the index) and the memories.
+  // model, pause or resume the index), the two other parts of the index once it is in — the films' moments and the text
+  // read off the photos, a desktop's passes after the photos' — and the memories.
   app.settings = () => {
     const items = photos().items
     if (!items.length) return null
     let stills = 0, clips = 0, live = 0
     for (const p of items) { if (p.video) clips++; else stills++; if (p.live) live++ }
-    const library = { name: "Library", meta: `${stills} photos${live ? ` · ${live} Live` : ""} · ${clips} videos` }
+    const library = { name: "Library", meta: `${stills} photos${live ? ` with ${live} live` : ""} · ${clips} videos` }
     const ios = drive.nativeKind() === "ios"
-    if (seek.enabled() && seek.builds() && !indexHere) { indexHere = 1; seek.load().catch(() => {}).finally(() => { indexHere = 2; repaintSettings() }) }
-    if (seek.enabled() && ios && nativeLeft == null) { nativeLeft = -1; drive.nativeCall("indexState").then((st) => { nativeLeft = typeof st?.pending === "number" ? st.pending : -2; repaintSettings() }, () => { nativeLeft = -2 }) }
-    const n = seek.builds() ? seekPending() : ios ? Math.max(0, nativeLeft) : 0
+    if (seek.enabled() && !ios && !seek.lean() && !indexHere) { indexHere = 1; Promise.allSettled([seek.load(), clips && seek.frames()]).then(() => { indexHere = 2; repaintSettings() }) }
+    if (seek.enabled() && ios && native == null) { native = false; drive.nativeCall("indexState").then((st) => { native = st ?? {} }, () => { native = {} }).then(repaintSettings) }
+    const n = ios ? native?.pending ?? 0 : seek.lean() ? Math.max(0, stills - seek.known()) : seekPending() // a lean device counts from its last load: the index is not in the page
+    const count = `${stills - n} indexed${n ? ` · ${n} left` : ""}` // every row reads the same way: done, left, then why it waits
     const search = !seek.enabled() ? { name: "Photo search", meta: "Off · dates, cameras and places still search", act: "seek-on", label: "Enable" }
       : !installed ? { name: "Photo search", meta: "Looking…" }
       : /downloading|compiling|warming/.test(seek.state) ? { name: "Photo search", meta: `Active · ${seek.state}` }
       : !(installed.text && installed.vocab) ? { name: "Photo search", meta: "Model not downloaded · ~280 MB", act: "seek-warm", label: "Download" }
-      : (seek.builds() && indexHere < 2) || (ios && nativeLeft === -1) ? { name: "Photo search", meta: "Counting…" }
-      : ios && nativeLeft === -2 ? { name: "Photo search", meta: "On · counts at the next run on the charger", act: "seek-index-now", label: "Index now" }
-      : seek.paused() ? { name: "Photo search", meta: `${n} left · paused`, act: "seek-resume", label: "Resume" }
-      : ios && n ? { name: "Photo search", meta: `${n} left · on the charger`, act: "seek-index-now", label: "Index now" }
-      : n && seek.builds() ? { name: "Photo search", meta: `${n} left · ${/^indexing|^reading text/.test(seek.state) ? "indexing" : "after thumbnails"}`, act: "seek-pause", label: "Pause" }
-      : { name: "Photo search", meta: n ? `${n} left · needs an indexing device` : seek.builds() || ios ? `All indexed · ${stills}` : "On · the index other devices build" }
+      : (ios ? native === false : !seek.lean() && indexHere < 2) ? { name: "Photo search", meta: "Counting…" }
+      : ios && native.pending == null ? { name: "Photo search", meta: "On · counts at the next run on the charger", act: "seek-index-now", label: "Index now" }
+      : seek.paused() ? { name: "Photo search", meta: `${count} · paused`, act: "seek-resume", label: "Resume" }
+      : ios && n ? { name: "Photo search", meta: `${count} · on the charger`, act: "seek-index-now", label: "Index now" }
+      : n && seek.builds() ? { name: "Photo search", meta: `${count} · ${/^indexing|^reading text/.test(seek.state) ? "in progress" : "after thumbnails"}`, act: "seek-pause", label: "Pause" }
+      : { name: "Photo search", meta: n ? `${count} · needs an indexing device` : count }
     if (seek.enabled() && !installed) seek.installed().then(installedNow)
-    return { title: "Photos", rows: [library, search, ...memoriesRowsOf()] }
+    // The text and the films' moments follow the photos in one kick (kickSeek): their row says so only while its pass runs.
+    const by = (re) => seek.paused() ? " · paused" : re.test(seek.state) ? " · in progress" : ""
+    let films = 0, toRead = 0, withText = 0
+    for (const p of items) {
+      if (p.video && !seek.hasFrames(p.id)) films++
+      if (!seek.has(p.id)) continue
+      const t = seek.text(p.id)
+      if (t === undefined) toRead++
+      else if (t) withText++
+    }
+    const parts = ios || indexHere < 2 ? [] : [
+      { name: "Photo text", meta: `${withText} text${toRead ? ` · ${toRead} left${by(/^reading text/)}` : ""}` },
+      ...(clips ? [{ name: "Filmstrips", meta: `${clips - films} indexed${films ? ` · ${films} left${by(/^indexing filmstrips/)}` : ""}` }] : []),
+    ]
+    return { title: "Photos", rows: [library, search, ...parts, ...memoriesRowsOf()] }
   }
   app.flags = () => ({ seek: seek.enabled() }) // publishDisk: the shells' background tasks honour the opt-in
   if (state.pq && deckScene) seekOn() // a deck's ?q= scene (below): the search runs once seek is in; a memory's link is dates only

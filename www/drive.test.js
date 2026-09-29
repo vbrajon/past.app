@@ -243,6 +243,10 @@ test("apply: devices keep last-put time through late rows and renames", () => {
   drive.apply(st, { op: "put", id: "b", path: "/b", size: 1, mtime: 1, by: "d1" }, 200)
   drive.apply(st, { op: "meta", d: { d1: { model: "iPhone15,2", cred: "c1", name: "Work phone" } } }, 300)
   expect(st.devices).toEqual({ d1: { seen: 200, model: "iPhone15,2", cred: "c1", name: "Work phone" } })
+  drive.apply(st, { op: "meta", d: { d1: null } }, 400) // forgotten: gone until it writes again
+  expect(st.devices).toEqual({})
+  drive.apply(st, { op: "put", id: "c", path: "/c", size: 1, mtime: 1, by: "d1" }, 500)
+  expect(st.devices).toEqual({ d1: { seen: 500 } })
   const bare = { entries: {} }
   drive.apply(bare, { op: "meta", d: { d2: { model: "x" } } })
   drive.apply(bare, { op: "put", id: "c", path: "/c", size: 1, mtime: 1, by: "d2" }, 1)
@@ -416,7 +420,7 @@ test("share: reader follows a prefix share until revoke", async () => {
     await drive.compact({ ...before, maintAt: "" }, before.version) // force today's pass (the keys test already ran one)
     const today = new Date().toISOString().slice(0, 10)
     expect((await drive.ls("/x")).map((o) => o.path)).toEqual([`/x/${today}`])
-    expect(await drive.ls("/j")).toEqual([]) // everything up to the snapshot version is inside it
+    expect((await drive.journalSince("")).map(([, r]) => r)).toEqual([{ op: "meta", fold: before.version }]) // everything up to the snapshot version is inside it; the fold left its mark
     expect((await drive.ls("/o")).map((o) => o.path.slice(3)).sort()).toEqual([a, b, c, d, "orphannew", "shared"].sort())
     const after = await drive.loadDrive()
     expect(after.maintAt).toBe(today)
@@ -452,6 +456,21 @@ test("share: reader follows a prefix share until revoke", async () => {
     expect(purged.entries[twin]).toMatchObject({ o: "shared" })
     expect((await drive.ls("/o")).map((o) => o.path.slice(3)).sort()).toEqual([b, c, d, "orphannew", "shared"].sort())
     expect(await drive.ls("/t")).toEqual([])
+
+    // Empty trash resets the history: the state as of the listing is the one snapshot, the journal under it folded —
+    // nothing before it to travel to. A record another device wrote after the listing survives. A cache from before
+    // the fold reads the index (the mark rides its head), not its own replay, which would keep the purged in the trash.
+    const listed = await drive.loadDrive()
+    const late = drive.randId()
+    await drive.journal({ op: "put", id: late, o: b, path: "/moved/late.txt", size: 5, mtime: 1 })
+    await drive.resetHistory(listed, listed.version)
+    expect((await drive.ls("/x")).map((o) => o.path)).toEqual([`/x/${today}`])
+    expect((await drive.journalSince("")).map(([, r]) => r.op === "put" ? r.id : r)).toEqual([late, { op: "meta", fold: listed.version }])
+    await expect(drive.stateAt(tRm)).rejects.toThrow("no history that far back")
+    const reset = await drive.loadDrive()
+    expect([reset.trash, Object.keys(reset.entries).sort()]).toEqual([{}, [b, c, d, twin, late].sort()])
+    const fromStale = await drive.loadDrive(null, trashed)
+    expect([fromStale.fromCache, fromStale.trash, !!fromStale.entries[late]]).toEqual([undefined, {}, true])
   } finally {
     globalThis.fetch = real
     drive.lock()

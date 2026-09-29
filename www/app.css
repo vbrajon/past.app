@@ -110,8 +110,8 @@ button, input { font: inherit; color: inherit; }
 img { -webkit-user-drag: none; }
 .sheet button.row { width: 100%; padding: 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
 .split { display: flex; height: 100%; overflow-x: auto; }
-.split > .pane { flex: 0 0 240px; overflow-y: auto; border-right: 1px solid var(--line); }
-.split > .pane:last-child { flex: 1 0 240px; min-width: 240px; border-right: 0; }
+.split > .pane { flex: 0 0 250px; overflow-y: auto; border-right: 1px solid var(--line); }
+.split > .pane:last-child { flex: 1 0 250px; min-width: 250px; border-right: 0; }
 .pane.pv-pane { display: flex; }
 .pv { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; background: var(--bg); }
 .pane .pv .hdr { padding-top: 8px; min-height: 52px; } /* inside the columns the shell's header already sits under the status bar */
@@ -263,7 +263,9 @@ audio.pv-player { width: min(100%, 480px); }
 .settings .meta { font-size: 12px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .settings .section.wrap .meta { white-space: normal; overflow-wrap: anywhere; }
 .settings .row .alt { flex: none; height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: transparent; font-size: 13px; white-space: nowrap; }
-.settings .row input { flex: 1 1 0; min-width: 0; } /* a row of fields (Follow a link) fits the width: nothing scrolls sideways */
+.settings .row svg { width: 18px; height: 18px; flex: 0 0 18px; }
+.settings .row input { flex: 1 1 0; min-width: 0; height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--fg); font-size: 13px; outline: none; -webkit-appearance: none; } /* a row of fields (Follow a link) fits the width: nothing scrolls sideways; the pill of the buttons beside it */
+.settings .row input:focus { border-color: var(--fg); }
 .settings .row input[type="password"] { flex: 0 1 110px; }
 .settings .row .go { flex: none; height: 32px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--btn); color: var(--on-btn); font-size: 13px; font-weight: 600; white-space: nowrap; }
 .settings { overflow-x: hidden; }
@@ -271,7 +273,8 @@ audio.pv-player { width: min(100%, 480px); }
 .settings .row.pick .body { flex: 1 1 160px; } /* the name keeps its room: too many choices go under it */
 .settings .choices { display: flex; flex-wrap: wrap; gap: 6px; }
 .settings .row .alt.on { background: var(--btn); border-color: var(--btn); color: var(--on-btn); }
-.settings pre.diag { margin: 8px 0 0; font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; color: var(--muted); user-select: text; -webkit-user-select: text; }
+.settings .row.sub { padding-left: 16px; } /* a burst under its day (Activity) */
+.settings pre.diag { margin: 8px 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; color: var(--muted); user-select: text; -webkit-user-select: text; }
 /* the drive's gauge under the Files root: the household's bytes against what is included, a segment per drive, this one
    bright. On an iPhone it drops into the home indicator's band (34 px): 14 px from the edge, the line just clear of it */
 .foot { flex: none; padding: 12px 32px max(12px, calc(env(safe-area-inset-bottom, 0px) - 20px)); }

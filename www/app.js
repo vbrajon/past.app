@@ -718,12 +718,17 @@ const panels = {
       for (const e of Object.values(owned)) if (e.by) files[e.by] = (files[e.by] || 0) + 1
       const held = new Set(Object.values(devices).map((d) => d.cred)) // the passkeys a device row stands for
       const labelOf = (id) => creds?.find((c) => c.id === id)?.label
-      const revoke = (id) => id && id !== drive.credId() ? `<button class="alt" data-act="cred-revoke" data-id="${esc(id)}">Revoke</button>` : ""
+      const revoke = (id, dev = "") => id && id !== drive.credId() ? `<button class="alt" data-act="cred-revoke" data-id="${esc(id)}"${dev ? ` data-dev="${esc(dev)}"` : ""}>Revoke</button>` : ""
       const row = (name, meta, ...buttons) => `<div class="row"><div class="body"><div class="name">${esc(name)}</div><div class="meta">${esc(meta)}</div></div>${buttons.join("")}</div>`
       const rows = Object.entries(devices).sort((a, b) => b[1].seen - a[1].seen).map(([id, d]) => {
         const key = d.cred && labelOf(d.cred) // its passkey, still on the drive; else its quick-unlock code alone (a shell that declined the passkey)
         const code = !key && creds?.some((c) => c.id === `code:device-${id}`) ? `code:device-${id}` : ""
-        return row(deviceName(id), [d.name ? d.model : "", id === me ? "this device" : "", `${files[id] || 0} files`, d.seen ? pastLabel(d.seen) : "", key ? `passkey ${key}` : code ? "quick unlock" : ""].filter(Boolean).join(" · "), `<button class="alt" data-act="device-rename" data-id="${esc(id)}">Rename</button>`, revoke(key ? d.cred : code))
+        // This device's row: nothing. Another's with a credential of its own: Revoke, and the row goes with it. Anything
+        // else — nothing left to revoke (opened by the recovery code, its passkey revoked), or a stale twin of this
+        // browser holding this very passkey (a device id lost to a cleared profile) — Forget drops the row.
+        const cred = key ? d.cred : code
+        const act = id === me ? "" : cred && cred !== drive.credId() ? revoke(cred, id) : `<button class="alt" data-act="device-forget" data-id="${esc(id)}">Forget</button>`
+        return row(deviceName(id), [d.name ? d.model : "", id === me ? "this device" : "", `${files[id] || 0} files`, d.seen ? pastLabel(d.seen) : "", key ? `passkey ${key}` : code ? "quick unlock" : ""].filter(Boolean).join(" · "), `<button class="alt" data-act="device-rename" data-id="${esc(id)}">Rename</button>`, act)
       })
       // A quick-unlock code goes with its passkey and the recovery code has its row under Add: neither is listed; the
       // codes of devices gone from the journal stand as one row.
@@ -751,13 +756,20 @@ async function doRenameDevice(id) {
   painted.app = ""; render()
 }
 // A passkey takes its codes along; a code goes alone. The row's own session cannot be revoked (409): rotate instead.
-async function doRevokeCred(id) {
+// A device's credential goes with its row (`dev`): a device that opens again journals itself back (ensureDevice).
+async function doRevokeCred(id, dev = "") {
   const c = creds?.find((c) => c.id === id)
   if (!confirm(`Revoke ${c?.label ?? id}? ${c?.passkey ? "Its quick-unlock codes go with it; that device asks for another passkey or the recovery code." : "That computer or device asks for another code."}`)) return
   await drive.revoke(id)
   creds = await drive.creds()
   state.creds = creds.filter((c) => c.passkey).length
+  if (dev) await forgetDevice(dev)
   painted.app = ""; render()
+}
+async function forgetDevice(id) {
+  const rec = { op: "meta", d: { [id]: null } }
+  await drive.journal(rec)
+  applyRec(owned, rec)
 }
 // The quick-unlock codes of devices the journal does not list (a shell provisioned one — nativeProvision — and its
 // meta row never landed), with no passkey to go with (`for` empty: unlocked by code, not passkey): nothing else revokes
@@ -775,6 +787,19 @@ async function doRevokeGone() {
 
 export function pastLabel(at) {
   return new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
+}
+const timeLabel = (at) => new Date(at).toLocaleTimeString(undefined, { timeStyle: "short" })
+export const timeSpan = (a, b) => { const x = timeLabel(a), y = timeLabel(b); return x === y ? x : `${x}–${y}` }
+// Items in time order by their day (local), newest day first: the label (Today, Yesterday, the date), the items, the
+// span of their times. Activity's records and Debug's log lines fold this way.
+export function byDay(items, at) {
+  const dayOf = (t) => new Date(t).setHours(0, 0, 0, 0), today = dayOf(Date.now())
+  const m = new Map()
+  for (const it of items) { const d = dayOf(at(it)); m.has(d) ? m.get(d).push(it) : m.set(d, [it]) }
+  return [...m].sort((a, b) => b[0] - a[0]).map(([day, items]) => ({
+    day, items, span: timeSpan(at(items[0]), at(items[items.length - 1])),
+    label: day === today ? "Today" : day === dayOf(today - 1) ? "Yesterday" : new Date(day).toLocaleDateString(undefined, { dateStyle: "medium" }),
+  }))
 }
 
 // Access trace per link, from the authorizer: visits (opens), devices, last seen. Read once per visit to Access (the
@@ -859,14 +884,14 @@ async function upload(event) {
 // This device's catch-up since the drive opened, for Settings › Debug › Timings: the open in phases (unlock → session →
 // cache decrypt → parse → paint → journal), the thumbs fetched (counted where they land), the originals read (wire
 // bytes, from resource timing: the same origin tells transferSize), and what the mint made of them (media.js). RAM only.
-export const catchup = { unlockAt: 0, sessionAt: 0, decryptAt: 0, cacheAt: 0, cached: false, saved: "", paintAt: 0, fetch: { at: 0, end: 0, n: 0, bytes: 0 }, originals: { n: 0, bytes: 0 }, make: { at: 0, end: 0, made: 0, failed: 0 } }
+export const catchup = { unlockAt: 0, sessionAt: 0, decryptAt: 0, cacheAt: 0, cached: false, paintAt: 0, fetch: { at: 0, end: 0, n: 0, bytes: 0 }, originals: { n: 0, bytes: 0 }, make: { at: 0, end: 0, made: 0, failed: 0 } }
 export const clock = (ms) => ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)}`
 // "Opened in 5.1 s: unlock 0.3 s · decrypt 4.0 s · parse 0.2 s · paint 0.1 s · journal 3.9 s" — the row and the log.
 export function openedText() {
   const c = catchup
   if (!c.paintAt) return ""
   const phases = [["unlock", c.unlockAt, c.sessionAt], [c.cached ? "decrypt" : "no cache", c.sessionAt, c.decryptAt], ...(c.cached ? [["parse", c.decryptAt, c.cacheAt]] : []), ["paint", c.cacheAt, c.paintAt], ["journal", c.paintAt, c.fetch.at]].filter(([, a, b]) => a && b)
-  return `Opened in ${clock(c.paintAt - c.unlockAt)}: ${phases.map(([n, a, b]) => `${n} ${clock(b - a)}`).join(" · ")}${c.saved ? ` · index ${c.saved}` : ""}`
+  return `Opened in ${clock(c.paintAt - c.unlockAt)}: ${phases.map(([n, a, b]) => `${n} ${clock(b - a)}`).join(" · ")}`
 }
 new PerformanceObserver((l) => {
   for (const e of l.getEntries()) if (e.name.includes(`${BASE}/o/o/`)) { catchup.originals.n++; catchup.originals.bytes += e.transferSize }
@@ -1065,22 +1090,38 @@ async function doRestoreAll(ids) {
   if (!Object.keys(trash).length) dispatch({ type: "go", app: "files", path: "/" })
 }
 
-// Delete permanently / Empty Trash: the entries leave the trash and their bytes go now (drive.purge).
+// Delete permanently: the entries leave the trash and their bytes go now (drive.purge).
 async function doPurge(ids) {
   const known = ids.filter((id) => trash[id]) // a stale palette (another device emptied it) names ids the trash lost
   if (!known.length) throw new Error("The Trash is already empty")
   const what = known.length === 1 ? trash[known[0]].path.split("/").pop() : `${known.length} items`
   if (!confirm(`Delete ${what} permanently? This cannot be undone.`)) return
   dispatch({ type: "busy", text: "Deleting…" })
+  try { await purged(await drive.purge({ entries: owned, trash }, known)) }
+  finally { dispatch({ type: "busy", text: "" }) }
+}
+// Empty trash: the purge, then the history goes with it — the store's state as of now becomes the one snapshot, the
+// older ones and the journal under it are dropped — so nothing in Activity or a past view names bytes that are gone.
+async function doEmptyTrash() {
+  const ids = Object.keys(trash)
+  if (!ids.length) throw new Error("The Trash is already empty")
+  if (!confirm(`Delete ${ids.length} item${ids.length === 1 ? "" : "s"} permanently, and the history with them? Activity and time travel start over from now. This cannot be undone.`)) return
+  dispatch({ type: "busy", text: "Emptying…" })
   try {
-    const rec = await drive.purge({ entries: owned, trash }, known)
-    const entries = { ...owned }
-    applyRec(entries, rec)
-    state.sel = ""
-    state.pick = null
-    adopt(entries)
-    if (!Object.keys(trash).length && state.path.startsWith("/Trash")) dispatch({ type: "go", app: "files", path: "/" })
+    await purged(await drive.purge({ entries: owned, trash }, ids))
+    const truth = await drive.loadDrive(null)
+    await drive.resetHistory(truth, truth.version)
+    maintAt = new Date().toISOString().slice(0, 10)
+    contributions("reset")
   } finally { dispatch({ type: "busy", text: "" }) }
+}
+function purged(rec) {
+  const entries = { ...owned }
+  applyRec(entries, rec)
+  state.sel = ""
+  state.pick = null
+  adopt(entries)
+  if (!Object.keys(trash).length && state.path.startsWith("/Trash")) dispatch({ type: "go", app: "files", path: "/" })
 }
 
 // Index cache write: OPFS, not localStorage — a photo library's index passes WebKit's 5MB quota, and a silently
@@ -1090,8 +1131,7 @@ async function doPurge(ids) {
 async function saveIndex(entries, version) {
   try {
     await (await indexStore()).put("index", await gzip(new TextEncoder().encode(JSON.stringify({ entries, trash, tomb: tombstones, shares, devices, maintAt, version }))))
-    catchup.saved = "saved"
-  } catch (e) { catchup.saved = `write failed: ${e?.message || e}` } // a WebKit without createWritable would say so here, not boot "no cache" for ever in silence
+  } catch {} // a WebKit without createWritable: the next boot reads no cache and paints from the store, as a first one
 }
 
 // Journal carries the object keys (k, tk): a later share needs no head read. `h` = sha-256 of
@@ -1151,12 +1191,26 @@ export async function saveStream(fileId, size, path, mtime) {
   return rec
 }
 
-// Other devices write the same journal; replaying the delta IS cross-device sync.
+// Other devices write the same journal; replaying the delta IS cross-device sync. A fold since the last tick (its mark
+// in the delta: Empty trash on another device, a maintenance pass) took records this device never replayed — the
+// store's state whole then, not the delta.
 export async function refreshDrive() {
   const delta = await drive.journalSince(driveVersion)
   if (!delta.length) return
-  const entries = { ...owned }
-  for (const [k, rec] of delta) { applyRec(entries, rec, Number(k.split("-")[0]) || 0); driveVersion = k }
+  let entries
+  if (delta.some(([, r]) => r.fold > driveVersion)) {
+    const res = await drive.loadDrive(null)
+    driveVersion = res.version
+    tombstones = res.tomb
+    shares = res.shares
+    trash = res.trash
+    devices = res.devices
+    maintAt = res.maintAt
+    entries = res.entries
+  } else {
+    entries = { ...owned }
+    for (const [k, rec] of delta) { applyRec(entries, rec, Number(k.split("-")[0]) || 0); driveVersion = k }
+  }
   adopt(entries)
   void saveIndex(entries, driveVersion)
   publish()
@@ -1662,7 +1716,7 @@ function onAct(t) {
   }
   if (act === "restore") { doRestore(t.dataset.id).catch((e) => alert(e.message)); return }
   if (act === "purge") { doPurge([t.dataset.id]).catch((e) => alert(e.message)); return }
-  if (act === "empty-trash") { doPurge(Object.keys(trash)).catch((e) => alert(e.message)); return }
+  if (act === "empty-trash") { doEmptyTrash().catch((e) => alert(e.message)); return }
   if (act === "sheet-off") { dispatch({ type: "sheet", sheet: null }); return }
   if (act === "share-create") {
     const days = Number(document.getElementById("sh-exp").value)
@@ -1679,7 +1733,8 @@ function onAct(t) {
   if (act === "share-open") { const rec = shares[t.dataset.sid]; dispatch({ type: "sheet", sheet: { kind: "share", src: rec.src, rec } }); return }
   if (act === "unshare") { doUnshare(t.dataset.key); return }
   if (act === "device-rename") { doRenameDevice(t.dataset.id).catch((e) => alert(e.message)); return }
-  if (act === "cred-revoke") { doRevokeCred(t.dataset.id).catch((e) => alert(e.message)); return }
+  if (act === "cred-revoke") { doRevokeCred(t.dataset.id, t.dataset.dev).catch((e) => alert(e.message)); return }
+  if (act === "device-forget") { forgetDevice(t.dataset.id).then(() => { painted.app = ""; render() }).catch((e) => alert(e.message)); return }
   if (act === "cred-revoke-gone") { doRevokeGone().catch((e) => alert(e.message)); return }
   if (act === "follow-go") { const url = document.getElementById("sh-follow").value; if (url) doFollow(url, document.getElementById("sh-follow-pw").value); return }
   if (act === "go-path") { dispatch({ type: "go", app: "files", path: t.dataset.path }); return }
@@ -1821,12 +1876,12 @@ export async function update(when) {
   if (when === "hourly" && !document.hidden) { reloadWhenHidden = true; return }
   location.reload()
 }
-if (!framed) {
-  navigator.serviceWorker?.register("sw.js").catch(() => {})
-  update("launch").catch(() => {})
-  setInterval(() => update("hourly").catch(() => {}), 3600e3)
-  document.addEventListener("visibilitychange", () => { if (document.hidden && reloadWhenHidden) location.reload() })
-}
+// A framed page (the site's demo, a deck scene) registers no worker of its own, but runs under the one a visit to the
+// account registered: its snapshot goes stale like any other, and the frame is the page that reloads on the new one.
+if (!framed) navigator.serviceWorker?.register("sw.js").catch(() => {})
+update("launch").catch(() => {})
+setInterval(() => update("hourly").catch(() => {}), 3600e3)
+document.addEventListener("visibilitychange", () => { if (document.hidden && reloadWhenHidden) location.reload() })
 // A module script runs while readyState is already "interactive": a microtask here would settle
 // before an app's module registered, and its URL would fall back to Files. DOMContentLoaded is the
 // first moment every deferred module has run.

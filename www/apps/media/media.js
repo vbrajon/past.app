@@ -702,12 +702,17 @@ function bindFullscreen(box, v) {
 // the Live clip when it has them). A header (Back, name, date, the star), Google's caption under it and, below, what the apps add through `lightbox` (the
 // look-alikes from the seek index, four in view — tapping one opens it in place). A video never mounts an empty
 let photoCtl
+// The viewer's original: a blob URL of the whole file, revoked when it goes (close, the next photo in place, the
+// thumb fallback) — WebKit keeps the bytes and the full decode alive for as long as the URL lives, and a phone's
+// WebContent has no room for a swipe's worth of them.
+const dropFull = (root) => root.querySelectorAll("img.full").forEach((i) => { if (i.src.startsWith("blob:")) URL.revokeObjectURL(i.src) })
 // Leaving the viewer: reads, decodes and the player stop here, not when their turn comes.
 function closePhoto() {
   photoCtl?.abort()
   photoCtl = null
   for (const box of document.querySelectorAll(".lightbox.photo")) {
     box.querySelectorAll("video").forEach((v) => { v.pause(); v.removeAttribute("src"); v.load() })
+    dropFull(box)
     box.remove()
   }
 }
@@ -748,6 +753,7 @@ async function openPhoto(id, overlay) {
   const reuse = overlay?.isConnected
   if (reuse) {
     overlay.querySelectorAll("video").forEach((v) => { v.pause(); v.removeAttribute("src"); v.load(); v.remove() })
+    dropFull(overlay)
     overlay.querySelector(".ttl .app").textContent = name
     overlay.querySelector(".ttl .place").textContent = when ? new Date(when).toLocaleDateString() : ""
     overlay.querySelector(".media").innerHTML = video ? poster : `${poster}<img class="full" alt="">`
@@ -796,6 +802,7 @@ async function openPhoto(id, overlay) {
     media.onload = () => media.classList.add("on")
     media.onerror = async () => {
       media.onerror = null
+      URL.revokeObjectURL(media.src)
       if (warm?.url) { media.remove(); return }
       try { media.src = URL.createObjectURL(new Blob([await drive.get(`/t/${objOf(id)}`)], { type: "image/jpeg" })) } catch {}
     }

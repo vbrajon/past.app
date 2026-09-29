@@ -30,6 +30,8 @@ class FilesBridge(private val act: ExplorerActivity, private val done: (String, 
                     "filesList" -> done(cbId, list(p.getString("treeId")).toString(), null)
                     "filesRead" -> read(p, cbId)
                     "filesDelete" -> delete(p, cbId)
+                    "diag" -> done(cbId, Diag.report(act).toString(), null) // Settings › Debug, crash reports
+                    "diagNote" -> { Diag.note(act, "page ${p.optString("msg")}"); done(cbId, JSONObject().put("ok", true).toString(), null) }
                     "tempCreate" -> {
                         val f = File.createTempFile("drv", ".bin", act.cacheDir)
                         done(cbId, JSONObject().put("id", f.name).toString(), null)

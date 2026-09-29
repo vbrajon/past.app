@@ -21,3 +21,4 @@ node_modules/
 www/cli/past.js
 
 www/version.json
+.agents/

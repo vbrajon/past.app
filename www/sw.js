@@ -46,13 +46,15 @@ const db = {
 // is read before and after the crawl: a deploy landing in between makes the crawl run again, so the version stored
 // always names the files stored. What the last snapshot held and this one does not is dropped. Returns the version.
 const IMPORTS = /\b(?:from|import)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/g
+const TAGS = /<(?:script|link)\b[^>]*?\s(?:src|href)="([^"]+)"/g
+const named = (html) => [...html.matchAll(TAGS)].map((m) => new URL(m[1], SCOPE).href)
 async function precache() {
   for (let pass = 0; pass < 3; pass++) {
     const before = await version()
     const html = await shell()
     if (!html) return null
     const rows = new Map([[SCOPE, html]])
-    const queue = [...(await html.clone().text()).matchAll(/<(?:script|link)\b[^>]*?\s(?:src|href)="([^"]+)"/g)].map((m) => new URL(m[1], SCOPE).href)
+    const queue = named(await html.clone().text())
     while (queue.length) {
       const u = queue.pop()
       if (rows.has(u) || !u.startsWith(SCOPE)) continue
@@ -119,13 +121,19 @@ async function stream(e, token) {
 }
 
 // Network first, nothing opened before the request goes out: online the page costs what the server costs. The OS
-// saying offline is certain (drive.js says the same): no request to wait on then, the shell at once.
+// saying offline is certain (drive.js says the same): no request to wait on then, the shell at once. A page naming a
+// file the snapshot lacks is a deploy that added a module: the snapshot is taken again before the page is answered,
+// so it never runs the new file over the old ones (the snapshot's modules answer whatever the page names otherwise).
 async function page(e) {
   const kept = () => db.get(SCOPE).catch(() => null)
   if (navigator.onLine === false) return (await kept()) ?? Response.error()
-  e.waitUntil(shell().then((html) => html && db.put(SCOPE, html)))
-  try { return await fetch(e.request) }
-  catch { return (await kept()) ?? Response.error() }
+  let res
+  try { res = await fetch(e.request) } catch { return (await kept()) ?? Response.error() }
+  if (!(res.headers.get("content-type") || "").startsWith("text/html")) return res
+  const keys = new Set(await db.keys().catch(() => []))
+  if (keys.size && named(await res.clone().text()).some((u) => u.startsWith(SCOPE) && !keys.has(u))) await precache()
+  else e.waitUntil(shell().then((html) => html && db.put(SCOPE, html)))
+  return res
 }
 
 // From the snapshot, or — a file the crawl did not reach — from the network once, kept from then on.
