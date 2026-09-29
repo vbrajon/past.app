@@ -113,7 +113,7 @@ async function previewTakeout(files) {
     // Photos newest year first, then Albums (links to them), Drive, the rest: the import runs in this order.
     const groups = [...by.values()].sort((a, b) => groupRank(a.key) - groupRank(b.key) || b.key.localeCompare(a.key))
     takeout = { plan, zips: files.length, groups }
-    if (state.app !== "settings" || state.path !== "/") dispatch({ type: "go", app: "settings", path: "/" })
+    if (state.app !== "settings" || state.path !== "/drive") dispatch({ type: "go", app: "settings", path: "/drive" })
     dispatch({ type: "sheet", sheet: { kind: "import" } })
   } catch (e) { alert(e.message) }
   finally { dispatch({ type: "busy", text: "" }) }
@@ -127,10 +127,10 @@ document.addEventListener("change", (e) => {
 
 // What the search says about a running shell import.
 const importLine = (st) => `${st.done}/${st.total} files${st.failed ? ` · ${st.failed} failed` : ""}`
-// Takeout is a row of Settings › Advanced: the zip, and a running import's progress there and in the search.
+// Takeout is a row of Settings › Drive › Backup: the zip, and a running import's progress there and in the search.
 const takeoutMeta = () => (importState ? `Importing · ${importLine(importState)}` : "Google Photos zips · drop one anywhere")
 const app = {
-  settings: () => (drive.link ? [] : { title: "Advanced", rows: [{ name: "Takeout", meta: takeoutMeta(), act: "takeout-pick", label: "Import zip" }] }),
+  settings: () => (drive.link ? [] : { title: "Backup", rows: [{ name: "Takeout", meta: takeoutMeta(), act: "takeout-pick", label: "Import zip" }] }),
   commands: () => (importState ? [{ name: `Importing · ${importLine(importState)}`, act: "import-takeout" }] : []), // the search only says how far a running import is
   tick: importTick,
   sheet(s) {
@@ -148,7 +148,7 @@ const app = {
       <div class="row"><button class="go" data-act="import-go"${n ? "" : " disabled"}>Import ${n} files · ${pretty(bytes)}</button><button class="alt" data-act="import-cancel">Cancel</button></div>`
   },
   act(act) {
-    if (act === "import-takeout") { dispatch({ type: "go", app: "settings", path: "/" }); importTick(); return true }
+    if (act === "import-takeout") { dispatch({ type: "go", app: "settings", path: "/drive" }); importTick(); return true }
     if (act === "takeout-pick") { if (drive.hasFiles()) pickNative(); else pickZip.click(); return true }
     if (act === "import-cancel") {
       takeout = null

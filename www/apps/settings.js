@@ -1,18 +1,22 @@
-// Settings: what is set once and read rarely — the drive, its pages (Devices, Shares, and every app's: one screen
-// each, Back returns here), the device's caches, and what this device says about itself. Rows of name + meta + one
-// act, or a few `choices` (the one in force lit), in sections; an app adds rows with `settings()` — a section of its
-// own (Photos), or one of these by title (Drive, Advanced) — and pages with `pages()`. Every act, a choice's too, is
-// also a hit of the search (`actions`). The acts are the core's or the apps' (onAct): this screen only lays them out.
+// Settings: what is set once and read rarely. Three screens behind a root of three rows — Drive (the drive, its
+// backup, its photos), Access (shares, devices, members), History (activity, debug) — each a few sections. A section
+// is rows of name + meta + one act, or a few `choices` (the one in force lit). An app adds rows with `settings()` —
+// { title, rows } or an array of them, onto the section of that title (Drive, Backup, Photos; a title no screen names
+// joins the Drive screen) — and whole sections with `panels()`: { id: { title, meta(), open(), fill(main), html(),
+// acts() } }, html being the section's rows. Every act, a choice's too, is a hit of the search (`actions`). The acts
+// are the core's or the apps' (onAct): this screen only lays them out.
 import { BASE, drive } from "../drive.js"
-import { catchup, clock, contributions, diag, dispatch, driveLine, esc, openedText, owned, pastLabel, pins, pretty, register, state, trash, update, version } from "../app.js"
+import { catchup, clock, contributions, diag, dispatch, driveLine, esc, openedText, owned, painted, pastLabel, pins, pretty, register, render, state, trash, update, version } from "../app.js"
 
 const button = (act, label, data, on = false) => `<button class="alt${on ? " on" : ""}" data-act="${esc(act)}"${data ? Object.entries(data).map(([k, v]) => ` data-${k}="${esc(String(v))}"`).join("") : ""}>${esc(label)}</button>`
 const rowHTML = (r) => `<div class="row${r.choices ? " pick" : ""}"><div class="body"><div class="name">${esc(r.name)}</div>${r.meta ? `<div class="meta"${r.id ? ` id="${r.id}"` : ""}>${esc(r.meta)}</div>` : ""}</div>${r.choices ? `<div class="choices">${r.choices.map((c) => button(c.act, c.label, null, c.on)).join("")}</div>` : r.act ? button(r.act, r.label, r.data) : ""}</div>`
-// A meta is one line, cut with an ellipsis; a section with `wrap` (Debug, the crash log) lets it run on.
-const section = (s) => s?.rows.length ? `<div class="section${s.wrap ? " wrap" : ""}"><h2>${esc(s.title)}</h2>${s.rows.map(rowHTML).join("")}</div>` : ""
-const allPages = () => Object.assign({}, ...contributions("pages"), own)
+// A meta is one line, cut with an ellipsis; a section with `wrap` (Debug) lets it run on.
+const section = (title, body, wrap = false) => body ? `<div class="section${wrap ? " wrap" : ""}">${title ? `<h2>${esc(title)}</h2>` : ""}${body}</div>` : ""
+const panels = () => Object.assign({}, ...contributions("panels"), own)
+// A row with an act, and a choice as a row of its own: what the search finds under a query.
+const acts = (rows) => rows.flatMap((r) => r.choices ? r.choices.map((c) => ({ name: r.name, meta: r.meta, act: c.act, label: c.label })) : [r]).filter((r) => r.act)
 
-// --- this device: what it is doing now, and how it died ---
+// --- Debug: what this device is doing now, and how it died ---
 // A shell answers `diag` (Diag.swift): CPU, RAM, thermal state, MetricKit's crash and hang diagnostics, its exit
 // counts, and one log of the shell's and the page's events. A browser knows less about itself: cores, the JS heap
 // where it says (Chrome), and the page's own errors (app.js diag).
@@ -79,85 +83,94 @@ const crashesText = (r) => {
   if (gone) bits.push(`reclaimed ${gone}×`)
   return bits.join(" · ") || (shell() ? "None · MetricKit reports at the next launch" : "Page errors and boots")
 }
-const own = {
-  crashes: {
-    title: "Crashes",
-    html() {
-      const r = report
-      if (!r) return `<div class="section"><div class="row"><div class="meta">Reading…</div></div></div>`
-      const exits = r.metrics?.applicationExitMetrics
-      const exitRow = (name, d) => d ? { name, meta: Object.entries(d).filter(([, n]) => n).map(([k, n]) => `${k.replace(/^cumulative|ExitCount$/g, "")} ${n}`).join(" · ") || "none" } : null
-      return [
-        section({ title: "Crashes and hangs", wrap: true, rows: r.crashes.map((c, i) => ({ name: crashLine(c), meta: `${c.diagnosticMetaData?.appVersion ?? ""} (${c.diagnosticMetaData?.appBuildVersion ?? ""}) · iOS ${c.diagnosticMetaData?.osVersion ?? ""} · ${c.diagnosticMetaData?.deviceType ?? ""}`, act: "copy-crash", label: "Copy", data: { i } })) }),
-        section({ title: "Died on screen", wrap: true, rows: foregroundDeaths(r.log || []).reverse().map((l) => ({ name: l.split(" ").slice(1).join(" "), meta: when(l.split(" ")[0]) })) }),
-        section({ title: "Exits, last day", wrap: true, rows: exits ? [exitRow("Foreground", exits.foregroundExitData), exitRow("Background", exits.backgroundExitData)].filter(Boolean) : [] }),
-        `<div class="section wrap"><h2>Log</h2><div class="row"><div class="meta">${esc(r.error || "Newest first · shell and page")}</div><button class="alt" data-act="copy-diag">Copy all</button></div><pre class="diag">${esc((r.log || []).slice().reverse().join("\n") || "Nothing yet.")}</pre></div>`,
-      ].join("")
-    },
-    fill(main) { readReport().then(() => { if (state.app === "settings" && state.path === "/crashes") main.innerHTML = `<div class="view settings">${own.crashes.html()}</div>` }) }, // as of now: what is in hand painted first
-  },
-}
-// The Debug rows follow the device while Settings is up: one `diag` every 2 s, the metas rewritten in place.
-setInterval(() => {
-  if (state.app !== "settings" || state.path !== "/" || document.hidden) return
-  readReport().then(() => { for (const [id, text] of [["load", loadText(report)], ["crashes", crashesText(report)], ["catchup", catchupText()]]) { const el = document.getElementById(id); if (el) el.textContent = text } })
-}, 2000)
-
-// The device's storage, as the browser estimates it: read on each paint, the Cache row rewritten when it lands.
+// The device's storage, as the browser estimates it: read on each paint of Debug, the Cache row rewritten when it lands.
 let storage = 0
 const cacheText = () => {
   const pinned = pins()
   return [storage ? pretty(storage) : "Nothing yet", pinned.length ? `offline: ${pinned.map((p) => p.split("/").pop()).join(", ")}` : ""].filter(Boolean).join(" · ")
 }
+const own = {
+  debug: {
+    title: "Debug",
+    wrap: true,
+    meta: () => (shell() ? "CPU, RAM, crashes, cache, version, the log" : "Timings, cache, version, the log"),
+    rows() {
+      const r = report
+      const exits = r?.metrics?.applicationExitMetrics
+      const exitRow = (name, d) => d ? { name: `Exits, last day · ${name}`, meta: Object.entries(d).filter(([, n]) => n).map(([k, n]) => `${k.replace(/^cumulative|ExitCount$/g, "")} ${n}`).join(" · ") || "none" } : null
+      return [
+        { name: "Metrics", meta: loadText(r), id: "load" },
+        { name: "Timings", meta: catchupText(), id: "catchup" },
+        { name: "Crashes", meta: crashesText(r), id: "crashes" },
+        { name: "Cache", meta: cacheText(), id: "cache", act: "clear-data", label: "Clear" },
+        { name: "Version", meta: version ? `${version.v} · ${pastLabel(Date.parse(version.at))}` : "—", act: "update", label: "Update" },
+        ...(r?.crashes ?? []).map((c, i) => ({ name: crashLine(c), meta: `${c.diagnosticMetaData?.appVersion ?? ""} (${c.diagnosticMetaData?.appBuildVersion ?? ""}) · iOS ${c.diagnosticMetaData?.osVersion ?? ""} · ${c.diagnosticMetaData?.deviceType ?? ""}`, act: "copy-crash", label: "Copy", data: { i } })),
+        ...foregroundDeaths(r?.log ?? []).reverse().map((l) => ({ name: `Died on screen · ${l.split(" ").slice(1).join(" ")}`, meta: when(l.split(" ")[0]) })),
+        ...(exits ? [exitRow("foreground", exits.foregroundExitData), exitRow("background", exits.backgroundExitData)].filter(Boolean) : []),
+        { name: "Log", meta: r?.error || "Newest first · shell and page", act: "copy-diag", label: "Copy all" },
+      ]
+    },
+    html() { return `${this.rows().map(rowHTML).join("")}<pre class="diag">${esc((report?.log ?? []).slice().reverse().join("\n") || (report ? "Nothing yet." : "Reading…"))}</pre>` },
+    acts() { return acts(this.rows()) },
+    fill(main) {
+      navigator.storage?.estimate?.().then((est) => { storage = est?.usage || 0; const el = main.querySelector("#cache"); if (el) el.textContent = cacheText() }).catch(() => {})
+      if (Date.now() - reportAt >= 5000) readReport().then(() => { if (state.app === "settings" && state.path === "/history") { painted.app = ""; render() } }) // what is in hand paints first
+    },
+  },
+}
+// The Debug rows follow the device while History is up: one `diag` every 2 s, the metas rewritten in place.
+setInterval(() => {
+  if (state.app !== "settings" || state.path !== "/history" || document.hidden) return
+  readReport().then(() => { for (const [id, text] of [["load", loadText(report)], ["crashes", crashesText(report)], ["catchup", catchupText()]]) { const el = document.getElementById(id); if (el) el.textContent = text } })
+}, 2000)
 
-// The screen, as data: sections of rows. The apps' rows join by title (Drive, Advanced) or stand as their own section.
-function model() {
-  const page = (id) => { const p = allPages()[id]; return { name: p.title, meta: p.meta?.() ?? "", act: `page-${id}`, label: "Open" } }
+// The core's own rows: the drive and its trash. The apps' join by title; a title no screen names lands after them.
+function rowSections() {
   const trashed = Object.keys(trash).length
   const sections = [
-    { title: "Drive", rows: [
-      { name: location.host + BASE, meta: driveLine(owned), act: "logout", label: "Log out" },
-    ] },
-    { title: "More", rows: Object.keys(allPages()).filter((id) => !own[id]).map(page) },
-    { title: "Advanced", rows: [
-      { name: "Cache", meta: cacheText(), id: "cache", act: "clear-data", label: "Clear" },
-      { name: "Trash", meta: trashed ? `${trashed} item${trashed === 1 ? "" : "s"} · 30 days` : "Empty", act: trashed ? "empty-trash" : "", label: "Empty trash" },
-      { name: "Version", meta: version ? `${version.v} · ${pastLabel(Date.parse(version.at))}` : "—", act: "update", label: "Update" },
-    ] },
+    { title: "Drive", rows: [{ name: location.host + BASE, meta: driveLine(owned), act: "logout", label: "Log out" }] },
+    { title: "Backup", rows: [] },
+    { title: "Photos", rows: [] },
   ]
   for (const s of contributions("settings").flat()) {
     const at = sections.find((x) => x.title === s.title)
     if (at) at.rows.push(...s.rows); else sections.push(s)
   }
-  sections.push({ title: "Debug", wrap: true, rows: [
-    { name: "Metrics", meta: loadText(Date.now() - reportAt < 5000 ? report : null), id: "load" },
-    { name: "Timings", meta: catchupText(), id: "catchup" },
-    { name: "Crashes", meta: crashesText(Date.now() - reportAt < 5000 ? report : null), id: "crashes", act: "page-crashes", label: "Open" },
-  ] })
+  sections[1].rows.push({ name: "Trash", meta: trashed ? `${trashed} item${trashed === 1 ? "" : "s"} · 30 days` : "Empty", act: trashed ? "empty-trash" : "", label: "Empty trash" })
   return sections
+}
+// The three screens: the parts of each, as row sections (by title) or panels (by id), in this order.
+const SCREENS = [
+  { id: "drive", title: "Drive", parts: ["Drive", "Backup", "Photos"], meta: () => driveLine(owned) },
+  { id: "access", title: "Access", parts: ["shares", "devices", "members"], meta: () => ["shares", "devices"].map((id) => panels()[id]?.meta()).filter(Boolean).join(" · ") },
+  { id: "history", title: "History", parts: ["activity", "debug"], meta: () => ["activity", "debug"].map((id) => panels()[id]?.meta()).filter(Boolean).join(" · ") },
+]
+const screenOf = () => SCREENS.find((s) => s.id === state.path.slice(1))
+function screenHTML(screen) {
+  const rows = rowSections(), all = panels()
+  const named = new Set(SCREENS.flatMap((s) => s.parts))
+  const parts = screen.id === "drive" ? [...screen.parts, ...rows.filter((s) => !named.has(s.title)).map((s) => s.title)] : screen.parts
+  return parts.map((part) => {
+    const s = rows.find((x) => x.title === part)
+    if (s) return section(s.title, s.rows.map(rowHTML).join(""))
+    const p = all[part]
+    return p ? section(p.title, p.html(), p.wrap) : ""
+  }).join("")
 }
 
 function paintSettings(main) {
-  const sub = state.path.slice(1)
-  const page = sub && allPages()[sub]
-  if (page) {
-    main.innerHTML = `<div class="view settings">${page.html()}</div>`
-    page.fill?.(main)
-    return
-  }
+  const screen = screenOf()
   const top = main.querySelector(".view")?.scrollTop || 0 // a repaint while the rows count along stays where it was
-  main.innerHTML = `<div class="view settings">${model().map(section).join("")}</div>`
+  main.innerHTML = `<div class="view settings">${screen ? screenHTML(screen) : section("", SCREENS.map((s) => rowHTML({ name: s.title, meta: s.meta(), act: `page-${s.id}`, label: "Open" })).join(""))}</div>`
   main.querySelector(".view").scrollTop = top
-  navigator.storage?.estimate?.().then((est) => { storage = est?.usage || 0; const el = main.querySelector("#cache"); if (el) el.textContent = cacheText() }).catch(() => {})
-  if (Date.now() - reportAt >= 5000) readReport().then(() => { const load = main.querySelector("#load"), cr = main.querySelector("#crashes"); if (load) load.textContent = loadText(report); if (cr) cr.textContent = crashesText(report) })
+  if (screen) for (const part of screen.parts) panels()[part]?.fill?.(main)
 }
 
 register("settings", {
   title: "Settings",
   paint: paintSettings,
-  place() { const p = allPages()[state.path.slice(1)]; return p ? esc(p.title) : "" },
-  // Every row with an act, here and on the pages, and every choice as a row of its own: what the search finds under a query.
-  actions: () => [...model().flatMap((s) => s.rows.flatMap((r) => r.choices ? r.choices.map((c) => ({ name: r.name, meta: r.meta, act: c.act, label: c.label })) : [r])), ...Object.values(allPages()).flatMap((p) => p.acts?.() ?? [])].filter((r) => r.act),
+  place() { return screenOf()?.title ?? "" },
+  actions: () => [...acts(rowSections().flatMap((s) => s.rows)), ...Object.values(panels()).flatMap((p) => p.acts?.() ?? [])],
   act(act, el) {
     if (act === "copy-diag" || act === "copy-crash") {
       const text = JSON.stringify(act === "copy-diag" ? { ...report, catchup } : report?.crashes[Number(el.dataset.i)], null, 1)
@@ -166,9 +179,10 @@ register("settings", {
     }
     if (act === "update") { update("asked"); return true }
     if (!act.startsWith("page-")) return false
-    const id = act.slice(5)
-    allPages()[id]?.open?.()
-    dispatch({ type: "go", app: "settings", path: `/${id}` })
+    const screen = SCREENS.find((s) => s.id === act.slice(5))
+    if (!screen) return false
+    for (const part of screen.parts) panels()[part]?.open?.()
+    dispatch({ type: "go", app: "settings", path: `/${screen.id}` })
     return true
   },
 })

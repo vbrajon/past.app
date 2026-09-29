@@ -159,27 +159,25 @@ register("backup", {
   opened() { if (drive.hasFiles()) drive.nativeCall("backgroundGet").then((r) => { bgOn = !!r.on }, () => {}) },
   tick() { autoBackup().catch(() => {}) }, // never awaited: a pass runs for minutes, the tick must not hold the sync
   status: () => (backup.left ? { text: `${backup.left} to back up`, act: "backup" } : null),
-  // Settings: the rows of Drive and Advanced this device has a part in (a phone with a camera roll, a shell).
-  settings: () => (drive.hasPhotos() || drive.hasFiles() ? [
-    { title: "Drive", rows: [
-      { name: "Backup", meta: [[drive.hasPhotos() ? "Camera roll" : "", ...trees.map((t) => t.name)].filter(Boolean).join(", ") || "Nothing picked yet", backup.at ? (backup.left ? `${backup.left} left` : backup.errors.length ? "" : "up to date") : "", ...backup.errors].filter(Boolean).join(" · "), act: "backup", label: "Back up" },
-      ...(drive.hasPhotos() ? [{ name: "Free up", meta: backup.at ? `${backup.photos} photos on the drive` : "Backed-up photos leave the phone", act: "freeup", label: "Free up" }] : []),
-    ] },
-    { title: "Advanced", rows: [
+  // Settings › Drive › Backup: a phone's rows (camera roll, free up) or a shell's (folders, background); a browser adds none.
+  settings: () => (drive.hasPhotos() || drive.hasFiles() ? { title: "Backup", rows: [
+    { name: "Back up", meta: [[drive.hasPhotos() ? "Camera roll" : "", ...trees.map((t) => t.name)].filter(Boolean).join(", ") || "Nothing picked yet", backup.at ? (backup.left ? `${backup.left} left` : backup.errors.length ? "" : "up to date") : "", ...backup.errors].filter(Boolean).join(" · "), act: "backup", label: "Back up" },
+    {
+      name: "Backup every", meta: backupEvery() === "off" ? "Manual · the Back up button only" : "While the app is open",
+      choices: [["15m", "15 min"], ["hour", "Hourly"], ["6h", "6 hours"], ["off", "Manual"]].map(([k, label]) => ({ label, act: `every-${k}`, on: backupEvery() === k })),
+    },
+    ...(drive.hasFiles() ? [
+      { name: "Folders", meta: trees.length ? trees.map((t) => t.name).join(", ") : "A folder backed up into the drive", act: "backup-folder", label: "Add" },
+      { name: "In the background", meta: bgOn ? "On · charger, app closed" : "Off · app open only", act: "background", label: bgOn ? "Turn off" : "Turn on" },
+    ] : []),
+    ...(drive.hasPhotos() ? [
+      { name: "Free up", meta: backup.at ? `${backup.photos} photos on the drive` : "Backed-up photos leave the phone", act: "freeup", label: "Free up" },
       {
-        name: "Backup frequency", meta: backupEvery() === "off" ? "Manual · the Back up button only" : "While the app is open",
-        choices: [["15m", "15 min"], ["hour", "Hourly"], ["6h", "6 hours"], ["off", "Manual"]].map(([k, label]) => ({ label, act: `every-${k}`, on: backupEvery() === k })),
-      },
-      ...(drive.hasFiles() ? [
-        { name: "Backup folders", meta: trees.length ? trees.map((t) => t.name).join(", ") : "A folder backed up into the drive", act: "backup-folder", label: "Add" },
-        { name: "Background backup", meta: bgOn ? "On · charger, app closed" : "Off · app open only", act: "background", label: bgOn ? "Turn off" : "Turn on" },
-      ] : []),
-      ...(drive.hasPhotos() ? [{
-        name: "Free up frequency", meta: freeupEvery() === "off" ? "Off · the Free up button only" : "Photos older than 30 days leave the phone",
+        name: "Free up every", meta: freeupEvery() === "off" ? "Off · the Free up button only" : "Photos older than 30 days leave the phone",
         choices: [["off", "Off"], ["week", "Weekly"], ["month", "Monthly"]].map(([k, label]) => ({ label, act: `freeup-${k}`, on: freeupEvery() === k })),
-      }] : []),
-    ] },
-  ] : []),
+      },
+    ] : []),
+  ] } : []),
   act(act) {
     if (act === "backup") { doBackup(); return true }
     if (act === "backup-folder") { doAddFolder(); return true }

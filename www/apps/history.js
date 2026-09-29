@@ -41,7 +41,7 @@ async function fillActivity() {
     }
   } catch (e) { activity = [{ at: 0, text: e.message, when: "" }] }
   finally { activityBusy = false }
-  if (state.path === "/activity") { painted.app = ""; render() } // the page, if it is up
+  if (state.path === "/history") { painted.app = ""; render() } // the screen, if it is up
 }
 
 // Time travel: paint the drive as it was at `at`, read-only, with per-file Restore and a
@@ -98,22 +98,21 @@ async function doRevert(past) {
   finally { dispatch({ type: "busy", text: "" }) }
 }
 
-let activity = null // the last ACTIVITY_DAYS' events, read on entry to the page
-const activityPage = {
+let activity = null // the last ACTIVITY_DAYS' events, read on entry to the screen
+const activityPanel = {
   title: "Activity",
-  meta: () => `Last ${ACTIVITY_DAYS} days · the drive at any moment`,
+  meta: () => `Last ${ACTIVITY_DAYS} days${activity?.length >= ACTIVITY_MAX ? " · the newest" : ""}`,
   open() { fillActivity() }, // the log as of now; what is in hand paints first
   html() {
     const rows = (activity ?? []).map((e) => `<div class="row"><div class="body"><div class="name">${esc(e.text)}</div><div class="meta">${esc(e.when)}</div></div>
       <button class="alt" data-act="view-at" data-at="${e.at - 1}">Before</button></div>`)
-    return `<div class="section"><h2>Last ${ACTIVITY_DAYS} days${activity?.length >= ACTIVITY_MAX ? " · the newest" : ""}</h2>${activity ? rows.join("") || `<div class="row"><div class="meta">Nothing yet.</div></div>` : `<div class="row"><div class="meta">Loading…</div></div>`}</div>
-      <div class="section"><h2>As it was</h2><div class="row"><input id="ac-at" type="datetime-local" /><button class="alt" data-act="view-at-input">View at</button></div></div>`
+    return activity ? rows.join("") || `<div class="row"><div class="meta">Nothing yet.</div></div>` : `<div class="row"><div class="meta">Loading…</div></div>`
   },
   fill() { if (!activity) fillActivity() }, // a direct landing (reload): nothing in hand yet
 }
 
 register("history", {
-  pages: () => ({ activity: activityPage }),
+  panels: () => ({ activity: activityPanel }),
   sheet(s) {
     if (s.kind !== "revert") return ""
     const recs = drive.revertRecords(owned, s.entries)
@@ -125,7 +124,6 @@ register("history", {
   },
   act(act, el) {
     if (act === "view-at") { viewAt(Number(el.dataset.at)); return true }
-    if (act === "view-at-input") { const v = document.getElementById("ac-at").value; if (v) viewAt(new Date(v).getTime()); return true }
     if (act === "back-now") { leavePast(); return true }
     if (act === "revert") { dispatch({ type: "sheet", sheet: { kind: "revert", at: state.past.at, entries: state.past.entries } }); return true }
     if (act === "revert-go") { doRevert(state.sheet); return true }
