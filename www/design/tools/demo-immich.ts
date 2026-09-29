@@ -9,6 +9,7 @@
 // so the filters have something to bite on, rather than taking the newest (all Pixel, all one trip).
 import { CODE } from "./demo"
 import { drive } from "../../drive.js"
+import { placeAt } from "../../apps/media/places.js"
 
 const ORIGIN = process.env.ORIGIN ?? "http://127.0.0.1:8091"
 const IMMICH = "https://demo.immich.app"
@@ -48,14 +49,17 @@ const pathOf = (a: Asset) => {
 // "Canon Canon EOS Rebel T7" → "Canon EOS Rebel T7", "NIKON CORPORATION NIKON D700" → "NIKON D700"
 const camOf = (e: Exif) => { const make = e.make?.trim(), model = e.model?.trim(); return !make ? model : !model ? make : model.toLowerCase().startsWith(make.split(" ")[0]!.toLowerCase()) ? model : `${make} ${model}` }
 const seconds = (d: Asset["duration"]) => typeof d === "number" ? d : d ? d.split(":").reduce((s, x) => s * 60 + Number(x), 0) : undefined
-// The record's hot fields: what the index carries and the filters read. Absent = unknown, never null.
-function metaOf(a: Asset) {
+// The record's hot fields: what the index carries and the filters read. Absent = unknown, never null. The place is
+// Immich's town and region, the country a code as the page names every position (apps/media/places.js): the gallery
+// shows its own short name ("China"), not Immich's ("People's Republic of China").
+async function metaOf(a: Asset) {
   const e = a.exifInfo ?? {}
   const m: Record<string, unknown> = { t: takenAt(a), by: "immich" }
   const put = (k: string, v: unknown) => { if (v != null && v !== "" && !(typeof v === "number" && !Number.isFinite(v))) m[k] = v }
   put("cam", camOf(e)); put("lens", e.lensModel); put("f", e.fNumber); put("fl", e.focalLength); put("iso", e.iso); put("exp", e.exposureTime)
   if (e.latitude != null && e.longitude != null) m.ll = [+e.latitude.toFixed(5), +e.longitude.toFixed(5)]
-  put("city", e.city); put("state", e.state); put("country", e.country); put("tz", e.timeZone); put("desc", e.description?.trim())
+  put("city", e.city); put("state", e.state); put("tz", e.timeZone); put("desc", e.description?.trim())
+  if (m.ll) put("cc", (await placeAt(m.ll as [number, number])).cc)
   put("w", e.exifImageWidth ?? a.width); put("h", e.exifImageHeight ?? a.height)
   if (a.type === "VIDEO") { const s = seconds(a.duration); if (s) m.dur = Math.round(s) }
   return m
@@ -94,7 +98,7 @@ const one = async (a: Asset) => {
     const id = drive.randId()
     const k = await drive.put(`/o/${id}`, new Uint8Array(orig))
     const tk = prev ? await drive.put(`/t/${id}`, new Uint8Array(prev)) : undefined
-    await drive.journal({ op: "put", id, o: id, path, size: orig.byteLength, mtime: takenAt(a), h: drive.hash(new Uint8Array(orig)), k, ...(tk ? { tk } : {}), ...metaOf(a) })
+    await drive.journal({ op: "put", id, o: id, path, size: orig.byteLength, mtime: takenAt(a), h: drive.hash(new Uint8Array(orig)), k, ...(tk ? { tk } : {}), ...(await metaOf(a)) })
     done++; bytes += orig.byteLength
     if (done % 25 === 0) console.log(`${done}/${picked.length} · ${(bytes / 1e6).toFixed(0)} MB · ${path}`)
   } catch (e) { failed++; console.log(`skip ${path}: ${(e as Error).message}`) }
