@@ -12,7 +12,7 @@ curl -fsSL past.app/cli.sh | sh        # or: npm install -g pastapp
 
 ## Log in
 
-On your page, Settings › Devices › **Add a computer** shows a code, once. It opens this drive from here, with everything a passkey can do — treat it like a private key. Revoke it from Devices any time.
+On your page, Settings › Access › **Add a computer** shows a code, once. It opens this drive from here, with everything a passkey can do — treat it like a private key. Revoke it from Access any time.
 
 ```sh
 past login https://past.app/<handle> <code>
@@ -67,4 +67,4 @@ WebAuthn needs HTTPS on any host but `localhost`: `TLS_CERT`/`TLS_KEY`. `STORE=w
 
 `past` alone prints the usage: `ls`, `get`, `put`, `rm`, `mv`, `trash`, `restore`, `share` — the pieces the above are built from, there for a script. For a person, the volume and the page do the same with less to remember.
 
-AGPL-3.0-only · [github.com/vbrajon/past.app](https://github.com/vbrajon/past.app)
+AGPL-3.0-only · [github.com/vbrajon/past.app](https://github.com/vbrajon/past.app) · place names from [GeoNames](https://www.geonames.org) (CC BY 4.0), in `apps/media/places.txt` and `countries.js`

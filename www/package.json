@@ -1,7 +1,7 @@
 {
   "name": "pastapp",
   "version": "1.0.0",
-  "description": "Past from the terminal: login, ls, get, export, mount, and serve for your own disk. The drive stays end-to-end encrypted; the code from Devices › Add a computer opens it.",
+  "description": "Past from the terminal: login, ls, get, export, mount, and serve for your own disk. The drive stays end-to-end encrypted; the code from Settings › Access › Add a computer opens it.",
   "license": "AGPL-3.0-only",
   "type": "module",
   "bin": { "past": "cli/past.js" },

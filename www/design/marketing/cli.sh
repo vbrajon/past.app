@@ -20,5 +20,5 @@ fi
 echo
 echo "Past CLI installed."
 [ -z "$hint" ] || echo "$hint"
-echo "Then, with the code from the page (Settings › Devices › Add a computer):"
+echo "Then, with the code from the page (Settings › Access › Add a computer):"
 echo "  past login https://past.app/<handle> <code>"

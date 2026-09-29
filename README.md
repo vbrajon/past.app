@@ -2,7 +2,7 @@
 
 Files, end-to-end encrypted, synced.
 
-Pitch: Your files, safe, synced on every device. Camera roll uploads, folder back-up, free-up, on native file picker. Unlock with Touch or Face ID. Open-source (AGPL-3.0) and self-hostable.
+Pitch: Your files, safe, synced on every device. Camera roll uploads, folder back-up, free-up, on native file picker. Unlock with Touch or Face ID. Open-source and self-hostable.
 
 Features: Storage, Encryption, Sync, Mount, Apps
 
@@ -46,7 +46,7 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - --- SITE ---
 - [x] **SITE-01** - Landing page, pricing, demo
 - [x] **SITE-02** - Ideas, Bugs, Votes
-- [ ] **SITE-03** - Company, Legal, Terms; licence AGPL-3.0
+- [ ] **SITE-03** - Company, Legal, Terms, Licence
 - [ ] **SITE-04** - Marketing, Branding
 - [ ] **SITE-05** - Analytics, Sentry
 
@@ -60,11 +60,12 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - **SYNC** - Takeout is read by range, never downloaded: one click is all Google counts, five per part.
 - **SYNC** - Revocation cannot erase copies already downloaded.
 - **APPS** - Models run on devices, never on the server.
-- **APPS** - Memories are picked on the phone, 30 days ahead: the widget and the notification read plain files, never the key.
+- **APPS** - Memories are picked on the phone, widget and the notification read plain files, never the key.
 - **HOST** - Hosting stays optional; grow boxes before moving accounts.
 - **HOST** - The DO keeps what changes: passkeys, recovery, enrolment, shares, writes.
 - **HOST** - The worker answers what repeats: pages, `/ls`, `/sign` in batches of 512 and `/o`.
-- **SITE** - AGPL-3.0: anyone self-hosts; a hosted fork publishes its changes. The name and the logo are not licensed.
+- **HOST** - A handover between two accounts moves bytes, never copies them. One box per household.
+- **SITE** - AGPL-3.0: anyone self-hosts; a hosted fork publishes its changes.
 
 ## Options
 

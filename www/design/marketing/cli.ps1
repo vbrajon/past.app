@@ -20,5 +20,5 @@ if ($node -and [int](node -p 'process.versions.node.split(".")[0]') -ge 24) {
 Write-Host ""
 Write-Host "Past CLI installed."
 if ($hint) { Write-Host $hint }
-Write-Host "Then, with the code from the page (Settings › Devices › Add a computer):"
+Write-Host "Then, with the code from the page (Settings › Access › Add a computer):"
 Write-Host "  past login https://past.app/<handle> <code>"

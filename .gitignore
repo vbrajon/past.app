@@ -6,6 +6,7 @@
 # experiments
 data/
 mockups/
+www/design/shots/
 
 # builds and tool caches
 android/.gradle/
