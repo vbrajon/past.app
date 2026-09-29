@@ -20,7 +20,9 @@ const QUANT = "i8" // per-vector-scaled int8: measured ±1 rank vs float; sign b
 // are dropped and re-embedded.
 export const VIS = "f32"
 const FLUSH_N = 32 // vectors per s/ chunk: small enough that a crash loses little
-const COMPACT_N = 8 // fold chunks into /.seek beyond this
+// Fold chunks into /.seek beyond this — on a device that builds the index (seek.builds: a desktop page) only. A phone
+// that folded wrote 73 MB from a web process iOS kills at will: one killed mid-PUT tore /.seek for every device.
+const COMPACT_N = 8
 
 // ---- vector core (pure) ----
 
@@ -550,7 +552,7 @@ async function loadDelta() {
     } catch {}
     idx.version = k
   }
-  if (keys.length >= COMPACT_N) {
+  if (keys.length >= COMPACT_N && seek.builds()) {
     drive.put("/.seek", await gzip(packIndex({ version: idx.version, ids: idx.ids, rows: idx.rows, scales: idx.scales }))).catch(() => {})
   }
 }
@@ -600,7 +602,7 @@ async function loadFrameDelta() {
     } catch {}
     fidx.version = k
   }
-  if (keys.length >= COMPACT_N) {
+  if (keys.length >= COMPACT_N && seek.builds()) {
     drive.put("/.seek-frames", await gzip(packIndex({ version: fidx.version, ids: fidx.ids, rows: fidx.rows, scales: fidx.scales }))).catch(() => {})
   }
 }
@@ -623,7 +625,7 @@ async function loadOcrDelta() {
     } catch {}
     ocrVersion = k
   }
-  if (keys.length >= COMPACT_N) {
+  if (keys.length >= COMPACT_N && seek.builds()) {
     drive.put("/.seek-ocr", await gzip(packText({ version: ocrVersion, ids: [...ocr.keys()], txt: [...ocr.values()] }))).catch(() => {})
   }
 }

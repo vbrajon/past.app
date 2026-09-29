@@ -525,7 +525,10 @@ export const drive = {
     for (let i = 0; i < body.length; i += 32768) s += String.fromCharCode(...body.subarray(i, i + 32768))
     return btoa(s)
   },
-  b64dec(s) { return Uint8Array.from(atob(s), (c) => c.charCodeAt(0)) },
+  // Into an array sized once: Uint8Array.from(string, fn) first lists every byte as a JS number, and a search index
+  // (80 MB at 21k photos) took the heap past 1.4 GB — the "Aw, Snap!" (V8 OOM, invalid array length) and the iPhone's
+  // lost web process on opening the search.
+  b64dec(s) { const bin = atob(s), out = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i); return out },
   nativeCall(op, payload) {
     return new Promise((res, rej) => {
       const id = String(++this._cbSeq)
