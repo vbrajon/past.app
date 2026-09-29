@@ -1,11 +1,11 @@
-// The thumbnail a camera already wrote inside the file. A phone JPEG carries one in its EXIF
-// (IFD1, ~160 px, in the first kilobytes); a HEIC carries one as a `thmb` item of its own, HEVC
-// coded like everything else in the container. Reading it costs a Range GET of the head plus,
-// for HEIC, the item's extent — 16 to 90 KB instead of the 4 MB original. Same doctrine as
-// mp4.js: the file's own tables say where the bytes are, so we never pull what we do not need.
+// What a camera already wrote inside the file: a thumbnail, its make and model, where it stood. A phone JPEG carries
+// them in its EXIF (IFD0, the GPS IFD, IFD1's ~160 px thumbnail, all in the first kilobytes); a HEIC as items of its
+// own — an `Exif` item, a `thmb` item HEVC coded like everything else in the container. Reading them costs a Range GET
+// of the head plus, for a HEIC thumbnail, the item's extent — 16 to 90 KB instead of the 4 MB original. Same doctrine
+// as mp4.js: the file's own tables say where the bytes are, so we never pull what we do not need.
 //
-// Neither is guaranteed: an exported, edited or screenshot file has none, and half the HEICs in
-// the wild store their image as a tile grid with no thumbnail item. Callers fall back.
+// None is guaranteed: an exported, edited, received or screenshot file has none, and half the HEICs in the wild store
+// their image as a tile grid with no thumbnail item. Callers fall back.
 import { boxes, hevcCodec } from "./mp4.js"
 
 const u16 = (b, o, le) => (le ? b[o] | (b[o + 1] << 8) : (b[o] << 8) | b[o + 1])
@@ -97,13 +97,26 @@ export function heifThumb(head) {
     }
   }
   if (!hvcC) return null
+  const ranges = itemRanges(head, iloc, item)
+  if (!ranges?.length) return null
+  const c = head.subarray(hvcC.o + hvcC.hdr, hvcC.o + hvcC.size)
+  return {
+    ranges,
+    codec: hevcCodec(c),
+    description: c.slice(),
+    width: ispe ? u32(head, ispe.o + ispe.hdr + 4) : 0,
+    height: ispe ? u32(head, ispe.o + ispe.hdr + 8) : 0,
+  }
+}
+
+// iloc: an item's extents, [offset in the file, length] — maybe past the head.
+function itemRanges(head, iloc, item) {
   const q = iloc.o + iloc.hdr + 4, ver = head[iloc.o + iloc.hdr]
   const os = head[q] >> 4, ls = head[q] & 15, bs = head[q + 1] >> 4
   let i = q + 2
   let count
   if (ver < 2) { count = u16(head, i); i += 2 } else { count = u32(head, i); i += 4 }
   const rd = (n, o) => (n === 4 ? u32(head, o) : n === 8 ? u32(head, o) * 4294967296 + u32(head, o + 4) : n === 2 ? u16(head, o) : 0)
-  let ranges = null
   for (let k = 0; k < count; k++) {
     const id = ver < 2 ? u16(head, i) : u32(head, i)
     i += ver < 2 ? 2 : 4
@@ -115,15 +128,74 @@ export function heifThumb(head) {
     i += 2
     const list = []
     for (let x = 0; x < ec; x++) { const off = rd(os, i); i += os; const len = rd(ls, i); i += ls; list.push([base + off, len]) }
-    if (id === item) ranges = list
+    if (id === item) return list
   }
-  if (!ranges?.length) return null
-  const c = head.subarray(hvcC.o + hvcC.hdr, hvcC.o + hvcC.size)
-  return {
-    ranges,
-    codec: hevcCodec(c),
-    description: c.slice(),
-    width: ispe ? u32(head, ispe.o + ispe.hdr + 4) : 0,
-    height: ispe ? u32(head, ispe.o + ispe.hdr + 8) : 0,
+  return null
+}
+
+// The EXIF's TIFF header: a JPEG's APP1, or a HEIC's `Exif` item (iinf names it, iloc places it; its payload opens on
+// the offset to the header). 0 when the head holds none.
+function tiffAt(head) {
+  if (head[0] === 0xff && head[1] === 0xd8) {
+    for (let i = 2; i + 4 <= head.length && head[i] === 0xff; i += 2 + u16(head, i + 2)) {
+      if (head[i + 1] === 0xda || head[i + 1] === 0xd9) return 0 // image data: no EXIF before it
+      if (head[i + 1] === 0xe1 && String.fromCharCode(...head.subarray(i + 4, i + 8)) === "Exif") return i + 10
+    }
+    return 0
   }
+  const meta = boxes(head, 0, head.length).find((b) => b.type === "meta")
+  if (!meta) return 0
+  const inside = boxes(head, meta.o + meta.hdr + 4, meta.o + meta.size)
+  const iinf = inside.find((b) => b.type === "iinf"), iloc = inside.find((b) => b.type === "iloc")
+  if (!iinf || !iloc) return 0
+  let item = null
+  for (const b of boxes(head, iinf.o + iinf.hdr + (head[iinf.o + iinf.hdr] ? 8 : 6), iinf.o + iinf.size)) {
+    const p = b.o + b.hdr, ver = head[p], type = p + (ver < 3 ? 8 : 10) // infe v2: id u16; v3: id u32
+    if (b.type === "infe" && ver >= 2 && String.fromCharCode(...head.subarray(type, type + 4)) === "Exif") { item = ver < 3 ? u16(head, p + 4) : u32(head, p + 4); break }
+  }
+  const at = item === null ? 0 : itemRanges(head, iloc, item)?.[0]?.[0]
+  return at && at + 8 <= head.length ? at + 4 + u32(head, at) : 0
+}
+
+// IFD0's make and model — the camera, named as the demo's import names it ("Apple iPhone 11", "NIKON D700": the make
+// once) — and the GPS IFD's place, from the TIFF header at `tiff` (every offset counts from it).
+function tiffTags(head, tiff) {
+  const le = head[tiff] === 0x49
+  const fits = (o, n) => o + n <= head.length
+  const ifd = (at, fn) => {
+    if (!at || !fits(at, 2)) return
+    for (let e = 0, n = u16(head, at, le); e < n && fits(at + 2 + e * 12, 12); e++) {
+      const x = at + 2 + e * 12, cnt = u32(head, x + 4, le)
+      const size = ([0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8][u16(head, x + 2, le)] || 1) * cnt
+      const p = size <= 4 ? x + 8 : tiff + u32(head, x + 8, le)
+      if (fits(p, size)) fn(u16(head, x, le), cnt, p)
+    }
+  }
+  const str = (p, n) => new TextDecoder().decode(head.subarray(p, p + n)).replace(/\0[^]*$/, "").trim()
+  const deg = (p) => [0, 8, 16].reduce((s, o, i) => s + u32(head, p + o, le) / (u32(head, p + o + 4, le) || 1) / 60 ** i, 0) // three rationals: ° ′ ″
+  let make = "", model = "", gps = 0, lat = 0, lon = 0, south = false, west = false
+  ifd(tiff + u32(head, tiff + 4, le), (tag, cnt, p) => {
+    if (tag === 0x010f) make = str(p, cnt)
+    if (tag === 0x0110) model = str(p, cnt)
+    if (tag === 0x8825) gps = tiff + u32(head, p, le)
+  })
+  ifd(gps, (tag, cnt, p) => {
+    if (tag === 1) south = head[p] === 0x53
+    if (tag === 2) lat = deg(p)
+    if (tag === 3) west = head[p] === 0x57
+    if (tag === 4) lon = deg(p)
+  })
+  const out = {}
+  if (make || model) out.cam = !make ? model : !model ? make : model.toLowerCase().startsWith(make.split(" ")[0].toLowerCase()) ? model : `${make} ${model}`
+  if ((lat || lon) && Number.isFinite(lat + lon)) out.ll = [+(south ? -lat : lat).toFixed(5), +(west ? -lon : lon).toFixed(5)]
+  return out
+}
+
+// How the picture was made, from its name and its head: a camera (it wrote its make and model), a screenshot (a PNG,
+// or named so), else received — a messaging app strips what the camera wrote. With the camera and the place, when written.
+export function fileMeta(name, head) {
+  if (/\.png$/i.test(name) || /^screenshot/i.test(name)) return { shot: "screenshot" }
+  const tiff = head ? tiffAt(head) : 0
+  const tags = tiff && (head[tiff] === 0x49 || head[tiff] === 0x4d) ? tiffTags(head, tiff) : {}
+  return { shot: tags.cam ? "camera" : "received", ...tags }
 }
