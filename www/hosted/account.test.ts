@@ -211,6 +211,37 @@ test("household: a live session makes an owner; invites fill up to MEMBERS_MAX m
   expect(await authz.household()).toEqual({ plan: null, payer: null, members: [], invites: {}, ended: null })
 })
 
+// A give link as the giver's home stores it: `given` names the keys it hands over, and nothing once it is taken,
+// expired, or an ordinary share; `taken` stamps it once, and only when none of its objects is left in the home.
+test("given filters keys by a live give share; taken closes it", async () => {
+  const authz = new Authz(fakeCtx() as never, { ASSETS: {} as Fetcher, AUTHZ: {} as never, APEX: "past.app" })
+  const sid = "0123456789abcdef0123456789abcdef", other = "fedcba9876543210fedcba9876543210", old = "00000000000000000000000000000000"
+  expect(await authz.given(sid, ["o/1"])).toEqual([]) // unplaced
+  const P = { url: "https://giver", user: "u", pass: "p" }
+  await authz.place(P, { handle: "gil" })
+  const box = memStore(P.url)
+  await box.put(`.auth/share/${sid}.json`, bytes(JSON.stringify({ ids: ["o/1", "t/1", "o/2"], at: 1, give: true })))
+  await box.put(`.auth/share/${other}.json`, bytes(JSON.stringify({ ids: ["o/1"], at: 1 })))
+  await box.put(`.auth/share/${old}.json`, bytes(JSON.stringify({ ids: ["o/1"], at: 1, give: true, exp: Date.now() - 1 })))
+  expect(await authz.given(sid, ["o/1", "o/3", "t/1"])).toEqual(["o/1", "t/1"])
+  expect(await authz.given(other, ["o/1"])).toEqual([])
+  expect(await authz.given(old, ["o/1"])).toEqual([])
+  expect(await authz.given("../state", ["o/1"])).toEqual([])
+  expect([await authz.taken(other), await authz.taken("11111111111111111111111111111111")]).toEqual(["no give", "no give"])
+  await box.put("t/1", bytes("thumb"))
+  expect(await authz.taken(sid)).toBe("still here") // the taker never moved it: the giver keeps it all
+  expect(await authz.given(sid, ["t/1"])).toEqual(["t/1"])
+  await box.delete("t/1")
+  const t0 = Date.now()
+  expect(await authz.taken(sid)).toBe("taken")
+  const first = JSON.parse(new TextDecoder().decode(boxes[P.url]!.get(`.auth/share/${sid}.json`)))
+  expect([first.taken >= t0, first.ids, first.give]).toEqual([true, ["o/1", "t/1", "o/2"], true])
+  expect(await authz.given(sid, ["o/1"])).toEqual([])
+  await box.put("o/1", bytes("back")) // a repeat after the stamp: the first word stands
+  expect(await authz.taken(sid)).toBe("taken")
+  expect(JSON.parse(new TextDecoder().decode(boxes[P.url]!.get(`.auth/share/${sid}.json`))).taken).toBe(first.taken)
+})
+
 // The figure is a walk of the box under the alarm, one Depth 1 PROPFIND per directory, dot ones (`o/.p/` parts,
 // `.auth/`) included — a listing skips those. Asked again within the hour it is served as is, `fresh` walks again,
 // and `measuring` says a walk is under way. A part folder no manifest names, whose parts are all a week old, is an

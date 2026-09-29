@@ -790,6 +790,29 @@ export const seek = {
 
   hasFrames(id) { return fidx.pos.has(`${id}#0`) },
 
+  // A give link carries the index of what it gives (drive.share `parts`, apps/transfer.js): these ids' photo rows,
+  // film moments and read text, in this module's own chunk formats, sealed under the link's key. The taker keeps
+  // them as chunks of its own (`take`) — ids travel unchanged — and embeds none of those photos again.
+  async give(put, ids) {
+    await this.load()
+    await Promise.all([loadDelta(), loadOcrDelta(), this.frames().then(loadFrameDelta)])
+    const keep = new Set(ids)
+    const at = idx.ids.flatMap((id, i) => (keep.has(id) ? [i] : []))
+    if (at.length) await put("s", await gzip(packIndex({ ids: at.map((i) => idx.ids[i]), rows: at.flatMap((i) => idx.rows.slice(i * VECS, (i + 1) * VECS)), scales: at.flatMap((i) => idx.scales.slice(i * VECS, (i + 1) * VECS)) })))
+    const fat = fidx.ids.flatMap((id, i) => (keep.has(id.slice(0, id.indexOf("#"))) ? [i] : []))
+    if (fat.length) await put("f", await gzip(packIndex({ ids: fat.map((i) => fidx.ids[i]), rows: fat.map((i) => fidx.rows[i]), scales: fat.map((i) => fidx.scales[i]) })))
+    const read = [...ocr].filter(([id]) => keep.has(id))
+    if (read.length) await put("ocr", await gzip(packText({ ids: read.map(([id]) => id), txt: read.map(([, t]) => t) })))
+  },
+  // What a give link carried, into this drive: each part read against its format and written as one chunk, so the
+  // next load folds it in like any other device's. A part that does not parse (another model's rows) is left.
+  async take(reader) {
+    for (const [part, unpack, pack] of [["s", (b) => unpackIndex(b, VECS), packIndex], ["f", (b) => unpackIndex(b, 1), packIndex], ["ocr", unpackText, packText]]) {
+      const got = reader.link.parts.includes(part) && unpack(await gunzip(await reader.part(part)))
+      if (got) await drive.put(`/${part}/${Date.now()}-${drive.randId().slice(0, 6)}`, await gzip(pack(got)))
+    }
+  },
+
   // Embed the strip cells of every film that has none. Same pass rhythm as the photo backfill:
   // desktop only, while the tab is up front, one film at a time — minting a strip decodes
   // keyframes, and that is the expensive half.

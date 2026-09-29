@@ -4,8 +4,9 @@
 // strips `/<handle>` and passes it as `x-handle`. `place` is the one operator mechanism.
 import { DurableObject } from "cloudflare:workers"
 import { randomBytes, timingSafeEqual } from "node:crypto"
-import { capKeyOf, capSecretOf, createAuthz, type Authz as Core, type AuthzKv } from "../server/authz"
+import { capKeyOf, capSecretOf, createAuthz, SHARE_ID, SHARE_PATH, type Authz as Core, type AuthzKv, type Share } from "../server/authz"
 import { webdavStore } from "../server/webdav"
+import type { BlobStore } from "../server/store"
 
 export type Placement = { url: string; user: string; pass: string }
 // What the worker needs to pump `/o/` without the DO: where the bytes are, and the key
@@ -17,6 +18,7 @@ export type Env = {
   APEX: string
   DEMO?: string // handle of the public read-only demo
   DEMO_CODE?: string
+  BOX_MAIN?: string // `{ "<main username>": "<password>" }`: moves between homes on one box (take.ts)
 }
 
 // Bytes on the box: every object (sealed originals and their parts, thumbs, journal, index), not the drive's files.
@@ -208,6 +210,37 @@ export class Authz extends DurableObject<Env> {
     const members = ((await this.ctx.storage.get<string[]>("members")) ?? []).filter((m) => m !== handle)
     for (const [t, inv] of Object.entries(invites)) if (inv.handle === handle) delete invites[t]
     await this.ctx.storage.put({ invites, members })
+  }
+  // A give link (authz.ts `Share`) as this home stores it, with the store to write it back; null when there is none.
+  private async giveShare(sid: string): Promise<{ store: BlobStore; s: Share } | null> {
+    const p = await this.ctx.storage.get<Placement>("placement")
+    if (!p || !SHARE_ID.test(sid)) return null
+    const store = webdavStore({ ...p, info: { kind: "fs" } })
+    const r = await store.get(SHARE_PATH(sid))
+    if (!r.ok) { await r.body?.cancel(); return null }
+    const s = await r.json() as Share
+    return s.give ? { store, s } : null
+  }
+  // Which of `keys` this home hands over on `sid`: the link must be a live give, not taken yet. take.ts asks before
+  // it moves a byte out of this home; the giver's session never enters, the link is the giver's word.
+  async given(sid: string, keys: string[]): Promise<string[]> {
+    const g = await this.giveShare(sid)
+    if (!g || g.s.taken || (g.s.exp && g.s.exp < Date.now())) return []
+    const ids = new Set(g.s.ids)
+    return keys.filter((k) => ids.has(k))
+  }
+  // The receiver has it all: the link gives nothing more, and the giver's page may drop the entries naming its objects
+  // (apps/transfer.js). Only once none of them is left in this home — a taker that never moved them cannot make the
+  // giver forget them. The first date stays, a repeat changes nothing.
+  async taken(sid: string): Promise<"taken" | "no give" | "still here"> {
+    const g = await this.giveShare(sid)
+    if (!g) return "no give"
+    if (!g.s.taken) {
+      const here = new Set((await Promise.all([g.store.list("o/"), g.store.list("t/")])).flat().map((e) => e.key))
+      if (g.s.ids.some((k) => here.has(k))) return "still here"
+      await g.store.put(SHARE_PATH(sid), new TextEncoder().encode(JSON.stringify({ ...g.s, taken: Date.now() } satisfies Share)))
+    }
+    return "taken"
   }
   // Bytes and objects on the sub-account: a walk of the box, no client trust. A walk is one PROPFIND per directory
   // (part folders under `o/.p/` included) and a drive has dozens to hundreds — more than one invocation may make —

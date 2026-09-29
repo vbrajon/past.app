@@ -2,7 +2,7 @@
 // the household — who is on the plan, which invitation links are out — invites, removes,
 // opens Stripe's billing portal. A member sees who pays. A page behind Settings; served from
 // the worker bundle, and the routes it calls (`members`, `invite`, `billing`) are the worker's too, never the core's.
-import { contributions, dispatch, driveLine, esc, owned, painted, register, render, state, trash } from "./app.js"
+import { applyRec, contributions, dispatch, driveLine, esc, owned, painted, register, render, shares, state, trash } from "./app.js"
 import { BASE, drive } from "./drive.js"
 
 const DAY = 86400e3
@@ -19,7 +19,7 @@ async function api(path, method = "GET") {
 // again every 2 s, so the figure lands on the page the user is looking at.
 let household = null // { data } | { error }
 let poll = 0
-const onPage = () => state.app === "settings" && state.path === "/members"
+const onPage = () => state.app === "settings" && state.path === "/access"
 const home = () => state.app === "files" && state.path === "/"
 const drives = () => { const d = household?.data; return !d ? [] : d.members ?? [{ handle: BASE.slice(1), usage: d.usage }] }
 // `fresh`: the user asked to measure — every drive of the household is walked now.
@@ -83,7 +83,8 @@ function box(u) {
   if (u.measuring) return line("On the box", `Measuring…${u.at ? ` · ${size(u.bytes)} on ${new Date(u.at).toLocaleDateString()}` : ""}`)
   const head = line("On the box", `${size(u.bytes)} · ${u.objects} objects · measured ${new Date(u.at).toLocaleDateString()}`, "measure", "Measure")
   if (!u.parts) return head + line("Measure again", "This figure predates the breakdown: Measure sizes the big files' parts")
-  if (listing?.at !== u.at) { if (!listingBusy) list(u); return head + line("Listing…", "") }
+  // The breakdown is one `ls` of the whole box (tens of thousands of lines on a big drive: a phone's RAM): asked for, never on a visit.
+  if (listing?.at !== u.at) return head + (listingBusy ? line("Breakdown", "Listing the box…") : line("Breakdown", "Files, thumbnails, journal, leftovers", "box-list", "Show"))
   if (listing.error) return head + line("Listing failed", esc(listing.error))
   const r = listing.rows, n = (k) => `${size(r[k][0])} · ${r[k][1]} objects`
   const rest = u.bytes - Object.values(r).reduce((s, [b]) => s + b, 0)
@@ -103,31 +104,41 @@ function row(m) {
       <div class="meta">${!m.usage ? "Not measured yet" : m.usage.measuring ? "Measuring…" : `${size(m.usage.bytes)} · measured ${new Date(m.usage.at).toLocaleDateString()}`}${m.claimed ? "" : " · not unlocked yet"}</div></div>
     <button class="alt" data-act="member-remove" data-handle="${esc(m.handle)}">Remove</button></div>`
 }
+// The partner's photos, as Google Photos marked them (a Takeout's `from`), and every entry naming one of their objects
+// (an album's): an invitation can carry them to the drive of whoever opens it (drive.share `give`, apps/transfer.js).
+function partner() {
+  const sizes = new Map(Object.values(owned).filter((e) => e.from === "partner").map((e) => [e.o, e.size]))
+  return { ids: Object.keys(owned).filter((id) => sizes.has(owned[id].o)), n: sizes.size, bytes: [...sizes.values()].reduce((a, b) => a + b, 0) }
+}
+// An invitation carrying files is its link plus the give share's fragment: the key never reaches the server.
 function link(i) {
   const left = Math.max(1, Math.ceil((i.at + 7 * DAY - Date.now()) / DAY))
-  return `<div class="row"><div class="body"><div class="name">Invitation</div><div class="meta">${left} day${left === 1 ? "" : "s"} left · one drive</div></div>
-    <button class="alt" data-act="invite-copy" data-url="${esc(i.url)}">Copy</button>${navigator.share ? `<button class="alt" data-act="invite-share" data-url="${esc(i.url)}">Share…</button>` : ""}</div>`
+  const g = Object.values(shares).find((s) => s.give && s.invite === new URL(i.url).searchParams.get("invite"))
+  const url = g ? `${i.url}#give=${BASE.slice(1)}.${g.sid}.${g.key}` : i.url
+  return `<div class="row"><div class="body"><div class="name">Invitation</div><div class="meta">${left} day${left === 1 ? "" : "s"} left · one drive${g ? ` · ${g.src.ids.length.toLocaleString()} files move with it` : ""}</div></div>
+    <button class="alt" data-act="invite-copy" data-url="${esc(url)}">Copy</button>${navigator.share ? `<button class="alt" data-act="invite-share" data-url="${esc(url)}">Share…</button>` : ""}</div>`
 }
 
 function html() {
-  const note = (t) => `<div class="section wrap"><div class="row"><div class="meta">${t}</div></div></div>`
+  const note = (t) => `<div class="row"><div class="meta">${t}</div></div>`
   if (!household) return note("Loading…")
   if (household.error) return note(esc(household.error))
   const d = household.data
-  if (d.payer) return `${note(`${esc(d.payer)} pays. Storage counts together; each drive stays its owner's.`)}
-    <div class="section wrap"><h2>Your drive · ${esc(BASE.slice(1))}</h2>${box(d.usage)}</div>`
+  if (d.payer) return `${note(`${esc(d.payer)} pays. Storage counts together; each drive stays its owner's.`)}${box(d.usage)}`
   const total = d.members.reduce((n, m) => n + (m.usage?.bytes ?? 0), 0)
   const gone = d.ended ? new Date(d.ended + 14 * DAY).toLocaleDateString(undefined, { dateStyle: "long" }) : ""
   return `${gone ? note(`<b>Subscription ended.</b> Read-only; deleted on ${gone}. Download what you keep.`) : ""}
-    <div class="section wrap"><h2>${d.members.length} of 10 · ${size(total)} together</h2>${d.members.map(row).join("")}${d.invites.map(link).join("")}
-      <div class="row"><div class="body"><div class="meta">1 TB included · $4 a month per TB after</div></div>${gone ? "" : `<button class="alt" data-act="invite">Invite</button>`}${d.plan ? `<button class="alt" data-act="billing">Billing</button>` : ""}</div></div>`
+    ${note(`<b>${d.members.length} of 10</b> · ${size(total)} together · 1 TB included · $4 a month per TB after`)}
+    ${d.members.map(row).join("")}${d.invites.map(link).join("")}
+    <div class="row"><div class="body"></div>${gone ? "" : `<button class="alt" data-act="invite">Invite</button>${partner().n ? `<button class="alt" data-act="invite-give">Invite with partner photos</button>` : ""}`}${d.plan ? `<button class="alt" data-act="billing">Billing</button>` : ""}</div>`
 }
 
 register("members", {
-  pages: () => (drive.token && !drive.link ? { members: { title: "Members", meta: () => "Plan, invitations, billing", open: load, html } } : {}),
+  panels: () => (drive.token && !drive.link ? { members: { title: "Members", wrap: true, meta: () => "Plan, invitations, billing", open: load, html } } : {}),
   footer: () => (drive.token && !drive.link ? gauge() : ""),
   act(act, el) {
     if (act === "measure") { load(true); return true }
+    if (act === "box-list") { const u = drives().find((m) => m.handle === BASE.slice(1))?.usage; if (u && !listingBusy) { list(u); painted.app = ""; render() } return true }
     // Leftovers an hour old go now. The box first — the parts of dead uploads are the bulk, and the walk runs on the
     // server whatever the device does next (closed, offline) — then the objects nothing names, from the store's own
     // truth (never the device cache: a young cache lacks records). That second pass is thousands of requests from a
@@ -143,6 +154,16 @@ register("members", {
       return true
     }
     if (act === "invite") { api("invite", "POST").then(load, (e) => alert(e.message)); return true }
+    if (act === "invite-give") {
+      const p = partner()
+      if (!confirm(`Invite someone and give them the ${p.n.toLocaleString()} photos and videos Google Photos marked as your partner's (${size(p.bytes)})? When they open the link and make their passkey, these move to their drive and leave yours.`)) return true
+      dispatch({ type: "busy", text: `Preparing ${p.n.toLocaleString()} files…` })
+      api("invite", "POST")
+        .then(async (inv) => applyRec(owned, await drive.share({ ids: p.ids }, { give: true, invite: new URL(inv.url).searchParams.get("invite"), parts: (put) => Promise.all(contributions("giving", put, p.ids)) }, owned)))
+        .then(load, (e) => alert(e.message))
+        .finally(() => dispatch({ type: "busy", text: "" }))
+      return true
+    }
     if (act === "member-remove") {
       const h = el.dataset.handle
       if (confirm(`Remove ${h} from the plan? Their drive stops answering; nothing of yours changes.`)) api(`members/${h}`, "DELETE").then(load, (e) => alert(e.message))

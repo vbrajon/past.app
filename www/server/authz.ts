@@ -173,11 +173,14 @@ type Cred = { pub: string; envelope?: string; label: string; counter: number; at
 // never reach the authorizer — the host sees a group of opaque ids, nothing more.
 // `uses` caps the distinct devices (hashed ip+ua) that may open the manifest; `seen`
 // lives here, not in kv, so losing the trace cannot re-arm a one-device link.
-type Share = { ids: string[]; exp?: number; uses?: number; seen?: string[]; at: number }
+// `give`: the link hands its files over — the receiver's device re-wraps each header under
+// its own key and the hosted layer moves the objects into its home (hosted/take.ts); `taken`:
+// when that finished, after which the link gives nothing more.
+export type Share = { ids: string[]; exp?: number; uses?: number; seen?: string[]; at: number; give?: true; taken?: number }
 type ShareStats = { visits: number; reads: number; last: number; devices: Record<string, number> }
 const STATE_PATH = ".auth/state.json"
-const SHARE_PATH = (sid: string) => `.auth/share/${sid}.json`
-const SHARE_ID = /^[0-9a-f]{32}$/
+export const SHARE_PATH = (sid: string) => `.auth/share/${sid}.json`
+export const SHARE_ID = /^[0-9a-f]{32}$/
 // WebAuthn user handle. Passkeys are unique per (rpId, user.id) on an authenticator:
 // a host serving several accounts under one rpId names each one (`opts.user`).
 const OWNER = "drive-owner"
@@ -254,7 +257,7 @@ const MANIFEST_MAX = 120
 const partKey = (key: string, n: number) => { const i = key.lastIndexOf("/"); return `${key.slice(0, i + 1)}.p/${key.slice(i + 1)}/${n}` }
 // What sits at `key`: a manifest, or the object's bytes as a stream — the first chunk read, then handed back
 // ahead of the rest. Drivers do not all announce a length, and a manifest is told by its first bytes.
-async function peek(res: Response): Promise<{ manifest: Manifest } | { body: ReadableStream<Uint8Array> } | null> {
+export async function peek(res: Response): Promise<{ manifest: Manifest } | { body: ReadableStream<Uint8Array> } | null> {
   if (!res.ok || !res.body) return null
   const reader = res.body.getReader()
   const { value, done } = await reader.read()
@@ -461,7 +464,8 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
     return s
   }
   // /sign scope: an owner session signs anything; `Authorization: Share <sid>` signs
-  // GET on the share's ids and its manifest only, and leaves an access trace in kv:
+  // GET on the share's ids, its manifest and the parts beside it (`share/<sid>.<name>`, sealed
+  // under the same link key) only, and leaves an access trace in kv:
   // visits (manifest opens), reads (sign calls), last, devices (hashed ip+ua → last).
   type Scope = { allow(method: string, key: string): void; commit(): Promise<void> }
   async function signScope(req: Request): Promise<Scope> {
@@ -470,12 +474,13 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
     const sid = auth.slice(6)
     const s = await shareOf(sid)
     const ids = new Set(s.ids)
+    const part = new RegExp(`^share/${sid}\\.[a-z]+$`) // sid is 32 hex (shareOf)
     const st = (await kv.get<ShareStats>(`sh:${sid}`)) ?? { visits: 0, reads: 0, last: 0, devices: {} }
     const who = b64u.enc((await sha256(te.encode(`${req.headers.get("cf-connecting-ip") ?? "local"}\n${req.headers.get("user-agent") ?? ""}`))).slice(0, 6))
     let admit = false
     return {
       allow(method, key) {
-        if (method !== "GET" || !(key === `share/${sid}` || ids.has(key))) throw err(403, "outside share")
+        if (method !== "GET" || !(key === `share/${sid}` || part.test(key) || ids.has(key))) throw err(403, "outside share")
         if (key !== `share/${sid}`) return
         if (s.uses && !s.seen?.includes(who)) {
           if ((s.seen?.length ?? 0) >= s.uses) throw err(410, "share used up")
@@ -712,14 +717,15 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
             if (r.status === 404) throw err(404, "no such share")
             const s = await r.json() as Share
             const st = (await kv.get<ShareStats>(`sh:${sid}`)) ?? { visits: 0, reads: 0, last: 0, devices: {} }
-            return Response.json({ ids: s.ids.length, exp: s.exp ?? null, uses: s.uses ?? null, used: s.seen?.length ?? 0, at: s.at, visits: st.visits, reads: st.reads, last: st.last, devices: Object.keys(st.devices).length })
+            return Response.json({ ids: s.ids.length, exp: s.exp ?? null, uses: s.uses ?? null, used: s.seen?.length ?? 0, at: s.at, visits: st.visits, reads: st.reads, last: st.last, devices: Object.keys(st.devices).length, give: !!s.give, taken: s.taken ?? null })
           }
           // Share ACL: the owner names the object ids a link may read (o/<id>, t/<id>);
           // the sealed manifest share/<sid> is implied. Re-POST replaces the list and
-          // keeps the devices already admitted, so editing a shared folder never re-arms a link.
+          // keeps the devices already admitted, so editing a shared folder never re-arms a link,
+          // and a give link stays one — handed over once, never re-armed either.
           case "POST /share": {
             await session(req)
-            const body = await req.json() as { id?: string; ids?: unknown; exp?: unknown; uses?: unknown }
+            const body = await req.json() as { id?: string; ids?: unknown; exp?: unknown; uses?: unknown; give?: unknown }
             const sid = body.id ?? ""
             if (!SHARE_ID.test(sid)) throw err(400, "bad share id")
             if (!Array.isArray(body.ids)) throw err(400, "ids required")
@@ -727,13 +733,15 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
               if (typeof k !== "string" || !/^[ot]\//.test(k) || checkPath(`/${k}`).split("/").length !== 3) throw err(400, `bad id ${k}`)
             }
             if (body.uses != null && !(Number.isInteger(body.uses) && (body.uses as number) > 0)) throw err(400, "bad uses")
+            const prevRes = await store.get(SHARE_PATH(sid))
+            const prev = prevRes.ok ? await prevRes.json() as Share : null
             const share: Share = { ids: body.ids as string[], at: Date.now(), ...(body.exp ? { exp: Number(body.exp) } : {}) }
             if (body.uses) {
               share.uses = body.uses as number
-              const prev = await store.get(SHARE_PATH(sid))
-              const seen = prev.ok ? (await prev.json() as Share).seen : undefined
-              if (seen?.length) share.seen = seen
+              if (prev?.seen?.length) share.seen = prev.seen
             }
+            if (body.give === true || prev?.give) share.give = true
+            if (prev?.taken) share.taken = prev.taken
             await store.put(SHARE_PATH(sid), te.encode(JSON.stringify(share)))
             return Response.json({ ok: true })
           }

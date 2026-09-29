@@ -4,7 +4,7 @@
 // same page for the same `create`. Stripe is the registry: `subscription.metadata.handle`
 // finds the account again on a reload, the webhook and the monthly meter. No table.
 import { CLAIM_MS, GRACE_MS, handleOf, same, type Env, type Household } from "./account"
-import { createAccount, err, fail, hetzner, rand, removeAccount, statusOf, type Created, type Hetzner } from "./fleet"
+import { createAccount, err, fail, hetzner, locate, rand, removeAccount, statusOf, type Created, type Hetzner } from "./fleet"
 import html from "./signup.html"
 
 export type SignupEnv = Env & { HETZNER_TOKEN?: string; STRIPE_KEY?: string; STRIPE_WEBHOOK_SECRET?: string }
@@ -88,12 +88,12 @@ async function again(env: Env, handle: string): Promise<Response> {
   if (await env.AUTHZ.get(env.AUTHZ.idFromName(handle)).reclaim(token)) return Response.redirect(`https://${env.APEX}/${handle}/?claim=${token}`, 303)
   return page(200, "Already set up", `<p><a class="btn blue" href="https://${env.APEX}/${esc(handle)}/">Open past.app/${esc(handle)}</a></p><p class="fine">This drive has its passkey. Unlock it on the device that created it, or use its recovery code.</p>`)
 }
-// Handle from the form, or the form again saying why not; then the account, or the form saying it is taken.
-async function create(env: Env, hz: Hetzner, hidden: Record<string, string>, wanted: string, done: (handle: string) => Promise<void>): Promise<Response> {
+// Handle from the form, or the form again saying why not; then the account (on `box` when named), or the form saying it is taken.
+async function create(env: Env, hz: Hetzner, hidden: Record<string, string>, wanted: string, done: (handle: string) => Promise<void>, box?: number): Promise<Response> {
   const handle = handleOf(`/${wanted.trim().toLowerCase()}`)
   if (!handle) return form(hidden, wanted.trim() ? `${wanted.trim()} is not available: lowercase letters, digits and dashes, 32 at most.` : "Pick an address.")
   let created: Created
-  try { created = await createAccount(env, hz, handle) }
+  try { created = await createAccount(env, hz, handle, box) }
   catch (e) { if (statusOf(e) === 409) return form(hidden, `past.app/${handle} is taken. Another?`); throw e }
   await done(handle)
   return Response.redirect(created.url, 303)
@@ -115,7 +115,8 @@ async function welcome(env: SignupEnv, hz: Hetzner, st: Stripe, req: Request, ur
   })
 }
 
-// `/join/<payer>?invite=`: the payer's link is the ticket. The payer's account remembers who took it.
+// `/join/<payer>?invite=`: the payer's link is the ticket. The payer's account remembers who took it. The member
+// lives on the payer's box: a household hands files around (take.ts), and only a move within one box is free.
 async function join(env: SignupEnv, hz: Hetzner, req: Request, url: URL): Promise<Response> {
   const payer = handleOf(`/${url.pathname.split("/")[2] ?? ""}`)
   const body = req.method === "POST" ? new URLSearchParams(await req.text()) : url.searchParams
@@ -129,7 +130,7 @@ async function join(env: SignupEnv, hz: Hetzner, req: Request, url: URL): Promis
   return create(env, hz, { invite: token }, body.get("handle") ?? "", async (handle) => {
     await host!.joined(token, handle)
     await env.AUTHZ.get(env.AUTHZ.idFromName(handle)).adopt(payer)
-  })
+  }, (await locate(hz, payer)).box.id)
 }
 
 // The payer and everyone on the plan go together; the members first, so no drive outlives its payer.

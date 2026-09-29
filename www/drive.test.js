@@ -109,6 +109,80 @@ test("rewrap: same body opens under the new master key, closes under the old", a
   await expect(drive.decrypt(moved, a)).rejects.toThrow()
 })
 
+// A give between two homes on one box: the giver's share carries whole paths, file keys and the apps' parts; the taker
+// journals the files as its own — the giver's origin and devices are not its — reads the parts before closing the link,
+// and the worker moves each object and writes the head the taker sealed for it (stubbed here as hosted/take.ts does
+// it). The moved bytes open under the taker's key and no longer under the giver's; a second take journals nothing twice.
+test("take: given files become the taker's, their objects open under its key alone", async () => {
+  const saved = { xfer: drive.xfer, url: drive.url, api: drive.api, origin: drive.origin, mk: drive.mk, token: drive.token }
+  const box = new Map() // `<origin><path>` → sealed bytes
+  drive.xfer = async function (method, path, body) {
+    const at = this.origin + path
+    if (method === "PUT") { box.set(at, new Uint8Array(await new Response(body).arrayBuffer())); return { ok: true, status: 201 } }
+    if (method === "GET") { const b = box.get(at); return b ? { ok: true, status: 200, arrayBuffer: async () => b.slice().buffer } : { ok: false, status: 404 } }
+    throw new Error(`xfer ${method}`)
+  }
+  drive.url = async (_method, path) => path
+  try {
+    const acl = {}
+    const giver = Object.assign(Object.create(drive), { origin: "https://past.app/ann", mk: crypto.getRandomValues(new Uint8Array(32)), token: "a" })
+    giver.api = async (_path, opts) => { const b = JSON.parse(opts.body); acl[b.id] = b; return { ok: true } }
+    const entries = {}, plain = {}
+    const add = async (path, bytes, fields = {}) => {
+      const id = giver.randId()
+      const k = await giver.put(`/o/${id}`, bytes)
+      const tk = await giver.put(`/t/${id}`, bytes.slice(0, 3))
+      entries[id] = { o: id, path, size: bytes.length, mtime: 1, k, tk, ...fields }
+      plain[id] = bytes
+      return id
+    }
+    const a = await add("/photos/2023/a.jpg", crypto.getRandomValues(new Uint8Array(70000)), { from: "partner", by: "ann-phone", people: ["Bo"] })
+    const v = await add("/photos/2023/v.mp4", crypto.getRandomValues(new Uint8Array(5000)), { from: "partner", by: "ann-phone" })
+    const own = await add("/photos/2023/mine.jpg", crypto.getRandomValues(new Uint8Array(100)))
+    const album = giver.randId()
+    entries[album] = { ...entries[a], path: "/Albums/Lake/a.jpg" }
+    const rows = crypto.getRandomValues(new Uint8Array(3000))
+    const rec = await giver.share({ ids: [a, v, album] }, { give: true, invite: "t0k", parts: async (put) => { await put("s", rows) } }, entries)
+    expect([rec.give, rec.invite, rec.parts, acl[rec.sid].give, acl[rec.sid].ids.sort()]).toEqual([true, "t0k", ["s"], true, [`o/${a}`, `o/${a}`, `o/${v}`, `t/${a}`, `t/${a}`, `t/${v}`].sort()])
+
+    const done = []
+    const taker = Object.assign(Object.create(drive), { origin: "https://past.app/bob", mk: crypto.getRandomValues(new Uint8Array(32)), token: "b" })
+    taker.api = async (path, opts) => {
+      const b = JSON.parse(opts.body)
+      if (path !== "/take" || b.from !== "ann" || b.sid !== rec.sid) throw new Error(`unexpected ${path}`)
+      if (b.done) { done.push(b.sid); return { ok: true } }
+      for (const [key, head] of Object.entries(b.heads)) {
+        const src = `${giver.origin}/${key}`, dst = `${taker.origin}/${key}`
+        const bytes = box.get(src) ?? box.get(dst)
+        bytes.set(Buffer.from(head, "base64url"), 0)
+        box.delete(src)
+        box.set(dst, bytes)
+      }
+      return { moved: Object.keys(b.heads), missing: [] }
+    }
+    const link = { host: giver.origin, from: "ann", sid: rec.sid, key: rec.key }
+    const kept = []
+    const r = await taker.take(link, {}, () => {}, async (reader) => { kept.push([reader.link.parts, [...await reader.part("s")], done.length, await reader.part("f")]) })
+    expect(kept).toEqual([[["s"], [...rows], 0, null]]) // the parts read while the link is open, before `done`
+    const mine = ({ from: _f, by: _b, ...f }) => f
+    expect(Object.fromEntries(r.recs.map(({ op, id, ...f }) => [id, { op, ...f }]))).toEqual({
+      [a]: { op: "put", ...mine(entries[a]) }, [v]: { op: "put", ...mine(entries[v]) }, [album]: { op: "put", ...mine(entries[album]) },
+    })
+    for (const id of [a, v]) {
+      expect([...await taker.decrypt(box.get(`${taker.origin}/o/${id}`))]).toEqual([...plain[id]])
+      expect([...await taker.decrypt(box.get(`${taker.origin}/t/${id}`))]).toEqual([...plain[id].slice(0, 3)])
+      await expect(giver.decrypt(box.get(`${taker.origin}/o/${id}`))).rejects.toThrow()
+    }
+    expect([...box.keys()].filter((k) => /\/[ot]\//.test(k)).sort()).toEqual([`${giver.origin}/o/${own}`, `${giver.origin}/t/${own}`, ...[a, v].flatMap((id) => [`${taker.origin}/o/${id}`, `${taker.origin}/t/${id}`])].sort())
+    const journaled = () => [...box.keys()].filter((k) => k.startsWith(`${taker.origin}/j/`)).length
+    expect([r.objects, r.missing, done, journaled()]).toEqual([2, [], [rec.sid], 3])
+
+    const have = {}
+    for (const x of r.recs) drive.apply({ entries: have }, x)
+    expect([(await taker.take(link, have)).recs, journaled(), done.length]).toEqual([[], 3, 2])
+  } finally { Object.assign(drive, saved) }
+})
+
 test("apply: rm and superseding put move entries to trash, restore brings them back", () => {
   const st = {
     entries: {

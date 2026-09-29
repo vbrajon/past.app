@@ -1,8 +1,9 @@
-// Transfer: keep a copy of a followed share — ciphertext copied as is, file keys re-wrapped under this drive's key.
-import { drive } from "../drive.js"
-import { adopt, applyRec, attended, dispatch, failed, mounted, owned, pretty, register, state } from "../app.js"
+// Transfer: keep a copy of a followed share — ciphertext copied as is, file keys re-wrapped under this drive's key —
+// and take what another account gave: its objects moved into this drive's home, nothing copied.
+import { BASE, drive } from "../drive.js"
+import { adopt, applyRec, attended, contributions, dispatch, failed, mounted, owned, pretty, register, shares, state, trash } from "../app.js"
 
-// A move between two Past accounts is this plus the owner deleting: pull only, the owner never holds my MK.
+// A copy between two Past accounts is pull only: the owner never holds my MK.
 // Resume is the drive: a destination path already present with the same size is skipped.
 
 // The share mounted at `path` (a folder under /Shared/<name>): its sid, name and the files below `path`.
@@ -56,10 +57,60 @@ function keepCopy({ sid, files }) {
   })
 }
 
+// ---- give: an invitation that carries files (members.js, drive.share `give`) ----
+// `#give=<giver>.<sid>.<key>` rides the invitation through the signup form and the claim link to this drive's first
+// page. It waits here, per account, until the drive opens — the passkey is made in between — then the files come.
+const GIVE = `driveGive@${BASE}`
+const given = location.hash.match(/^#give=([a-z0-9-]+)\.([0-9a-f]{32})\.([\w-]+)$/)
+if (given) {
+  localStorage.setItem(GIVE, given.slice(1).join("."))
+  history.replaceState(null, "", location.pathname + location.search)
+}
+function takeGiven() {
+  const kept = localStorage.getItem(GIVE)
+  if (!kept || drive.link) return
+  const [from, sid, key] = kept.split(".")
+  attended(async (progress) => {
+    const r = await drive.take({ host: `${location.origin}/${from}`, from, sid, key }, owned, (p) => progress(p.records ? `From ${from} · ${p.records}/${p.of} files` : `From ${from} · moving ${p.objects}/${p.of}`), (reader) => Promise.all(contributions("taking", reader)))
+    const entries = { ...owned }
+    for (const rec of r.recs) applyRec(entries, rec)
+    adopt(entries)
+    localStorage.removeItem(GIVE)
+    return `${r.objects} files from ${from} are in this drive now.${r.missing.length ? `\n${r.missing.length} were on neither drive.` : ""}`
+  })
+}
+// The giver's side: once the taker's drive holds the objects (`taken` on the link), the entries naming them go — not
+// to the Trash, their bytes are the other drive's now — and the link with them. Every entry naming a given object
+// goes, an album's included: its bytes left with it.
+async function settleGiven() {
+  for (const s of Object.values(shares)) {
+    if (s.op !== "share" || !s.give) continue
+    const st = await drive.api(`/share?id=${s.sid}`).catch(() => null)
+    if (!st?.taken) continue
+    const gone = new Set(drive.shareIds(owned, s.src).map((id) => owned[id].o))
+    const ids = Object.keys(owned).filter((id) => gone.has(owned[id].o))
+    await drive.unshare(s.sid, s.parts)
+    applyRec(owned, { op: "unshare", sid: s.sid })
+    const entries = { ...owned }
+    if (ids.length) {
+      const rm = { op: "rm", ids }
+      await drive.journal(rm)
+      applyRec(entries, rm)
+      applyRec(entries, await drive.purge({ entries, trash }, ids))
+    }
+    adopt(entries)
+  }
+}
+
 const app = {
   commands() {
     const m = state.app === "files" && !drive.link && !state.past ? mountAt(state.path) : null
     return m ? [{ name: `Keep a copy of ${state.path.slice("/Shared/".length).replace(/\/$/, "")}`, act: "keep-copy" }] : []
+  },
+  opened() {
+    if (drive.link) return
+    takeGiven()
+    settleGiven().catch(() => {}) // offline, or the link already gone: the next open asks again
   },
   act(act) {
     if (act !== "keep-copy") return false

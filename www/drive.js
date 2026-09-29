@@ -1362,14 +1362,17 @@ export const drive = {
     return concat(...parts)
   },
   async decrypt(buf, wrap = this.mk) { return this.decryptBody(buf, await this.unwrapKey(buf, wrap)) },
-  // Same body, new owner: the file key (b64u, as records carry it) re-wrapped under `wrap`, the
-  // chunks untouched. A copy between two drives moves ciphertext and re-encrypts 32 bytes.
-  async rewrap(sealed, key, wrap = this.mk) {
+  // A DRV1 head for a file key (b64u, as records carry it): the 64 bytes that make an object this drive's.
+  async head(key, wrap = this.mk) {
     if (!wrap) throw new Error("locked")
     const wk = await crypto.subtle.importKey("raw", wrap, "AES-GCM", false, ["encrypt"])
     const nonce = crypto.getRandomValues(new Uint8Array(12))
-    const wrapped = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, wk, b64u.dec(key)))
-    return new Blob([new TextEncoder().encode("DRV1"), nonce, wrapped, sealed.slice(64)])
+    return concat(new TextEncoder().encode("DRV1"), nonce, new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, wk, b64u.dec(key))))
+  },
+  // Same body, new owner: the chunks untouched behind a new head. A copy between two drives moves ciphertext and
+  // re-encrypts 32 bytes.
+  async rewrap(sealed, key, wrap = this.mk) {
+    return new Blob([await this.head(key, wrap), sealed.slice(64)])
   },
 
   // ---- sharing: one link = manifest share/<sid> sealed under a link-borne key + an id ACL on the
@@ -1407,8 +1410,9 @@ export const drive = {
     return raw
   },
   // Rewrite the manifest and the ACL for the share's current id set (paths relative to the
-  // share root). Keys come from the entry (journaled at upload), else /.keys (compacted),
-  // else one 64-byte head read, journaled back as a meta patch so no device pays twice.
+  // share root; a `give` share keeps whole paths, they are the taker's). Keys come from the entry
+  // (journaled at upload), else /.keys (compacted), else one 64-byte head read, journaled back as a
+  // meta patch so no device pays twice.
   async publishShare(s, entries, ids = this.shareIds(entries, s.src)) {
     const root = s.src.prefix ?? ""
     const files = {}
@@ -1427,27 +1431,34 @@ export const drive = {
         }
         if (Object.keys(got).length) { Object.assign(e, got); learned[id] = got }
         const { k, tk } = { ...have, ...got }
-        files[id] = { ...e, k, ...(tk ? { tk } : {}), path: root ? e.path.slice(root.length) : `/${e.path.split("/").pop()}` }
+        files[id] = { ...e, k, ...(tk ? { tk } : {}), path: root ? e.path.slice(root.length) : s.give ? e.path : `/${e.path.split("/").pop()}` }
         acl.push(`o/${e.o}`)
         if (tk) acl.push(`t/${e.o}`)
       }))
     }
     if (Object.keys(learned).length) await this.journal({ op: "meta", m: learned })
     const name = root ? root.split("/").pop() : "Shared"
-    await this.put(`/share/${s.sid}`, json.enc({ name, files }), b64u.dec(s.wrap))
-    await this.api("/share", { method: "POST", body: JSON.stringify({ id: s.sid, ids: acl, exp: s.exp ?? null, uses: s.uses ?? null }) })
+    await this.put(`/share/${s.sid}`, json.enc({ name, files, ...(s.parts ? { parts: s.parts } : {}) }), b64u.dec(s.wrap))
+    await this.api("/share", { method: "POST", body: JSON.stringify({ id: s.sid, ids: acl, exp: s.exp ?? null, uses: s.uses ?? null, ...(s.give ? { give: true } : {}) }) })
     this._shareSig[s.sid] = ids.join()
   },
-  async share(src, { exp = null, password = "", uses = null } = {}, entries) {
+  // `give`: the link hands its files over — the taker's drive takes them (take) and the worker moves the objects out
+  // of this one. `invite`: the household invitation it rides on, so the members page shows them together.
+  // `parts(put)`: what the apps keep about these files beside the link (the photo search's rows): `put(name, bytes)`
+  // seals them under the link's key at share/<sid>.<name>, the manifest names them, a reader's `part(name)` opens one.
+  async share(src, { exp = null, password = "", uses = null, give = false, invite = null, parts = null } = {}, entries) {
     const key = b64u.enc(crypto.getRandomValues(new Uint8Array(32)))
-    const rec = { op: "share", sid: this.randId(), key, wrap: b64u.enc(await this.shareWrap(key, password)), src, ...(exp ? { exp } : {}), ...(uses ? { uses } : {}), ...(password ? { pw: true } : {}) }
+    const rec = { op: "share", sid: this.randId(), key, wrap: b64u.enc(await this.shareWrap(key, password)), src, ...(exp ? { exp } : {}), ...(uses ? { uses } : {}), ...(password ? { pw: true } : {}), ...(give ? { give: true } : {}), ...(invite ? { invite } : {}) }
+    const names = []
+    if (parts) await parts(async (name, bytes) => { await this.put(`/share/${rec.sid}.${name}`, bytes, b64u.dec(rec.wrap)); names.push(name) })
+    if (names.length) rec.parts = names
     await this.publishShare(rec, entries)
     await this.journal(rec)
     return rec
   },
-  async unshare(sid) {
+  async unshare(sid, parts = []) {
     await this.api(`/share?id=${sid}`, { method: "DELETE" })
-    await this.rm(`/share/${sid}`)
+    for (const name of [...parts.map((p) => `.${p}`), ""]) await this.rm(`/share/${sid}${name}`)
     await this.journal({ op: "unshare", sid })
     delete this._shareSig[sid]
   },
@@ -1474,7 +1485,11 @@ export const drive = {
     this.link.files = m.files
     this.link.byObject = new Map(Object.values(m.files).map((f) => [f.o, f]))
     this.link.name = m.name
+    this.link.parts = m.parts ?? []
     return m
+  },
+  async part(name) {
+    return this.link.parts.includes(name) ? this.decrypt(await this.rawGet(`/share/${this.link.sid}.${name}`), this.link.key) : null
   },
   linkKey(path) {
     const [, kind, o] = path.split("/")
@@ -1499,5 +1514,44 @@ export const drive = {
     const host = u.origin + m[1], sid = m[2]
     const r = await this.mountShare(host, sid, u.hash.slice(1), password)
     return { op: "follow", sid, key: b64u.enc(r.link.key), host, name: r.link.name }
+  },
+  // Taking what another account gave (a `give` share): its files become this drive's and no byte is copied. Records
+  // first — a moved object keeps its age on the box, and one this drive's maintenance found unnamed and a week old
+  // would go — then the worker moves each object from the giver's home into this one and writes the head sealed here
+  // (hosted/take.ts), TAKE objects a call. `have`: this drive's entries — a record already in is not journaled again,
+  // a path another file holds gets ` (2)` — so a stopped take runs again from where it was. The giver's origin
+  // (`from`) and device (`by`) are not this drive's. `keep(link)`: what the apps take from the link's parts (drive.share
+  // `parts`), before `done` — that tells the giver's drive its objects left, and its page drops the entries that named
+  // them and the link with its parts.
+  TAKE: 32,
+  async take({ host, from, sid, key }, have, onProgress = () => {}, keep = async () => {}) {
+    const link = await this.mountShare(host, sid, key)
+    const files = Object.entries(link.link.files)
+    const paths = new Set(Object.values(have).map((e) => e.path))
+    const recs = []
+    for (const [id, f] of files) {
+      if (have[id]) continue
+      const { from: _f, by: _b, ...fields } = f
+      let path = f.path
+      for (let i = 2; paths.has(path); i++) path = f.path.replace(/(\.[^./]+)?$/, ` (${i})$1`)
+      paths.add(path)
+      recs.push({ op: "put", id, ...fields, path })
+    }
+    let journaled = 0
+    await each(recs, async (rec) => { await this.journal(rec); onProgress({ records: ++journaled, of: recs.length }) })
+    const objects = [...new Map(files.map(([, f]) => [f.o, f])).values()]
+    const missing = []
+    for (let i = 0; i < objects.length; i += this.TAKE) {
+      const heads = {}
+      for (const f of objects.slice(i, i + this.TAKE)) {
+        heads[`o/${f.o}`] = b64u.enc(await this.head(f.k))
+        if (f.tk) heads[`t/${f.o}`] = b64u.enc(await this.head(f.tk))
+      }
+      missing.push(...(await this.api("/take", { method: "POST", body: JSON.stringify({ from, sid, heads }) })).missing)
+      onProgress({ objects: Math.min(i + this.TAKE, objects.length), of: objects.length })
+    }
+    await keep(link)
+    await this.api("/take", { method: "POST", body: JSON.stringify({ from, sid, done: true }) })
+    return { recs, objects: objects.length, missing }
   },
 }

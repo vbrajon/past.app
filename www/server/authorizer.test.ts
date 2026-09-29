@@ -273,15 +273,17 @@ test("share scope: GET on listed ids only, Range slices, expiry and revoke close
   expect((await sign("GET", "/o/bbb")).status).toBe(403)
   expect((await sign("PUT", "/o/aaa")).status).toBe(403)
   expect((await sign("GET", `/share/${sid}`)).status).toBe(200)
+  // The parts beside the manifest (an app's, sealed under the same link key) read like it; nothing else under share/.
+  expect([await sign("GET", `/share/${sid}.s`), await sign("GET", `/share/${sid}.s1`), await sign("GET", `/share/${"f".repeat(32)}.s`), await sign("PUT", `/share/${sid}.s`)].map((r) => r.status)).toEqual([200, 403, 403, 403])
   const batch = await fetch(`${base}/sign`, { method: "POST", headers: share, body: JSON.stringify({ items: [{ path: "/o/aaa" }, { path: "/t/aaa" }] }) })
   expect(batch.status).toBe(403)
   expect((await fetch(`${base}/ls?prefix=/`, { headers: share })).status).toBe(401)
   const page = await fetch(`${base}/s/${sid}`)
   expect(page.headers.get("content-type")).toContain("text/html")
   expect(await page.text()).toContain(`src="app.js"`)
-  // Access trace: 2 granted sign calls so far (o/aaa, share/<sid>), one manifest open, one device.
+  // Access trace: 3 granted sign calls so far (o/aaa, share/<sid>, its part), one manifest open, one device.
   const stats = await (await fetch(`${base}/share?id=${sid}`, { headers: owner })).json() as Record<string, unknown>
-  expect(stats).toMatchObject({ ids: 1, exp: null, visits: 1, reads: 2, devices: 1 })
+  expect(stats).toMatchObject({ ids: 1, exp: null, visits: 1, reads: 3, devices: 1 })
   expect(stats.last as number).toBeGreaterThan(Date.now() - 5000)
   expect((await fetch(`${base}/share?id=${sid}`, { headers: share })).status).toBe(401)
 
@@ -306,6 +308,26 @@ test("share scope: GET on listed ids only, Range slices, expiry and revoke close
   expect((await fetch(`${base}/share?id=${sid}`, { method: "DELETE", headers: owner })).status).toBe(200)
   expect((await sign("GET", "/o/aaa")).status).toBe(404)
   expect((await fetch(`${base}/share?id=${sid}`, { method: "DELETE", headers: share })).status).toBe(401)
+})
+
+// A give link: marked at creation, shown to its owner with `taken` (hosted/take.ts sets it once the receiver has the
+// files, on the record itself). Editing the link keeps both, so a taken give never re-arms.
+test("give share: POST with give, GET shows give and taken; a re-POST keeps them", async () => {
+  const root = seedDummyAndRecovery()
+  const { port, token } = await spawnLoggedIn(root)
+  const base = `http://127.0.0.1:${port}`
+  const owner = { authorization: `Bearer ${token}`, "content-type": "application/json" }
+  const sid = "fedcba9876543210fedcba9876543210"
+  const post = (body: object) => fetch(`${base}/share`, { method: "POST", headers: owner, body: JSON.stringify({ id: sid, ...body }) })
+  const shown = async () => await (await fetch(`${base}/share?id=${sid}`, { headers: owner })).json() as Record<string, unknown>
+  await post({ ids: ["o/aaa"] })
+  expect(await shown()).toMatchObject({ give: false, taken: null })
+  await post({ ids: ["o/aaa", "t/aaa"], give: true })
+  expect(await shown()).toMatchObject({ ids: 2, give: true, taken: null })
+  const file = join(root, ".auth", "share", `${sid}.json`)
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), taken: 1234 }))
+  await post({ ids: ["o/aaa"], uses: 1 })
+  expect(await shown()).toMatchObject({ ids: 1, uses: 1, give: true, taken: 1234 })
 })
 
 // Every account's objects come from the app's origin: a key named like a page must not become one.

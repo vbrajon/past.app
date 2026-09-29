@@ -22,8 +22,8 @@ const healthReady = fetch(`${BASE}/health`).then((r) => r.json()).then((h) => {
 // An app registration may provide: title, paint(main), place() → header text/html, chrome(hdr) → bool (took the
 // header over), act(act, el) → bool (consumed), input(e), escape() → Esc in the app, dismiss() → bool (closed what it
 // had over the page: a viewer; Esc first, and the lock), extra() → after every shell paint,
-// commands() → search chips (acts of the moment), actions() → every row of Settings and its pages as { name, meta, act, label }: the search finds them under a query,
-// settings() → { title, rows } or an array of them for the Settings screen (a title Settings has merges into it), pages() → { id: { title, meta(), html(), fill(main), open(), acts } } behind it,
+// commands() → search chips (acts of the moment), actions() → every row of Settings and its screens as { name, meta, act, label }: the search finds them under a query,
+// settings() → { title, rows } or an array of them for a section of Settings (Drive, Backup, Photos, or its own), panels() → { id: { title, meta(), html(), fill(main), open(), acts } } sections of its Access and History screens,
 // footer() → html under the Files root (the drive's gauge), status() → { text, act } of what it still owes, or null (a tap on the gauge's line starts it), warm() → the search is about to open,
 // sheet(s) → html for its own sheet kinds, find(id) → its record for an entry, tick(force) → after each sync tick,
 // flags() → page-side state the shells honour (publishDisk, with the journal version the File Provider pulls from),
@@ -31,7 +31,8 @@ const healthReady = fetch(`${BASE}/health`).then((r) => r.json()).then((h) => {
 // sidecar(id, bytes, path) → fields to journal beside a put (a thumb's), landed(rec) → a record of this device's just went in,
 // preview(root, id, kind) → bool (filled the preview pane of Files for that kind), glyph(row) → svg for a row of Files,
 // claims(path) → bool (a folder of Files opens in this app), landing(name, when) → where an upload lands, else Files' own folder,
-// lightbox(overlay, id, video, signal) → adds to the viewer; `signal` aborts when it closes.
+// lightbox(overlay, id, video, signal) → adds to the viewer; `signal` aborts when it closes,
+// giving(put, ids) → seals what it keeps about entries a give link hands over (drive.share `parts`), taking(reader) → keeps it back.
 const apps = {}
 // A module the page loads after this one (a hosting layer's, never named here) registers the same way.
 // The URL names the open app and its path: /photos, /photos/Photos-Pro, /settings/takeout. A refresh of /photos
@@ -95,7 +96,7 @@ window.addEventListener("drive-lock", () => { contributions("dismiss"); dispatch
 matchMedia("(min-width: 768px)").addEventListener("change", () => { painted.app = ""; render() }) // phone ↔ wide: columns appear or fold
 // What went wrong on this page, kept across reloads and logouts: the last DIAG_MAX errors and boots, with the drive
 // they happened on. A shell writes the same lines into its own log (Diag.swift), beside its scene changes and the
-// deaths of this process — Settings › Crashes reads both.
+// deaths of this process — Settings › Debug reads both.
 const DIAG_MAX = 40
 export const diag = {
   lines() { try { return JSON.parse(localStorage.diagLog || "[]") } catch { return [] } },
@@ -681,8 +682,9 @@ function paintSheet(root) {
   root.innerHTML = `<div class="scrim" data-act="sheet-off"></div><div class="sheet">${sheetHTML(state.sheet)}</div>`
 }
 
-// Settings pages the core owns: the drive's links and its devices. Each is a section id → { title, html(), fill(main) }.
-const pages = {
+// Settings panels the core owns, sections of the Access screen: the drive's links and its devices. Each is an id →
+// { title, meta(), html() of its rows, fill(main), open(), acts() }.
+const panels = {
   shares: {
     title: "Shares",
     meta: () => { const n = Object.keys(shares).length; return n ? `${n} link${n === 1 ? "" : "s"}` : "Links you made or follow" },
@@ -692,13 +694,15 @@ const pages = {
             <button class="alt" data-act="go-path" data-path="/Shared">Open</button><button class="alt" data-act="unshare" data-key="${esc(key)}">Unfollow</button></div>`
         : `<div class="row">${icon("share")}<div class="body"><div class="name">${esc(shareName(r))}</div><div class="meta" data-stats="${esc(r.sid)}">${shareMeta(r)}</div></div>
             <button class="alt" data-act="share-open" data-sid="${esc(r.sid)}">Link</button><button class="alt" data-act="unshare" data-key="${esc(key)}">Delete</button></div>`)
-      return `<div class="section"><h2>Links</h2>${rows.join("") || `<div class="row"><div class="meta">None yet · share from Search or a preview</div></div>`}</div>
-        <div class="section"><h2>Follow a link</h2><div class="row"><input id="sh-follow" placeholder="Paste a link to follow" /><input id="sh-follow-pw" type="password" autocomplete="off" placeholder="Password" style="flex:0 0 110px" /><button class="go" data-act="follow-go">Follow</button></div></div>`
+      return `${rows.join("") || `<div class="row"><div class="meta">None yet · share from Search or a preview</div></div>`}
+        <div class="row"><input id="sh-follow" placeholder="Paste a link to follow" /><input id="sh-follow-pw" type="password" autocomplete="off" placeholder="Password" /><button class="go" data-act="follow-go">Follow</button></div>`
     },
+    open() { shareStats = new Map() },
     fill(main) { fillShareStats(main) },
   },
-  // Every device that wrote, by its name; the passkeys, and the codes hanging off them (quick unlock, `past login`);
-  // the ways in (`acts`, rows the search finds too). `creds` comes from the authorizer on entry; the devices are the journal's.
+  // Every device that wrote, by its name, with the passkey it holds — revoked together with its quick-unlock code; the
+  // ways in no device stands for (a `past login` code, a passkey nothing wrote with); and how to add one (`acts`, rows
+  // the search finds too). `creds` comes from the authorizer on entry; the devices are the journal's.
   devices: {
     title: "Devices",
     meta: () => { const n = Object.keys(devices).length; return n ? `${n} device${n === 1 ? "" : "s"}` : "Phones, computers, passkeys, codes" },
@@ -712,20 +716,22 @@ const pages = {
       const me = drive.deviceId()
       const files = {}
       for (const e of Object.values(owned)) if (e.by) files[e.by] = (files[e.by] || 0) + 1
+      const held = new Set(Object.values(devices).map((d) => d.cred)) // the passkeys a device row stands for
       const labelOf = (id) => creds?.find((c) => c.id === id)?.label
+      const revoke = (id) => id && id !== drive.credId() ? `<button class="alt" data-act="cred-revoke" data-id="${esc(id)}">Revoke</button>` : ""
+      const row = (name, meta, ...buttons) => `<div class="row"><div class="body"><div class="name">${esc(name)}</div><div class="meta">${esc(meta)}</div></div>${buttons.join("")}</div>`
       const rows = Object.entries(devices).sort((a, b) => b[1].seen - a[1].seen).map(([id, d]) => {
-        const meta = [d.name ? d.model : "", id === me ? "this device" : "", `${files[id] || 0} files`, d.seen ? pastLabel(d.seen) : "", d.cred && labelOf(d.cred) ? `passkey ${labelOf(d.cred)}` : ""].filter(Boolean).join(" · ")
-        return `<div class="row"><div class="body"><div class="name">${esc(deviceName(id))}</div><div class="meta">${esc(meta)}</div></div><button class="alt" data-act="device-rename" data-id="${esc(id)}">Rename</button></div>`
+        const key = d.cred && labelOf(d.cred) // its passkey, still on the drive; else its quick-unlock code alone (a shell that declined the passkey)
+        const code = !key && creds?.some((c) => c.id === `code:device-${id}`) ? `code:device-${id}` : ""
+        return row(deviceName(id), [d.name ? d.model : "", id === me ? "this device" : "", `${files[id] || 0} files`, d.seen ? pastLabel(d.seen) : "", key ? `passkey ${key}` : code ? "quick unlock" : ""].filter(Boolean).join(" · "), `<button class="alt" data-act="device-rename" data-id="${esc(id)}">Rename</button>`, revoke(key ? d.cred : code))
       })
-      // A quick-unlock code is named after its device id: show the device's name instead.
-      const codeName = (c) => { const dev = c.label.match(/^device-([0-9a-f]{32})$/)?.[1]; return dev ? `${deviceName(dev)} · quick unlock` : c.label }
-      const credRow = (c) => `<div class="row"><div class="body"><div class="name">${esc(c.passkey ? c.label : codeName(c))}</div><div class="meta">${esc([pastLabel(c.at), c.for ? `via ${labelOf(c.for) ?? "a passkey"}` : ""].filter(Boolean).join(" · "))}</div></div>${c.id === drive.credId() ? "" : `<button class="alt" data-act="cred-revoke" data-id="${esc(c.id)}">Revoke</button>`}</div>`
-      const loading = `<div class="row"><div class="meta">Loading…</div></div>`
-      const actRow = (r) => `<div class="row"><div class="body"><div class="name">${esc(r.name)}</div><div class="meta">${esc(r.meta)}</div></div><button class="alt" data-act="${r.act}">${r.label}</button></div>`
-      return `<div class="section"><h2>Devices</h2>${rows.join("") || `<div class="row"><div class="meta">Nothing yet</div></div>`}</div>
-        <div class="section"><h2>Add</h2>${pages.devices.acts().map(actRow).join("")}</div>
-        <div class="section"><h2>Passkeys</h2>${creds ? creds.filter((c) => c.passkey).map(credRow).join("") : loading}</div>
-        <div class="section"><h2>Codes</h2>${creds ? creds.filter((c) => !c.passkey).map(credRow).join("") || `<div class="row"><div class="meta">None.</div></div>` : loading}</div>`
+      // A quick-unlock code goes with its passkey and the recovery code has its row under Add: neither is listed; the
+      // codes of devices gone from the journal stand as one row.
+      const gone = goneCodes()
+      const stray = (creds ?? []).filter((c) => c.passkey ? !held.has(c.id) : c.label.startsWith("cli-"))
+      const strayRows = stray.map((c) => row(c.passkey ? c.label : c.label.slice(4), [c.passkey ? "passkey" : "past login", pastLabel(c.at), c.for ? `via ${labelOf(c.for) ?? "a passkey"}` : ""].filter(Boolean).join(" · "), revoke(c.id)))
+      const goneRow = gone.length ? row("Gone devices", `${gone.length} quick-unlock code${gone.length === 1 ? "" : "s"} · last ${pastLabel(Math.max(...gone.map((c) => c.at)))}`, `<button class="alt" data-act="cred-revoke-gone">Revoke all</button>`) : ""
+      return [...rows, ...strayRows, goneRow].join("") + panels.devices.acts().map((r) => row(r.name, r.meta, `<button class="alt" data-act="${r.act}">${r.label}</button>`)).join("")
     },
     fill() { if (!creds) fillCreds() },
   },
@@ -733,7 +739,7 @@ const pages = {
 let creds = null // GET /creds as of the last visit to Devices: { id, label, at, passkey, for? }
 async function fillCreds() {
   try { creds = await drive.creds() } catch (e) { creds = []; alert(e.message) }
-  if (state.path === "/devices") { painted.app = ""; render() }
+  if (state.path === "/access") { painted.app = ""; render() }
 }
 async function doRenameDevice(id) {
   const d = devices[id] ?? {}
@@ -753,20 +759,39 @@ async function doRevokeCred(id) {
   state.creds = creds.filter((c) => c.passkey).length
   painted.app = ""; render()
 }
+// The quick-unlock codes of devices the journal does not list (a shell provisioned one — nativeProvision — and its
+// meta row never landed), with no passkey to go with (`for` empty: unlocked by code, not passkey): nothing else revokes
+// them. Never this session's: this device is journaled on every open (ensureDevice).
+const goneCodes = () => (creds ?? []).filter((c) => !c.passkey && c.label.startsWith("device-") && !devices[c.label.slice(7)] && !(c.for && creds.some((k) => k.id === c.for)))
+async function doRevokeGone() {
+  const ids = goneCodes().map((c) => c.id)
+  if (!confirm(`Revoke ${ids.length} quick-unlock code${ids.length === 1 ? "" : "s"} of devices this drive no longer lists?`)) return
+  const failed = []
+  for (const id of ids) await drive.revoke(id).catch((e) => failed.push(e?.message || String(e)))
+  creds = await drive.creds()
+  painted.app = ""; render()
+  if (failed.length) alert(`${failed.length} not revoked: ${failed[0]}`)
+}
 
 export function pastLabel(at) {
   return new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
 }
 
-// Access trace per link, from the authorizer: visits (opens), devices, last seen.
+// Access trace per link, from the authorizer: visits (opens), devices, last seen. Read once per visit to Access (the
+// screen repaints as creds and members land): `open` clears, repaints reuse.
+let shareStats = new Map() // sid → the line, or the error
 async function fillShareStats(root) {
   for (const el of root.querySelectorAll("[data-stats]")) {
-    try {
-      const st = await drive.api(`/share?id=${el.dataset.stats}`)
-      if (!el.isConnected) return
-      const devices = st.uses ? `${st.used} of ${st.uses} device${st.uses === 1 ? "" : "s"}` : `${st.devices} device${st.devices === 1 ? "" : "s"}`
-      el.textContent = `${el.textContent} · ${st.visits} visit${st.visits === 1 ? "" : "s"} · ${devices}${st.last ? ` · ${ago(st.last)}` : ""}`
-    } catch (e) { if (el.isConnected) el.textContent = e.status === 404 ? "missing on the authorizer" : el.textContent }
+    const sid = el.dataset.stats
+    if (!shareStats.has(sid)) {
+      try {
+        const st = await drive.api(`/share?id=${sid}`)
+        const devices = st.uses ? `${st.used} of ${st.uses} device${st.uses === 1 ? "" : "s"}` : `${st.devices} device${st.devices === 1 ? "" : "s"}`
+        shareStats.set(sid, ` · ${st.visits} visit${st.visits === 1 ? "" : "s"} · ${devices}${st.last ? ` · ${ago(st.last)}` : ""}`)
+      } catch (e) { shareStats.set(sid, e.status === 404 ? "missing on the authorizer" : "") }
+    }
+    const s = shareStats.get(sid)
+    if (el.isConnected) { if (s.startsWith(" · ")) el.textContent += s; else if (s) el.textContent = s }
   }
 }
 
@@ -784,7 +809,7 @@ async function doUnshare(key) {
   const s = shares[key]
   try {
     if (s.op === "follow") await drive.journal({ op: "unfollow", sid: s.sid })
-    else await drive.unshare(s.sid)
+    else await drive.unshare(s.sid, s.parts)
     applyRec(owned, { op: s.op === "follow" ? "unfollow" : "unshare", sid: s.sid })
     await mountFollows()
     painted.app = ""; render()
@@ -851,7 +876,7 @@ new PerformanceObserver((l) => {
 
 let driveVersion = null // journal keys sort by time; set by boot()
 export let tombstones = {} // path → deleted-at ms, replayed from the journal; mirrors skip resurrecting these
-let shares = {} // sid → share | follow record, replayed from the journal
+export let shares = {} // sid → share | follow record, replayed from the journal
 export let devices = {} // device id → { model, cred?, name?, seen }, replayed from the journal; `by` on entries points here
 export let trash = {} // id → deleted entry + at, replayed from the journal; painted under /Trash
 let maintAt = "" // day of the last snapshot + retention pass (in .index)
@@ -1496,7 +1521,7 @@ apps.files = {
     }).join("")
   },
   escape() { if (state.sel) dispatch({ type: "sel", id: "" }) },
-  pages: () => pages, // the drive's own: Shares, Devices
+  panels: () => panels, // the drive's own: Shares, Devices
 }
 
 // Apps live in apps/*.js: each imports this module's exports and registers; index.html lists them. Nothing below
@@ -1655,6 +1680,7 @@ function onAct(t) {
   if (act === "unshare") { doUnshare(t.dataset.key); return }
   if (act === "device-rename") { doRenameDevice(t.dataset.id).catch((e) => alert(e.message)); return }
   if (act === "cred-revoke") { doRevokeCred(t.dataset.id).catch((e) => alert(e.message)); return }
+  if (act === "cred-revoke-gone") { doRevokeGone().catch((e) => alert(e.message)); return }
   if (act === "follow-go") { const url = document.getElementById("sh-follow").value; if (url) doFollow(url, document.getElementById("sh-follow-pw").value); return }
   if (act === "go-path") { dispatch({ type: "go", app: "files", path: t.dataset.path }); return }
   if (act === "link-pw") {
@@ -1780,7 +1806,7 @@ void start()
 // Offline shell (sw.js): once installed, the page and its modules come from the device, one snapshot of one deploy.
 // Resolves under <base>, one worker per account. The iOS shell lists past.app as app-bound (WKAppBoundDomains), so it
 // has one too. `version` is the deploy this page runs (the snapshot's version.json); `update` asks the network for
-// the current one — at launch, hourly, from Settings — and on a newer deploy has the worker take a new snapshot,
+// the current one — at launch, hourly, from Settings › Debug — and on a newer deploy has the worker take a new snapshot,
 // then reloads on it: at once at launch or when asked, else the next time the page goes out of sight.
 export let version = null // { v, at } of the snapshot this page runs, once read
 let reloadWhenHidden = false

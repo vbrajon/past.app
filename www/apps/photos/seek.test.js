@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { DIM, VECS, floatScores, floatScoresMulti, normTxt, packIndex, packText, quantize8, rrfTopk, similarScores, textRanks, topk, unpackIndex, unpackText } from "./seek.js"
+import { drive } from "../../drive.js"
+import { DIM, VECS, floatScores, floatScoresMulti, normTxt, packIndex, packText, quantize8, rrfTopk, seek, similarScores, textRanks, topk, unpackIndex, unpackText } from "./seek.js"
 
 // Deterministic pseudo-random vectors (LCG), roughly zero-centered like embeddings.
 function lcg(seed) {
@@ -140,4 +141,45 @@ test("rrfTopk: no ranks preserves vector order; a text hit lifts a deep photo", 
   // relative order of non-hit photos is untouched
   const rest = rrfTopk(scores, new Map([[90, 1]]), 10).filter((p) => p !== 90)
   expect(rest).toEqual([...rest].sort((a, b) => a - b))
+})
+
+// A give link carries the search index of what it gives: only those ids, from every index (photos, film moments, read
+// text), as the giver's chunks and compactions hold them. The taker writes them as chunks of its own drive, sealed
+// under its key, that its next load folds in like any device's; a part no index knows is not read.
+test("give/take: the given ids' rows reach the taker's drive as its own chunks", async () => {
+  const saved = { xfer: drive.xfer, ls: drive.ls, url: drive.url, mk: drive.mk }
+  const box = new Map()
+  let home = "ann"
+  drive.xfer = async (method, path, body) => {
+    if (method === "PUT") { box.set(home + path, new Uint8Array(await new Response(body).arrayBuffer())); return { ok: true, status: 201 } }
+    const b = box.get(home + path)
+    return b ? { ok: true, status: 200, arrayBuffer: async () => b.slice().buffer } : { ok: false, status: 404 }
+  }
+  drive.ls = async (prefix) => [...box.keys()].filter((k) => k.startsWith(`${home}${prefix}/`)).map((k) => ({ path: k.slice(home.length) }))
+  drive.url = async (_method, path) => path
+  const gz = async (bytes) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer())
+  const gunz = async (bytes) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer())
+  try {
+    drive.mk = crypto.getRandomValues(new Uint8Array(32))
+    const [p1, p2, p3] = ["1", "2", "3"].map((c) => c.repeat(32))
+    const g = [photoGroup(1), photoGroup(2), photoGroup(3)]
+    await drive.put("/.seek", await gz(packIndex({ version: "1-aaaaaa", ids: [p1, p2], rows: [...g[0].rows, ...g[1].rows], scales: [...g[0].scales, ...g[1].scales] })))
+    await drive.put("/s/2-bbbbbb", await gz(packIndex({ ids: [p3], rows: g[2].rows, scales: g[2].scales })))
+    const f = [photoGroup(4).rows[0], photoGroup(5).rows[0], photoGroup(6).rows[0]]
+    await drive.put("/f/1-cccccc", await gz(packIndex({ ids: [`${p1}#0`, `${p1}#1`, `${p2}#0`], rows: f, scales: [1, 2, 3] })))
+    await drive.put("/ocr/1-dddddd", await gz(packText({ ids: [p1, p2, p3], txt: ["carte vitale", "ticket", ""] })))
+    const parts = {}
+    await seek.give(async (name, bytes) => { parts[name] = bytes }, [p1, p3])
+
+    home = "bob"
+    const bob = crypto.getRandomValues(new Uint8Array(32))
+    drive.mk = bob
+    await seek.take({ link: { parts: [...Object.keys(parts), "x"] }, part: async (name) => parts[name] ?? gz(new TextEncoder().encode("{}")) })
+    const read = async (dir, unpack) => Promise.all([...box.keys()].filter((k) => k.startsWith(`bob/${dir}/`)).map(async (k) => unpack(await gunz(await drive.get(k.slice(3))))))
+    const [s] = await read("s", (b) => unpackIndex(b))
+    const [fr] = await read("f", (b) => unpackIndex(b, 1))
+    const [ocr] = await read("ocr", unpackText)
+    expect([Object.keys(parts).sort(), s.ids, fr.ids, fr.scales, ocr.ids, ocr.txt, [...box.keys()].filter((k) => k.startsWith("bob/")).length]).toEqual([["f", "ocr", "s"], [p1, p3], [`${p1}#0`, `${p1}#1`], [1, 2], [p1, p3], ["carte vitale", ""], 3])
+    expect(s.rows.map((r) => [...r])).toEqual([...g[0].rows, ...g[2].rows].map((r) => [...r]))
+  } finally { Object.assign(drive, saved) }
 })

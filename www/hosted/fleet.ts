@@ -2,7 +2,9 @@
 // we verify (team certs, our AUD); behind it, a person sees the boxes and sub-accounts
 // (Hetzner API, HETZNER_TOKEN), each account's bytes (its own DO), and may create,
 // re-key or remove an account. A sub-account password is born here and goes to the DO;
-// nobody else ever holds it, `reset` mints another. No main-account credential lives here.
+// nobody else ever holds it, `reset` mints another — so HETZNER_TOKEN can open any home
+// already. The main-account password (`BOX_MAIN`) is not used here: only take.ts holds it, to
+// move a given file from one home to another on the same box without copying its bytes.
 import { handleOf, type Env } from "./account"
 import html from "./fleet.html"
 
@@ -137,8 +139,8 @@ async function view(env: FleetEnv, hz: Hetzner, fresh: boolean): Promise<Respons
   return Response.json({ boxes, accounts, at: Date.now() })
 }
 
-// The account named by `/api/accounts/<h>`: its sub-account, found by name = home on some box.
-async function locate(hz: Hetzner, handle: string): Promise<{ box: StorageBoxJson; sub: SubaccountJson }> {
+// The account named by `/api/accounts/<h>` (or paying for a `/join`): its sub-account, found by name = home on some box.
+export async function locate(hz: Hetzner, handle: string): Promise<{ box: StorageBoxJson; sub: SubaccountJson }> {
   for (const box of await hz.boxes()) {
     const sub = (await hz.subaccounts(box.id)).find((s) => s.name === handle && s.home_directory === handle)
     if (sub) return { box, sub }
