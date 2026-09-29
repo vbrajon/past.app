@@ -30,15 +30,15 @@ function mockStore() {
   return store
 }
 
-function makeTakeoutZip(files) {
+function makeTakeoutZip(files, name = "takeout.zip") {
   const dir = mkdtempSync(join(tmpdir(), "takeout-"))
   for (const [rel, bytes] of Object.entries(files)) {
     mkdirSync(join(dir, rel, ".."), { recursive: true })
     writeFileSync(join(dir, rel), bytes)
   }
-  const proc = Bun.spawnSync(["zip", "-r", "-q", "takeout.zip", "Takeout"], { cwd: dir })
+  const proc = Bun.spawnSync(["zip", "-r", "-q", name, "Takeout"], { cwd: dir })
   if (proc.exitCode !== 0) throw new Error(proc.stderr.toString())
-  return Bun.file(join(dir, "takeout.zip"))
+  return Bun.file(join(dir, name))
 }
 
 // Minimal zip64 archive (stored entry, 0xffffffff placeholders + extras + zip64
@@ -182,8 +182,73 @@ test("sidecar fields: caption, star, people, origin on the photo and its albums;
   const first = await mineBundles(drive, entries)
   expect(first.bundles).toBe(1)
   for (const e of Object.values(entries)) if (e.path.startsWith("/photos/") || e.path.startsWith("/Albums/")) expect({ ...pick(e), fav: e.fav }).toEqual({ ...want, fav: false })
-  expect(Object.values(entries).find((e) => e.path.startsWith("/takeout/sidecars/")).mined).toBe(1)
   expect((await mineBundles(drive, entries)).bundles).toBe(0) // already mined: not read, not written
+})
+
+// Google splits an export's folder across its zips: a sidecar in one part, its photo in the next. The backfill reads
+// every part's listing, so the photo still gets what its sidecar says.
+test("sidecar fields backfill across parts: the sidecar in one zip, its photo in another", async () => {
+  mockStore()
+  const a = crypto.getRandomValues(new Uint8Array(3000))
+  const side = JSON.stringify({ photoTakenTime: { timestamp: String(Date.UTC(2023, 5, 1) / 1000) }, googlePhotosOrigin: { fromPartnerSharing: {} }, title: "a.jpg" })
+  const one = makeTakeoutZip({ "Takeout/Google Photos/Photos from 2023/a.jpg.supplemental-metadata.json": side }, "takeout-1-001.zip")
+  const two = makeTakeoutZip({ "Takeout/Google Photos/Photos from 2023/a.jpg": a }, "takeout-1-002.zip")
+  await importTakeout(drive, await planTakeout(drive, [one, two]))
+  const { entries } = await replay()
+  const photo = Object.values(entries).find((e) => e.path === "/photos/2023/a.jpg")
+  delete photo.from // a drive imported before the records kept the origin
+  expect(await mineBundles(drive, entries)).toEqual({ bundles: 2, photos: 1, fields: 1 })
+  expect(photo.from).toBe("partner")
+})
+
+// Google gives no sidecar to the motion half of a Live Photo nor to an edited copy: each borrows its original's — when,
+// the caption, the star, who is in it, where it came from — but not its title, the original's name. A file with a
+// sidecar of its own keeps it. A drive imported before they borrowed gets the same from its bundle; the shells are
+// handed the original's sidecar.
+test("a live-photo video and an edited copy borrow their original's sidecar, not its title", async () => {
+  mockStore()
+  const bytes = (n) => crypto.getRandomValues(new Uint8Array(n))
+  const t = Date.UTC(2023, 5, 1)
+  const side = (title) => JSON.stringify({ photoTakenTime: { timestamp: String(t / 1000) }, description: "at the market", favorited: true, googlePhotosOrigin: { fromPartnerSharing: {} }, people: [{ name: "Hana" }], title })
+  const dir = "Takeout/Google Photos/Photos from 2023/"
+  const zip = makeTakeoutZip({
+    [`${dir}IMG_1234.HEIC`]: bytes(3000),
+    [`${dir}IMG_1234.HEIC.supplemental-metadata.json`]: side("IMG_1234.HEIC"),
+    [`${dir}IMG_1234.MP4`]: bytes(5000),
+    [`${dir}DSC_0002(1).jpg`]: bytes(3100),
+    [`${dir}DSC_0002.jpg(1).json`]: side("DSC_0002.jpg"),
+    [`${dir}DSC_0002-edited(1).jpg`]: bytes(3200),
+    [`${dir}IMG_5678.JPG`]: bytes(3300),
+    [`${dir}IMG_5678.JPG.json`]: side("IMG_5678.JPG"),
+    [`${dir}IMG_5678.MOV`]: bytes(5100),
+    [`${dir}IMG_5678.MOV.json`]: JSON.stringify({ photoTakenTime: { timestamp: String(Date.UTC(2023, 6, 1) / 1000) }, googlePhotosOrigin: { mobileUpload: {} }, title: "clip.mov" }),
+  })
+  const plan = await planTakeout(drive, [zip])
+  const { uploads } = await nativePlan(drive, plan, plan.items)
+  expect(Object.fromEntries(uploads.map((u) => [u.path, u.sidecar?.name.slice(dir.length)]))).toEqual({
+    "/photos/2023/IMG_1234.HEIC": "IMG_1234.HEIC.supplemental-metadata.json",
+    "/photos/2023/IMG_1234.MP4": "IMG_1234.HEIC.supplemental-metadata.json",
+    "/photos/2023/DSC_0002(1).jpg": "DSC_0002.jpg(1).json",
+    "/photos/2023/DSC_0002-edited(1).jpg": "DSC_0002.jpg(1).json",
+    "/photos/2023/IMG_5678.JPG": "IMG_5678.JPG.json",
+    "/photos/2023/IMG_5678.MOV": "IMG_5678.MOV.json",
+  })
+  await importTakeout(drive, plan)
+  const pick = (e) => ({ t: e.t, desc: e.desc, fav: e.fav, from: e.from, people: e.people, title: e.title })
+  const lent = { t, desc: "at the market", fav: true, from: "partner", people: ["Hana"], title: undefined }
+  const { byPath, entries } = await replay()
+  expect(pick(byPath["/photos/2023/IMG_1234.MP4"])).toEqual(lent)
+  expect(pick(byPath["/photos/2023/DSC_0002-edited(1).jpg"])).toEqual(lent)
+  expect(pick(byPath["/photos/2023/DSC_0002(1).jpg"])).toEqual({ ...lent, title: "DSC_0002.jpg" })
+  const clip = { t: Date.UTC(2023, 6, 1), desc: undefined, fav: undefined, from: "phone", people: undefined, title: "clip.mov" }
+  expect(pick(byPath["/photos/2023/IMG_5678.MOV"])).toEqual(clip)
+
+  // As an import before borrowing left them: nothing from the sidecar. Mining fills all but when and where.
+  const bare = Object.values(entries).filter((e) => ["/photos/2023/IMG_1234.MP4", "/photos/2023/DSC_0002-edited(1).jpg"].includes(e.path))
+  for (const e of bare) { delete e.t; delete e.desc; delete e.fav; delete e.from; delete e.people }
+  expect(await mineBundles(drive, entries)).toEqual({ bundles: 1, photos: 2, fields: 8 })
+  for (const e of bare) expect(pick(e)).toEqual({ ...lent, t: undefined })
+  expect(pick(Object.values(entries).find((e) => e.path === "/photos/2023/IMG_5678.MOV"))).toEqual(clip) // its own sidecar said no more
 })
 
 async function replay() {

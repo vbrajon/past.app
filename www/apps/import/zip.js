@@ -104,6 +104,16 @@ export function sidecarOf(name) {
   if (!base.includes(".")) return null
   return n ? base.replace(/(\.[^.]+)$/, `${n}$1`) : base
 }
+// A media file Google gave no sidecar borrows its original's, in its own directory: an edited copy (`x-edited.jpg`,
+// `x-edited(1).jpg` for `x(1).jpg`, the suffix in the export's language) the unedited name's, else the motion half of a
+// Live Photo (`x.MP4`, `x.MOV`) its still's (`x.HEIC`, `x.jpg`…). Who took it, who is in it, where it came from are
+// the original's; its `title` is not — that is the original's name.
+const EDITED = /-(?:edited|edytowane|bearbeitet|bewerkt|編集済み|modificato|modifié|ha editado|editat)(\(\d+\))?(\.[^./]+)$/i
+const STILLS = ["heic", "heif", "jpg", "jpeg"].flatMap((x) => [`.${x}`, `.${x.toUpperCase()}`])
+function originalsOf(name) {
+  const plain = name.replace(EDITED, "$1$2")
+  return [...(plain === name ? [] : [plain]), ...(/\.(mp4|mov)$/i.test(plain) ? STILLS.map((x) => plain.replace(/\.[^.]+$/, x)) : [])]
+}
 // What a sidecar says about its photo, kept on the record: when and where it was taken (the gallery's order and
 // place), the caption, the star, who is in it, where it came from — a partner's sharing, a phone, the web — and the
 // name Google gave it when the file's differs. Only what is there: a record stays small.
@@ -124,8 +134,8 @@ function metaOf(j, name) {
   if (typeof j.title === "string" && j.title && j.title !== name) out.title = j.title
   return out
 }
-async function sidecarMeta(blob, e, name) {
-  try { return metaOf(JSON.parse(await zipText(blob, e)), name) } catch { return {} }
+async function sidecarMeta({ blob, e, borrowed }, name) {
+  try { const m = metaOf(JSON.parse(await zipText(blob, e)), name); if (borrowed) delete m.title; return m } catch { return {} }
 }
 
 // ---- DRV1 seal from a stream, then PUT. In a browser the sealed 64 KiB chunks become Blob parts (big Blobs spill
@@ -204,11 +214,16 @@ export async function planTakeout(drv, blobs) {
     }
     bundles.push({ blob, listed, jsons, path: `/takeout/sidecars/${blob.name?.split("/").pop() ?? `takeout-${blob.size}.zip`}.jsonl` })
   }
-  const sidecar = ({ key }) => sidecars.get(key) ?? truncated.find(([k]) => key.startsWith(k))?.[1]
+  const own = (key) => sidecars.get(key) ?? truncated.find(([k]) => key.startsWith(k))?.[1]
+  const sidecar = ({ key }) => {
+    if (own(key)) return own(key)
+    const dir = key.slice(0, key.lastIndexOf("/") + 1), lent = originalsOf(key.slice(dir.length)).map((n) => own(dir + n)).find(Boolean)
+    return lent && { ...lent, borrowed: true }
+  }
   for (const a of albums) {
     if (!photos.has(a.src)) { // album-only: this copy is the year entry
       const s = sidecar(a)
-      a.meta = s ? await sidecarMeta(s.blob, s.e, a.name) : {}
+      a.meta = s ? await sidecarMeta(s, a.name) : {}
       a.path = `/photos/${new Date(a.meta.t || a.e.mtime).getFullYear()}/${a.name}`
       plan.push(a)
       photos.set(a.src, a)
@@ -278,44 +293,72 @@ export async function putBundles(drv, plan, onBundle = () => {}) {
 
 // ---- bundles, read back: what an earlier import kept raw, written onto the photos ----
 // A drive imported before the records carried captions, stars, people and origin holds all of it in
-// `/takeout/sidecars/<part>.jsonl`. Each sidecar names its media by file name and size; the plan's own index names
-// the photo that landed, and every entry of that photo (its year, its albums) gets the fields it lacks. An explicit
-// `fav: false` — the user unstarred it in the app — is not a lack, and is left. A second run writes nothing.
-const MINE_AT = 1 // bump when a new field is kept: bundles already mined are read again, and only they
+// `/takeout/sidecars/<part>.jsonl`. Each sidecar names its media by file name and size — in its own part or another
+// one: Google splits an export's folder across its zips, and a sidecar's photo is as often in the next part as in its
+// own. The listing is every part's, then; the plan's own index names the photo that landed, and every entry of that
+// photo (its year, its albums) gets the fields it lacks — and so does every file of that directory, in any part, that
+// has no sidecar and borrows this one (originalsOf), but the title. An explicit `fav: false` — the user unstarred it in
+// the app — is not a lack, and is left. A second run writes nothing.
+const MINE_AT = 3 // bump when a new field is kept, or a pass missed some: bundles already mined are read again, and only they
 export async function mineBundles(drv, entries, onProgress = () => {}) {
-  const bundles = Object.values(entries).filter((e) => e.path.startsWith("/takeout/sidecars/") && e.path.endsWith(".jsonl") && e.mined !== MINE_AT)
+  const all = Object.values(entries).filter((e) => e.path.startsWith("/takeout/sidecars/") && e.path.endsWith(".jsonl"))
+  const bundles = all.filter((e) => e.mined !== MINE_AT)
+  if (!bundles.length) return { bundles: 0, photos: 0, fields: 0 }
   for (const [id, e] of Object.entries(entries)) e.id ??= id
   const photos = photoIndex(Object.values(entries))
   const byO = new Map()
   for (const e of Object.values(entries)) if (e.o) (byO.get(e.o) ?? byO.set(e.o, []).get(e.o)).push(e)
   let photosN = 0, fieldsN = 0, m = {}
   const flush = async () => { const rec = m; m = {}; if (Object.keys(rec).length) await drv.journal({ op: "meta", m: rec }) }
-  for (const [i, b] of bundles.entries()) {
+  const files = new Map() // zip dir → [[name, size]], every part's
+  const described = new Set(), cut = [] // dir + base of every part's sidecars; those Google truncated, a prefix of their media's
+  const texts = new Map() // the bundles to mine, read once
+  for (const b of all) {
     const text = new TextDecoder().decode(await drv.get(`/o/${b.o}`))
-    const [head, ...rows] = text.split("\n")
-    const files = new Map() // zip dir → [[name, size]]
-    for (const [n, size] of JSON.parse(head).files ?? []) { if (/\.json$/i.test(n)) continue; const dir = n.slice(0, n.lastIndexOf("/") + 1); (files.get(dir) ?? files.set(dir, []).get(dir)).push([n.slice(dir.length), size]) }
+    if (bundles.includes(b)) texts.set(b, text)
+    for (const [n, size] of JSON.parse(text.split("\n", 1)[0]).files ?? []) {
+      const dir = n.slice(0, n.lastIndexOf("/") + 1), name = n.slice(dir.length)
+      if (!/\.json$/i.test(name)) { (files.get(dir) ?? files.set(dir, []).get(dir)).push([name, size]); continue }
+      const base = sidecarOf(name)
+      if (base) { described.add(dir + base); if (base.length >= 46) cut.push(dir + base) }
+    }
+  }
+  // dir + base of a sidecar → the files of its directory that have none and borrow it
+  const covering = (p) => (described.has(p) ? p : cut.find((k) => p.startsWith(k)))
+  const lent = new Map()
+  for (const [dir, ls] of files) for (const [n, size] of ls) {
+    const originals = originalsOf(n)
+    const k = originals.length && !covering(dir + n) && originals.map((o) => covering(dir + o)).find(Boolean)
+    if (k) (lent.get(k) ?? lent.set(k, []).get(k)).push([n, size])
+  }
+  for (const [i, b] of bundles.entries()) {
+    const [, ...rows] = texts.get(b).split("\n")
     for (const line of rows) {
       if (!line) continue
       const { name, json } = JSON.parse(line)
       if (!json || json.raw) continue
       const dir = name.slice(0, name.lastIndexOf("/") + 1), base = sidecarOf(name.slice(dir.length))
       if (!base) continue
-      const media = files.get(dir)?.find(([n]) => n === base || (base.length >= 46 && n.startsWith(base)))
-      const photo = media && photos.get(`${media[0]}:${media[1]}`)
-      if (!photo) continue
-      const patch = metaOf(json, media[0])
+      // Two exports list the same folder: the copy whose name and size a photo on the drive has.
+      const media = files.get(dir)?.find(([n, size]) => (n === base || (base.length >= 46 && n.startsWith(base))) && photos.has(`${n}:${size}`))
+      const patch = metaOf(json, media?.[0])
       delete patch.t; delete patch.ll // when and where were written at import: a second sidecar must not move them
-      let added = false
-      for (const e of byO.get(photo.o) ?? []) {
-        const fresh = Object.fromEntries(Object.entries(patch).filter(([k]) => e[k] === undefined))
-        if (!Object.keys(fresh).length) continue
-        Object.assign(e, fresh)
-        m[e.id] = { ...m[e.id], ...fresh }
-        added = true
-        fieldsN += Object.keys(fresh).length
+      const lends = { ...patch }
+      delete lends.title
+      const targets = (lent.get(dir + base) ?? []).map(([n, size]) => [photos.get(`${n}:${size}`), lends]).filter(([p]) => p)
+      if (media) targets.unshift([photos.get(`${media[0]}:${media[1]}`), patch])
+      for (const [photo, fields] of targets) {
+        let added = false
+        for (const e of byO.get(photo.o) ?? []) {
+          const fresh = Object.fromEntries(Object.entries(fields).filter(([k]) => e[k] === undefined))
+          if (!Object.keys(fresh).length) continue
+          Object.assign(e, fresh)
+          m[e.id] = { ...m[e.id], ...fresh }
+          added = true
+          fieldsN += Object.keys(fresh).length
+        }
+        if (added) photosN++
       }
-      if (added) photosN++
       if (Object.keys(m).length >= 256) await flush()
     }
     m[b.id] = { mined: MINE_AT }
@@ -368,7 +411,7 @@ export async function importTakeout(drv, plan, { items = plan.items, parallel = 
       same++
     } else {
       const s = it.meta ? null : it.key && sidecar(it)
-      const meta = it.meta ?? (s ? await sidecarMeta(s.blob, s.e, it.name) : {})
+      const meta = it.meta ?? (s ? await sidecarMeta(s, it.name) : {})
       const id = drv.randId()
       let src = await zipStream(blob, e), th = null
       if (thumb && MEDIA.test(path)) { const [a, b] = src.tee(); src = a; th = thumb(id, path, b).catch(() => null) }
@@ -419,7 +462,8 @@ export async function importTakeout(drv, plan, { items = plan.items, parallel = 
 
 // ---- shells: the plan crosses to the native executor (ios/Drive/Import.swift, android ImportJob.kt) as flat
 // items — zip id, entry name and offsets, destination, the sidecar to read, twin hashes, the entry a new version
-// supersedes. The executor only inflates, seals, PUTs and journals; every rule stayed here. Restores are
+// supersedes. The executor only inflates, seals, PUTs and journals; every rule stayed here. A borrowed sidecar
+// (originalsOf) crosses as is: the shells read `t` and `ll` from it, never a title. Restores are
 // journaled now (zero bytes); album links wait in `links` until their photo is on the drive: `resolveLinks`.
 const entryRef = ({ name, lho, comp, method, size }) => ({ name, lho, comp, method, size })
 export async function nativePlan(drv, plan, items) {
