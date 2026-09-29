@@ -1,5 +1,6 @@
 import BackgroundTasks
 import Foundation
+import ImageIO
 import Photos
 import Security
 
@@ -74,7 +75,8 @@ enum Backup {
                 _ = rand.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 16, $0.baseAddress!) }
                 let oid = rand.map { String(format: "%02x", $0) }.joined()
                 try DriveStore.putFile(ses, path: "/o/\(oid)", file: sealed)
-                let rec = DriveStore.putRec(ses, id: oid, path: path, size: size, h: h, mtime: mtime)
+                var rec = DriveStore.putRec(ses, id: oid, path: path, size: size, h: h, mtime: mtime)
+                rec.merge(fileMeta(name: res.originalFilename, file: raw, asset: asset)) { mine, _ in mine }
                 try DriveStore.journal(ses, mk: mk, rec: rec)
                 var entries = ses["entries"] as? [String: Any] ?? [:]
                 DriveStore.apply(&entries, rec)
@@ -84,5 +86,25 @@ enum Backup {
             } catch { ok = false } // flaky network: skip, next run retries
         }
         return ok
+    }
+
+    /// The page's fileMeta (www/apps/media/embed.js), as iOS reads a still: a screenshot (a PNG, or named so), a camera
+    /// (it wrote its make and model — the camera, the make once), else received; and where Photos says it was taken
+    /// (a place corrected in Photos included). The town and the country are the page's to name (apps/media/places.js).
+    static func fileMeta(name: String, file: URL, asset: PHAsset) -> [String: Any] {
+        guard asset.mediaType == .image, name.range(of: #"\.(jpe?g|hei[cf]|png)$"#, options: [.regularExpression, .caseInsensitive]) != nil else { return [:] }
+        if name.lowercased().hasSuffix(".png") || name.lowercased().hasPrefix("screenshot") { return ["shot": "screenshot"] }
+        let props = CGImageSourceCreateWithURL(file as CFURL, nil).flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) } as? [CFString: Any]
+        let tiff = props?[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+        let make = (tiff?[kCGImagePropertyTIFFMake] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        let model = (tiff?[kCGImagePropertyTIFFModel] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        let first = make.split(separator: " ").first.map { $0.lowercased() } ?? ""
+        let cam = make.isEmpty ? model : model.isEmpty ? make : model.lowercased().hasPrefix(first) ? model : "\(make) \(model)"
+        var out: [String: Any] = ["shot": cam.isEmpty ? "received" : "camera"]
+        if !cam.isEmpty { out["cam"] = cam }
+        if let c = asset.location?.coordinate, c.latitude != 0 || c.longitude != 0 {
+            out["ll"] = [(c.latitude * 1e5).rounded() / 1e5, (c.longitude * 1e5).rounded() / 1e5]
+        }
+        return out
     }
 }

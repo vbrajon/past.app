@@ -8,10 +8,12 @@ import android.content.ComponentName
 import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -37,6 +39,12 @@ class BackupJob : JobService() {
                     .build()
             )
         }
+
+        /** A photo as it was shot: Android zeroes the GPS of a media file it hands over unless the app holds
+         *  ACCESS_MEDIA_LOCATION and asks for the original — the backup would store the picture without where it was
+         *  taken. Without the grant (asked with the photos, never required), the file as Android gives it. */
+        fun original(ctx: Context, uri: Uri): Uri =
+            if (Build.VERSION.SDK_INT >= 29 && ctx.checkSelfPermission(android.Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED) MediaStore.setRequireOriginal(uri) else uri
     }
 
     override fun onStartJob(params: JobParameters): Boolean {
@@ -91,12 +99,14 @@ class BackupJob : JobService() {
         val tmp = File.createTempFile("bk", null, cacheDir)
         val sealed = File.createTempFile("seal", null, cacheDir)
         return try {
-            contentResolver.openInputStream(item)?.use { inn -> FileOutputStream(tmp).use { inn.copyTo(it) } } ?: return false
+            contentResolver.openInputStream(original(this, item))?.use { inn -> FileOutputStream(tmp).use { inn.copyTo(it) } } ?: return false
             val size = tmp.length()
             val h = FileInputStream(tmp).use { inn -> FileOutputStream(sealed).use { out -> DriveCrypto.encrypt(mk, inn, out, size) } }
             val oid = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
             DriveDocumentsProvider.putFile(this, ses, "/o/$oid", sealed)
-            DriveDocumentsProvider.journal(this, ses, DriveDocumentsProvider.putRec(ses, oid, path, size, h, mtime))
+            val rec = DriveDocumentsProvider.putRec(ses, oid, path, size, h, mtime)
+            for ((k, v) in fileMeta(path.substringAfterLast('/'), tmp)) rec.put(k, v)
+            DriveDocumentsProvider.journal(this, ses, rec)
             ses.getJSONObject("entries").put(oid, JSONObject().put("o", oid).put("path", path).put("size", size).put("h", h).put("mtime", mtime))
             DiskSession.save(this, ses) // after every item: crash-resumable
             true
@@ -104,5 +114,26 @@ class BackupJob : JobService() {
             Log.w("BackupJob", "$path: $e")
             false
         } finally { tmp.delete(); sealed.delete() }
+    }
+
+    /** The page's fileMeta (www/apps/media/embed.js), as Android reads a still: a screenshot (a PNG, or named so), a
+     *  camera (it wrote its make and model — the camera, the make once), else received; and where, when the file says. */
+    private fun fileMeta(name: String, file: File): Map<String, Any> {
+        if (!Regex("""\.(jpe?g|hei[cf]|png)$""", RegexOption.IGNORE_CASE).containsMatchIn(name)) return emptyMap()
+        if (name.endsWith(".png", true) || name.startsWith("screenshot", true)) return mapOf("shot" to "screenshot")
+        val x = ExifInterface(file.path)
+        val make = x.getAttribute(ExifInterface.TAG_MAKE)?.trim().orEmpty()
+        val model = x.getAttribute(ExifInterface.TAG_MODEL)?.trim().orEmpty()
+        val cam = when {
+            make.isEmpty() -> model
+            model.isEmpty() -> make
+            model.lowercase().startsWith(make.split(" ")[0].lowercase()) -> model
+            else -> "$make $model"
+        }
+        val out = mutableMapOf<String, Any>("shot" to if (cam.isEmpty()) "received" else "camera")
+        if (cam.isNotEmpty()) out["cam"] = cam
+        val ll = FloatArray(2)
+        if (x.getLatLong(ll) && (ll[0] != 0f || ll[1] != 0f)) out["ll"] = JSONArray().put(Math.round(ll[0] * 1e5) / 1e5).put(Math.round(ll[1] * 1e5) / 1e5)
+        return out
     }
 }

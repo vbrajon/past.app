@@ -93,8 +93,10 @@ class ExplorerActivity : Activity() {
         // Responses = JSON values (the page handler parses).
         @JavascriptInterface
         fun photosList(payload: String, cbId: String) {
-            val perm = if (Build.VERSION.SDK_INT >= 33) arrayOf("android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO")
+            val read = if (Build.VERSION.SDK_INT >= 33) arrayOf("android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO")
             else arrayOf("android.permission.READ_EXTERNAL_STORAGE")
+            // Where each photo was taken comes with it (BackupJob.original): asked beside the photos, never required.
+            val perm = if (Build.VERSION.SDK_INT >= 29) read + "android.permission.ACCESS_MEDIA_LOCATION" else read
             if (perm.any { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }) {
                 pendingList = cbId
                 runOnUiThread { requestPermissions(perm, 3) }
@@ -136,7 +138,7 @@ class ExplorerActivity : Activity() {
                 val uri = mediaUri(o.getString("id"))
                 val offset = o.optLong("offset", 0)
                 val length = o.optInt("length", -1)
-                val bytes = contentResolver.openInputStream(uri)!!.use { inn ->
+                val bytes = contentResolver.openInputStream(BackupJob.original(this@ExplorerActivity, uri))!!.use { inn ->
                     inn.skip(offset)
                     if (length < 0) inn.readBytes() else DriveCrypto.readN(inn, length)
                 }
@@ -407,7 +409,8 @@ class ExplorerActivity : Activity() {
         if (requestCode != 3) return
         val cbId = pendingList ?: return
         pendingList = null
-        if (grantResults.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED }) bridge.listNow(cbId)
+        val photos = permissions.indices.filter { permissions[it] != "android.permission.ACCESS_MEDIA_LOCATION" }
+        if (photos.all { grantResults[it] == android.content.pm.PackageManager.PERMISSION_GRANTED }) bridge.listNow(cbId)
         else bridge.done(cbId, null, "photos access denied")
     }
 
