@@ -297,10 +297,10 @@ body.logo-c { --m1: #ff5e5b; --m2: #ffb400; --m3: #2ec4b6; }
 .frame .home { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); width: 139px; height: 5px; border-radius: 4px; z-index: 7; background: currentColor; opacity: .22; pointer-events: none; }
 .frame.ios { --w: 393px; --h: 852px; border-radius: 57px; box-shadow: 0 0 0 9.6px #000, 0 0 0 14.6px #2c2c2c, 0 0 0 15.2px #555, 0 0 0 16.1px #7e7e7e, 0 0 0 16.5px #2a2a2a, 0 0 1.5px 17px rgba(0,0,0,.14), 0 20px 50px rgba(0,0,0,.3); }
 .frame.ios iframe, .frame.ios .shot { top: 59px; height: calc(100% - 59px); }
-.frame.ios .status { height: 59px; background-image: url(/design/devices/iphone_15_pro/status-dark.png); }
-.frame.android { --w: 412px; --h: 915px; background: none; box-shadow: 0 20px 50px rgba(0,0,0,.3); border-image: url(/design/devices/pixel_8/back.webp) 55 58 58 49 fill / 21px 22.1px 22.1px 18.7px / 21px 22.1px 22.1px 18.7px; }
-.frame.android iframe, .frame.android .shot { background: #000; top: 51.8px; height: calc(100% - 51.8px); mask: url(/design/devices/pixel_8/mask.png) 0 -51.8px / 412px 915px no-repeat; }
-.frame.android .status { height: 51.8px; background-image: url(/design/devices/pixel_8/status-dark.png); mask: url(/design/devices/pixel_8/mask.png) 0 0 / 412px 915px no-repeat; }
+.frame.ios .status { height: 59px; background-image: url(/design/deck/devices/iphone_15_pro/status-dark.png); }
+.frame.android { --w: 412px; --h: 915px; background: none; box-shadow: 0 20px 50px rgba(0,0,0,.3); border-image: url(/design/deck/devices/pixel_8/back.webp) 55 58 58 49 fill / 21px 22.1px 22.1px 18.7px / 21px 22.1px 22.1px 18.7px; }
+.frame.android iframe, .frame.android .shot { background: #000; top: 51.8px; height: calc(100% - 51.8px); mask: url(/design/deck/devices/pixel_8/mask.png) 0 -51.8px / 412px 915px no-repeat; }
+.frame.android .status { height: 51.8px; background-image: url(/design/deck/devices/pixel_8/status-dark.png); mask: url(/design/deck/devices/pixel_8/mask.png) 0 0 / 412px 915px no-repeat; }
 .frame.android .home { width: 108px; height: 4px; }
 .stage-foot { display: flex; flex-direction: column; align-items: flex-start; gap: 24px; }
 /* App step: three stills of the chosen platform side by side, caption under them; the live frame hides */

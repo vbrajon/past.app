@@ -552,6 +552,28 @@ test("authorizer 500 pauses further api calls", async () => {
   }
 })
 
+// A page paints ahead of its unlock (the demo's frame on a ?q= scene): a read goes out with no session, the session
+// lands while it is in flight, and its 401 must not lock the session that just opened. One sent with the session and
+// refused is the session dying.
+test("a 401 locks the session only when the request carried it", async () => {
+  const real = globalThis.fetch
+  drive.origin = ""
+  drive.token = null
+  drive.mk = crypto.getRandomValues(new Uint8Array(32))
+  const denied = () => new Response(JSON.stringify({ error: "session required" }), { status: 401, headers: { "content-type": "application/json" } })
+  globalThis.fetch = async () => { drive.token = "fresh"; return denied() } // the session lands while the read is out
+  try {
+    await expect(drive.api("/ls")).rejects.toMatchObject({ status: 401 })
+    expect([drive.token, !!drive.mk]).toEqual(["fresh", true])
+    globalThis.fetch = async () => denied()
+    await expect(drive.api("/ls")).rejects.toMatchObject({ status: 401 })
+    expect([drive.token, drive.mk]).toEqual([null, null])
+  } finally {
+    globalThis.fetch = real
+    drive.lock()
+  }
+})
+
 test("offline sends nothing; a dead link backs off like a busy authorizer", async () => {
   const real = globalThis.fetch
   const nav = Object.getOwnPropertyDescriptor(globalThis, "navigator")

@@ -6,6 +6,7 @@ const AUDIO = /\.(mp3|m4a|aac|wav|flac|ogg|opus)$/i
 const PDF = /\.pdf$/i
 const TEXT = /\.(txt|md|markdown|json|jsonc|js|mjs|ts|tsx|jsx|css|html|xml|svg|ya?ml|toml|ini|csv|tsv|log|sh|py|rb|go|rs|swift|kt|java|c|h|cc|cpp|hpp)$/i
 const bootCode = new URLSearchParams(location.search).get("code")
+const bootUrl = location.href // the entry URL, as opened: what an update reloads a ?code= page on (unlock strips the code, a scene its query)
 // A ?code= link opens the public demo or a deck scene, never this device's drive: the phone's media stays out of it — the
 // worker refuses its writes, and free-up must never trust its entries against the camera roll.
 export const showcase = !!bootCode
@@ -1865,6 +1866,10 @@ void start()
 // then reloads on it: at once at launch or when asked, else the next time the page goes out of sight.
 export let version = null // { v, at } of the snapshot this page runs, once read
 let reloadWhenHidden = false
+// The page again, on the new snapshot. A ?code= page (the demo, a deck) goes back to its entry URL: reloaded as it
+// stands, it boots on the lock screen, or on the wrong screen. Any other page reloads in place (a share link's key is
+// in its hash: a replace to the same URL would not even navigate).
+const reload = () => (bootCode ? location.replace(bootUrl) : location.reload())
 export async function update(when) {
   const read = (init) => fetch("version.json", init).then((r) => (r.ok ? r.text() : null)).catch(() => null)
   const [running, live] = await Promise.all([read(), read({ cache: "no-store" })])
@@ -1874,14 +1879,14 @@ export async function update(when) {
   const sw = navigator.serviceWorker?.controller
   if (sw) await new Promise((ok) => { const ch = new MessageChannel(); ch.port1.onmessage = ok; sw.postMessage({ type: "precache" }, [ch.port2]) })
   if (when === "hourly" && !document.hidden) { reloadWhenHidden = true; return }
-  location.reload()
+  reload()
 }
 // A framed page (the site's demo, a deck scene) registers no worker of its own, but runs under the one a visit to the
 // account registered: its snapshot goes stale like any other, and the frame is the page that reloads on the new one.
 if (!framed) navigator.serviceWorker?.register("sw.js").catch(() => {})
 update("launch").catch(() => {})
 setInterval(() => update("hourly").catch(() => {}), 3600e3)
-document.addEventListener("visibilitychange", () => { if (document.hidden && reloadWhenHidden) location.reload() })
+document.addEventListener("visibilitychange", () => { if (document.hidden && reloadWhenHidden) reload() })
 // A module script runs while readyState is already "interactive": a microtask here would settle
 // before an app's module registered, and its URL would fall back to Files. DOMContentLoaded is the
 // first moment every deferred module has run.

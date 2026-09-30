@@ -51,7 +51,7 @@ const one = (d, n = d.n ?? 1) => `${d.verb} ${d.name ?? (name(trash[d.id]?.path 
 const line = (b) => b.items.every((x) => x.verb === b.items[0].verb) ? one(b.items[0], count(b.items)) : b.items.length <= 3 ? b.items.map((d) => one(d)).join(" · ") : verbs(b.items)
 
 let days = null // the journal's last JOURNAL_DAYS by day, newest first: { day, label, span, items: keys, lines?: bursts }; read on entry to the screen
-let snaps = [] // the days before those, each from its snapshot (x/<day>, kept RETENTION): { day, label, span, items: [at] } — history is by the day there
+let snaps = [] // the older days, one per snapshot (x/<day>, kept RETENTION): the UTC day it is named by — history is by the day there
 let error = ""
 const open = new Set() // the days unfolded, by their start; kept across visits
 let activityBusy = false
@@ -63,7 +63,7 @@ async function fillActivity() {
     const since = Date.now() - drive.JOURNAL_DAYS * 864e5
     const [journal, snapshots] = await Promise.all([drive.ls("/j", `/j/${since}`), drive.ls("/x")]) // keys start with their ms: the listing starts at the window
     days = byDay(journal.map((o) => o.path.slice(3)).sort(), ms)
-    snaps = byDay(snapshots.map((o) => o.mtime || Date.parse(o.path.slice(3)) + 864e5 - 1).filter((at) => at < since).sort(), (at) => at)
+    snaps = snapshots.map((o) => o.path.slice(3)).filter((d) => Date.parse(d) + 864e5 < since).sort().reverse()
     error = ""
     for (const d of days) if (open.has(d.day)) readDay(d)
   } catch (e) { days = []; snaps = []; error = e.message }
@@ -153,7 +153,7 @@ const dayHTML = (d) => {
   return row + (d.lines.map((b) => `<div class="row sub"><div class="body"><div class="name">${esc(line(b))}</div><div class="meta">${esc([timeSpan(b.at, b.end), b.by && deviceName(b.by)].filter(Boolean).join(" · "))}</div></div>
     <button class="alt" data-act="view-at" data-at="${b.at - 1}">Before</button></div>`).join("") || note("Plumbing only: placeholders, keys."))
 }
-const snapHTML = (d) => `<div class="row"><div class="body"><div class="name">${esc(d.label)}</div><div class="meta">${esc(`As of ${d.span} · the day's snapshot`)}</div></div><button class="alt" data-act="view-at" data-at="${d.items[0]}">View</button></div>`
+const snapHTML = (d) => `<div class="row"><div class="body"><div class="name">${esc(new Date(Date.parse(d) + 432e5).toLocaleDateString(undefined, { dateStyle: "medium" }))}</div><div class="meta">The day's snapshot</div></div><button class="alt" data-act="view-at" data-at="${Date.parse(d) + 864e5 - 1}">View</button></div>`
 const activityPanel = {
   title: "Activity",
   wrap: true, // a day's meta beside two buttons: the verbs may take two lines

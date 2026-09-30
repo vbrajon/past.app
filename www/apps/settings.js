@@ -137,7 +137,7 @@ function rowSections() {
     { title: "Drive", rows: [{ name: location.host + BASE, meta: driveLine(owned), act: "logout", label: "Log out" }] },
     { title: "Backup", rows: [] },
     { title: "Photos", rows: [] },
-    { title: "Trash", rows: [trashed ? { name: `${trashed} item${trashed === 1 ? "" : "s"}`, meta: "Gone for good after 30 days · emptying resets the history too", act: "empty-trash", label: "Empty trash" } : { name: "Empty", meta: "Deleted files wait here for 30 days" }] },
+    { title: "Trash", rows: [trashed ? { name: `${trashed} item${trashed === 1 ? "" : "s"}`, meta: "Gone after 30 days · emptying resets the history", act: "empty-trash", label: "Empty trash" } : { name: "Empty", meta: "Deleted files wait here for 30 days" }] },
   ]
   for (const s of contributions("settings").flat()) {
     const at = sections.find((x) => x.title === s.title)

@@ -172,6 +172,7 @@ export const drive = {
     if (!fresh && this.paused()) throw Object.assign(new Error("offline"), { status: 503 })
     if (this._remint && !fresh) await abortable(this._remint.catch(() => {}), opts.signal) // share the re-mint, not its cancellation
     const auth = this.token ? `Bearer ${this.token}` : this.link ? `Share ${this.link.sid}` : null
+    const opened = !!(this.token || this._remint) // as the request goes out: a 401 to one sent before the session was in (a page painting ahead of its unlock) is not the session dying
     const headers = { ...(auth ? { authorization: auth } : {}), ...(typeof opts.body === "string" ? { "content-type": "application/json" } : {}) }
     let r
     // A busy box behind the worker answers 503 for a moment (a listing, a signature): a read is asked once more
@@ -187,7 +188,7 @@ export const drive = {
     if (r.ok) this._pauseMs = 0
     else if (r.status === 429 || r.status === 500 || r.status === 503) this._backoff()
     if (!r.ok) {
-      if (r.status === 401 && (this.token || this._remint)) {
+      if (r.status === 401 && opened) {
         // Shell: the hour token expired. The device code re-mints one silently, as the File Provider does; the
         // user met Face ID once at launch, not once an hour. A revoked code falls through to the lock.
         if (this._deviceCode && !fresh) {
@@ -1129,16 +1130,17 @@ export const drive = {
     await this.snapshot(st, version, true)
     const keep = `/x/${today()}`
     await each((await this.ls("/x")).map((o) => o.path).filter((p) => p !== keep), (p) => this.rm(p))
-    await this.fold(version)
+    while (await this.fold(version)); // every pass takes 20000: a big import leaves more
   },
-  // Records up to `version` go: the snapshot at it holds them. The fold leaves its mark as a record of its own, first —
-  // a device whose cache is behind it has lost records it never saw, and reads .index instead (loadDrive); one that
-  // lists between the mark and the deletes reads the index too, and loses nothing.
+  // Records up to `version` go, 20000 a pass (says whether it found any): the snapshot at it holds them. The fold
+  // leaves its mark as a record of its own, first — a device whose cache is behind it has lost records it never saw,
+  // and reads .index instead (loadDrive); one that lists between the mark and the deletes reads the index too.
   async fold(version) {
     const folded = (await this.ls("/j")).map((o) => o.path.slice(3)).filter((k) => k <= version).sort().slice(0, 20000)
-    if (!folded.length) return
+    if (!folded.length) return false
     await this.journal({ op: "meta", fold: version })
     await each(folded, (k) => this.rm(`/j/${k}`))
+    return true
   },
   // Retention, once a day, all idempotent (two devices may race, deletes are 404-safe):
   //   snapshots  x/<day> older than RETENTION go — except the newest, history must stay anchored

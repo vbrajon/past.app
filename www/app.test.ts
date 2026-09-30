@@ -6,7 +6,7 @@
 // link) is signup.test.ts; from the claim on, hosted and self-host share this path. Needs a Chromium in /Applications
 // (or CHROME=<binary>); skipped otherwise.
 import { afterAll, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -81,7 +81,7 @@ async function browser() {
     for (const m of ["Page.enable", "Runtime.enable", "WebAuthn.enable", "Network.enable"]) await send(m, {}, sessionId)
     await send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true } }, sessionId)
     if (!apps) { await send("Network.setBypassServiceWorker", { bypass: true }, sessionId); await send("Fetch.enable", { patterns: [{ urlPattern: "*/apps/*" }] }, sessionId) }
-    const ev = async <T>(expression: string): Promise<T> => (await send<{ result: { value: T } }>("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId)).result.value
+    const ev = async <T>(expression: string): Promise<T> => { const r = await send<{ result: { value: T }; exceptionDetails?: { exception?: { description?: string }; text?: string } }>("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text || "evaluation failed"); return r.result.value }
     // The page repaints on its own events; the expression names the state waited for, the timeout names the miss.
     const until = async (expression: string) => { for (const t0 = Date.now(); Date.now() - t0 < 15_000;) { if (await ev<boolean>(expression)) return true; await Bun.sleep(100) } return false }
     return {
@@ -89,7 +89,8 @@ async function browser() {
       dialog: () => { const w = Promise.withResolvers<Dialog>(); dialogs.set(sessionId, [...(dialogs.get(sessionId) ?? []), w]); return w.promise },
       open: (path = "/") => send("Page.navigate", { url: `http://localhost:${port}${path}` }, sessionId).then(() => until("!!document.querySelector('.lock, .q-row, .photos')")),
       reload: () => send("Page.reload", {}, sessionId),
-      cdp: (method: string, params = {}) => send(method, params, sessionId), // the tab's own protocol: an emulated phone, a blocked CDN
+      cdp: <T = Record<string, never>>(method: string, params = {}) => send<T>(method, params, sessionId), // the tab's own protocol: an emulated phone, a blocked CDN, a screenshot
+      size: (width: number, height: number) => send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 768 }, sessionId),
       // Runs in every document this tab opens, before the page's own scripts: what a paint showed on the way.
       onNewDocument: (source: string) => send("Page.addScriptToEvaluateOnNewDocument", { source }, sessionId),
       click: (act: string) => ev(`document.querySelector('[data-act=${act}]').click(); 1`),
@@ -326,12 +327,12 @@ test.skipIf(!CHROME)("history: Empty trash purges and resets the history; a devi
 
   // B open while A empties again: its next tick meets the fold's mark and takes the store's state whole.
   await a.ev("import('/app.js').then(async (m) => { const { drive } = await import('/drive.js'); await drive.journal({ op: 'put', id: 'g2', o: 'g2', path: '/gone2.txt', size: 1, mtime: 1 }); await drive.journal({ op: 'rm', id: 'g2' }); await m.refreshDrive(); return 1 })")
-  await b.ev("import('/app.js').then((m) => m.syncTick(true))")
+  await b.ev("import('/app.js').then((m) => m.refreshDrive())")
   expect(await b.ev("import('/app.js').then((m) => Object.keys(m.trash))")).toEqual(["g2"])
   expect(await a.until("!!document.querySelector('.settings [data-act=empty-trash]')")).toBe(true)
   await a.click("empty-trash")
   expect(await a.until("import('/app.js').then((m) => !Object.keys(m.trash).length)")).toBe(true)
-  await b.ev("import('/app.js').then((m) => m.syncTick(true))")
+  await b.ev("import('/app.js').then((m) => m.refreshDrive())")
   expect(await b.ev("import('/app.js').then((m) => [Object.keys(m.trash), m.catchup.cached])")).toEqual([[], true]) // no reload: the same page
 }, 90_000)
 
@@ -384,8 +385,17 @@ test.skipIf(!CHROME)("video: a film plays from the service worker's stream and s
 // The shell is one snapshot of one deploy (sw.js). A deploy that adds a module names it in the page, which goes
 // network-first: before the fix that file came from the network over the snapshot's old modules (reporter.js importing
 // an export the old settings.js lacked). Now a page naming a file the snapshot lacks takes the new snapshot first.
-test.skipIf(!CHROME)("shell: a page naming a file the snapshot lacks lands the whole new deploy, not one new file over old ones", async () => {
-  const a = await firstDevice(await serve())
+// And a page booted by ?code= (the demo, a deck), whose URL lost the code at unlock, reloads on a stale snapshot
+// with its code put back — on the lock screen otherwise.
+test.skipIf(!CHROME)("shell: a page naming a file the snapshot lacks lands the whole new deploy; a ?code= page on a stale snapshot reloads unlocked", async () => {
+  const port = await serve()
+  const { device } = await devices()
+  const a = await device(port)
+  await a.open()
+  const paper = a.dialog()
+  await a.click("unlock")
+  const code = (await paper).message.match(/[0-9a-f]{4}(?:-[0-9a-f]{4}){7}/)![0]
+  await a.until("!document.querySelector('.lock')")
   expect(await a.until("!!navigator.serviceWorker.controller")).toBe(true)
   const rows = `(async (fn) => { const d = await new Promise((ok, ko) => { const r = indexedDB.open("app-shell", 1); r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error) })
     const tx = d.transaction("files", "readwrite"), s = tx.objectStore("files"), out = await fn(s, (r) => new Promise((ok) => { r.onsuccess = () => ok(r.result) }))
@@ -396,7 +406,21 @@ test.skipIf(!CHROME)("shell: a page naming a file the snapshot lacks lands the w
   await a.open()
   expect(await a.until("!document.querySelector('.lock') && !!navigator.serviceWorker.controller")).toBe(true)
   expect(await a.ev(`${rows}(async (s, w) => { const ks = await w(s.getAllKeys()); const row = await w(s.get(ks.find((k) => k.endsWith("/apps/settings.js")))); return [ks.some((k) => k.endsWith("/apps/transfer.js")), new TextDecoder().decode(row.body).startsWith("export const OLD")] })`)).toEqual([true, false])
-}, 60_000)
+  // A device with no passkey, in by the code alone (the demo's frame, on a scene with a query): its snapshot names
+  // another deploy, so the launch check reloads the page — on the URL it was opened with, the drive open again on
+  // that scene's search.
+  const b = await device(port)
+  await b.cdp("Fetch.enable", { patterns: [{ urlPattern: "*jsdelivr*" }, { urlPattern: "*r2.dev*" }] }) // the scene's search never downloads the model here
+  await b.open(`/?code=${code}`)
+  expect(await b.until("!document.querySelector('.lock') && !!navigator.serviceWorker.controller")).toBe(true)
+  expect(await b.until(`${rows}(async (s, w) => (await w(s.getAllKeys())).some((k) => k.endsWith("/version.json")))`)).toBe(true)
+  await b.ev(`${rows}(async (s, w) => { const k = (await w(s.getAllKeys())).find((k) => k.endsWith("/version.json")); const row = await w(s.get(k)); s.put({ ...row, body: new TextEncoder().encode('{"v":"old","at":"2000-01-01T00:00:00Z"}').buffer }, k); return 1 })`)
+  await b.onNewDocument("sessionStorage.docs = (Number(sessionStorage.docs) || 0) + 1") // documents this tab ran since: the reload is the second
+  await b.ev("sessionStorage.docs = 0; 1")
+  await b.open(`/?code=${code}&scene=photos&q=sunset`)
+  expect(await b.until("sessionStorage.docs === '2' && !document.querySelector('.lock') && import('/app.js').then((m) => m.state.session === 'unlocked')")).toBe(true)
+  expect(await b.ev("import('/app.js').then((m) => [sessionStorage.docs, location.pathname + location.search, m.state.app, m.state.pq, document.querySelector('.lock')?.innerText ?? null])")).toEqual(["2", "/photos", "photos", "sunset", null])
+}, 90_000)
 
 // A star is the picture's, not the name's: the viewer's toggle journals `fav` on every live entry of the object (its
 // year and an album, as a Takeout lays them out), the gallery's Favourites filter follows at once, and a reload keeps
@@ -634,3 +658,82 @@ test.skipIf(!CHROME)("core alone: a picture lands where Files is, previews from 
   await a.open("/photos")
   expect(await a.until("import('/app.js').then((m) => m.state.session === 'unlocked' && m.state.app === 'files' && location.pathname === '/')")).toBe(true)
 }, 60_000)
+
+// Every screen at a phone's width and a laptop's, with long names in every row kind (a file, a folder, a link, three
+// devices, a trashed file): nothing scrolls sideways, nothing paints past the edge. The offenders are named by
+// screen, width and element, so a broken page shows up here before anyone opens it on a phone.
+test.skipIf(!CHROME)("layout: no screen scrolls sideways or paints off the edge, on a phone and a laptop", async () => {
+  const a = await firstDevice(await serve())
+  const long = "A very long name that goes on and on, as an exports folder or a photos title does when nobody shortened it"
+  const file = (name: string, text: string) => { const p = join(dir("past-layout-file-"), name); writeFileSync(p, text); return p }
+  await a.pick(file("short.txt", "short"))
+  await a.pick(file("gone.txt", "gone"))
+  await a.pick(await picture(a, "photo.jpg")) // stays in the gallery: the Photos screen needs a tile
+  expect(await a.until("import('/app.js').then((m) => Object.keys(m.owned).length === 3)")).toBe(true)
+  expect(await a.ev(`import('/app.js').then(async (m) => { const { drive } = await import('/drive.js')
+    await drive.journal({ op: 'mv', from: '/short.txt', to: '/${long}/${long}.txt' })
+    await drive.journal({ op: 'mv', from: '/gone.txt', to: '/${long} gone.txt' })
+    await drive.journal({ op: 'meta', d: { d1: { model: 'MacIntel', name: '${long}' }, d2: { model: 'iPhone17,3 ${long}' }, d3: { model: 'MacIntel' } } })
+    await m.refreshDrive()
+    await drive.share({ prefix: '/${long}' }, { password: '', uses: null }, m.owned)
+    await drive.journal({ op: 'rm', id: Object.keys(m.owned).find((k) => m.owned[k].path.endsWith(' gone.txt')) })
+    await m.refreshDrive(); return 'seeded' }).catch((e) => e.message)`)).toBe("seeded")
+  const go = (app: string, path: string) => `import('/app.js').then((m) => { m.dispatch({ type: 'go', app: '${app}', path: ${JSON.stringify(path)} }); return 1 })`
+  const sel = (s: string) => `!!document.querySelector(${JSON.stringify(s)})`
+  // Each screen: the steps to it, each an expression then what says it painted — the last is what the audit sees.
+  const screens: [string, [string, string][]][] = [
+    ["files", [[go("files", "/"), ".q-row"]]],
+    ["folder + preview", [[go("files", `/${long}`), `.q-row[data-name="${long}.txt"]`], [`document.querySelector('.q-row[data-name="${long}.txt"]').click(); 1`, ".pv"]]],
+    ["trash", [["document.querySelector('[data-act=pv-close]')?.click(); 1", "[data-act=search]"], [go("files", "/Trash"), ".q-row"]]],
+    ["search", [["document.querySelector('[data-act=search]').click(); 1", ".q"], ["document.querySelector('.q').value = 'a'; document.querySelector('.q').dispatchEvent(new Event('input', { bubbles: true })); 1", ".searchpane .hit"]]],
+    ["settings", [["document.querySelector('[data-act=palette-off]').click(); 1", "[data-act=search]"], [go("settings", "/"), ".settings .row"]]],
+    ["settings/drive", [[go("settings", "/drive"), ".settings .row"]]],
+    ["settings/access", [[go("settings", "/access"), ".settings [data-act=device-rename]"]]],
+    ["settings/history", [[go("settings", "/history"), ".settings [data-act=day]"]]],
+    ["photos", [[go("photos", "/photos"), ".photos .th"]]],
+  ]
+  // Off the edge: an element painted past the viewport, unless it sits in a strip that scrolls sideways on purpose
+  // (the chips, the split panes). Sideways: any view or header wider than it is shown. A header's title under one of
+  // its buttons, or wrapped below the header. Text spilling out of a block that does not clip it.
+  const audit = `(() => {
+    const W = innerWidth, bad = new Set()
+    const tag = (el) => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\\s+/).join('.') : '')
+    const strip = (el) => { for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) { const o = getComputedStyle(p).overflowX; if (o === 'auto' || o === 'scroll' || o === 'hidden') return true } return false } // scrolled or clipped on purpose: not painted past the edge
+    const meets = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1
+    for (const v of document.querySelectorAll('.hdr, .view, .searchpane, .sheet')) if (!v.classList.contains('split') && v.scrollWidth > v.clientWidth + 1) bad.add(tag(v) + ' scrolls sideways ' + v.scrollWidth + '>' + v.clientWidth)
+    if (document.documentElement.scrollWidth > W + 1) bad.add('page scrolls sideways ' + document.documentElement.scrollWidth + '>' + W)
+    for (const h of document.querySelectorAll('.hdr')) {
+      const t = h.querySelector('.ttl'), box = h.getBoundingClientRect()
+      if (!t || !box.height) continue
+      const clip = t.getBoundingClientRect(), walk = document.createTreeWalker(t, NodeFilter.SHOW_TEXT), range = document.createRange()
+      let text = null // where the words are: a centred short title stays clear of the buttons its box touches
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) { range.selectNodeContents(n); for (const q of range.getClientRects()) if (q.width) text = text ? { left: Math.min(text.left, q.left), right: Math.max(text.right, q.right), top: Math.min(text.top, q.top), bottom: Math.max(text.bottom, q.bottom) } : { left: q.left, right: q.right, top: q.top, bottom: q.bottom } }
+      if (!text) continue
+      const r = { left: Math.max(text.left, clip.left), right: Math.min(text.right, clip.right), top: Math.max(text.top, clip.top), bottom: Math.min(text.bottom, clip.bottom) }
+      if (r.bottom > box.bottom + 1) bad.add(tag(h) + ': the title spills below the header')
+      for (const b of h.querySelectorAll('button')) { const q = b.getBoundingClientRect(); if (!t.contains(b) && meets(r, q)) bad.add(tag(h) + ': the title (' + Math.round(r.left) + '..' + Math.round(r.right) + ') runs under ' + tag(b) + ' (' + Math.round(q.left) + '..' + Math.round(q.right) + ')') }
+    }
+    for (const el of document.querySelectorAll('.root *')) {
+      const r = el.getBoundingClientRect(), cs = getComputedStyle(el)
+      if (!r.width || !r.height || cs.visibility === 'hidden' || strip(el)) continue
+      if (r.right > W + 1 || r.left < -1) bad.add(tag(el.parentElement) + ' > ' + tag(el) + ' off the edge ' + Math.round(r.left) + '..' + Math.round(r.right) + ' of ' + W)
+      if (cs.display !== 'inline' && cs.overflowX === 'visible' && el.scrollWidth > el.clientWidth + 1 && el.clientWidth) bad.add(tag(el) + ' spills ' + el.scrollWidth + '>' + el.clientWidth)
+    }
+    return [...bad].slice(0, 12)
+  })()`
+  const found: string[] = []
+  const shots = process.env.SHOTS // SHOTS=<dir> bun test app.test.ts -t layout: one PNG per screen and width, to look at
+  if (shots) mkdirSync(shots, { recursive: true })
+  for (const [width, height] of [[390, 844], [1280, 800]]) {
+    await a.size(width, height)
+    for (const [name, steps] of screens) {
+      for (const [to, painted] of steps) {
+        await a.ev(to)
+        expect(await a.until(sel(painted)), `${name} @${width}: ${painted} never painted`).toBe(true)
+      }
+      for (const line of await a.ev<string[]>(audit)) found.push(`${name} @${width}: ${line}`)
+      if (shots) writeFileSync(join(shots, `${name.replace(/\W+/g, "-")}@${width}.png`), Buffer.from((await a.cdp<{ data: string }>("Page.captureScreenshot")).data, "base64"))
+    }
+  }
+  expect(found).toEqual([])
+}, 120_000)
