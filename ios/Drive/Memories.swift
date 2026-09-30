@@ -55,7 +55,7 @@ enum Memories {
         guard on else { clear(); return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         schedule()
-        DispatchQueue.global(qos: .utility).async { plan() }
+        DispatchQueue.global(qos: .utility).async { plan { Index.inFront } } // the toggle's own plan: thumbs now if the app goes away, the night's task otherwise
     }
 
     /// On the way to the background (under the ~30 s task assertion iOS grants), at most once an hour — every ten
