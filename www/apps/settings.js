@@ -1,12 +1,12 @@
 // Settings: what is set once and read rarely. Three screens behind a root of three rows — Drive (the drive, its
-// backup, its photos), Access (shares, devices, members), History (activity, debug, reports) — each a few sections. A section
+// backup, its photos, its trash), Access (shares, devices, members), History (debug, reports, activity) — each a few sections. A section
 // is rows of name + meta + one act, or a few `choices` (the one in force lit). An app adds rows with `settings()` —
 // { title, rows } or an array of them, onto the section of that title (Drive, Backup, Photos; a title no screen names
 // joins the Drive screen) — and whole sections with `panels()`: { id: { title, meta(), open(), fill(main), html(),
 // acts() } }, html being the section's rows. Every act, a choice's too, is a hit of the search (`actions`). The acts
 // are the core's or the apps' (onAct): this screen only lays them out.
 import { BASE, drive } from "../drive.js"
-import { byDay, catchup, clock, contributions, diag, dispatch, driveLine, esc, openedText, owned, painted, pastLabel, pins, pretty, register, render, state, trash, update, version } from "../app.js"
+import { byDay, catchup, contributions, diag, dispatch, driveLine, esc, owned, painted, pastLabel, register, render, state, trash, update, version } from "../app.js"
 
 const button = (act, label, data, on = false) => `<button class="alt${on ? " on" : ""}" data-act="${esc(act)}"${data ? Object.entries(data).map(([k, v]) => ` data-${k}="${esc(String(v))}"`).join("") : ""}>${esc(label)}</button>`
 const rowHTML = (r) => `<div class="row${r.choices ? " pick" : ""}"><div class="body"><div class="name">${esc(r.name)}</div>${r.meta ? `<div class="meta"${r.id ? ` id="${r.id}"` : ""}>${esc(r.meta)}</div>` : ""}</div>${r.choices ? `<div class="choices">${r.choices.map((c) => button(c.act, c.label, null, c.on)).join("")}</div>` : r.act ? button(r.act, r.label, r.data) : ""}</div>`
@@ -16,10 +16,11 @@ const panels = () => Object.assign({}, ...contributions("panels"), own)
 // A row with an act, and a choice as a row of its own: what the search finds under a query.
 const acts = (rows) => rows.flatMap((r) => r.choices ? r.choices.map((c) => ({ name: r.name, meta: r.meta, act: c.act, label: c.label })) : [r]).filter((r) => r.act)
 
-// --- Debug: what this device is doing now, and how it died ---
-// A shell answers `diag` (Diag.swift): CPU, RAM, thermal state, MetricKit's crash and hang diagnostics, its exit
+// --- Debug: the version this page runs, and the log ---
+// A shell answers `diag` (Diag.swift, Diag.kt): CPU, RAM, thermal state, its crash and hang diagnostics, its exit
 // counts, and one log of the shell's and the page's events. A browser knows less about itself: cores, the JS heap
-// where it says (Chrome), and the page's own errors (app.js diag).
+// where it says (Chrome), and the page's own errors (app.js diag). The screen shows the log; Copy all hands over the
+// whole answer with the catch-up's counters, and the crash reports (apps/reporter.js) send it.
 let report = null // the last `diag` answer, or the page's own lines shaped like one
 let reportAt = 0
 const shell = () => drive.hasFiles()
@@ -38,28 +39,6 @@ export async function readReport() {
   reportAt = Date.now()
   return report
 }
-const loadText = (r) => {
-  if (!r) return "Measuring…"
-  if (r.error) return r.error
-  const parts = []
-  if (r.cpu?.app != null) parts.push(`CPU ${r.cpu.app} % app${r.cpu.device != null ? `, ${r.cpu.device} % device` : ""}`)
-  else if (r.cpu?.cores) parts.push(`${r.cpu.cores} cores`)
-  if (r.ram?.app != null) parts.push(shell() ? `RAM ${r.ram.app} MB, ${r.ram.available} MB left` : `heap ${r.ram.app} MB${r.ram.device ? ` of ${(r.ram.device / 1024).toFixed(0)} GB` : ""}`)
-  const gpu = r.metrics?.gpuMetrics?.cumulativeGPUTime
-  if (gpu) parts.push(`GPU ${gpu} today`)
-  if (r.thermal) parts.push(`${r.thermal}${r.lowPower ? ", low power" : ""}`)
-  return parts.join(" · ")
-}
-// The catch-up since the drive opened: the open in phases, the thumbnails fetched, the originals read, what the mint
-// made of them. Numbers, one line, from `catchup` (app.js); "Nothing yet" until the drive is open.
-const catchupText = () => {
-  const c = catchup, parts = []
-  if (c.paintAt) parts.push(openedText())
-  if (c.fetch.n) parts.push(`${c.fetch.n} thumbs, ${pretty(c.fetch.bytes)}${c.fetch.end ? ` in ${clock(c.fetch.end - c.fetch.at)}` : ", fetching"}`)
-  if (c.originals.n) parts.push(`${c.originals.n} originals, ${pretty(c.originals.bytes)}`)
-  if (c.make.at) parts.push(`${c.make.made} made, ${c.make.failed} failed${c.make.end ? ` in ${clock(c.make.end - c.make.at)}` : ", making"}`)
-  return parts.join(" · ") || "Nothing yet"
-}
 // A run that ends without a "scene background" or a "terminate" line before the next "launch" died on screen.
 const CLEAN = /scene (background|inactive)|terminate/
 export function foregroundDeaths(log) {
@@ -71,43 +50,15 @@ export function foregroundDeaths(log) {
   }
   return out
 }
-const when = (iso) => { const t = Date.parse(iso); return Number.isNaN(t) ? iso : new Date(t).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) }
-const crashLine = (c) => `${c.kind} · ${when(c.at)} · ${c.diagnosticMetaData?.exceptionType != null ? `exception ${c.diagnosticMetaData.exceptionType} code ${c.diagnosticMetaData.exceptionCode} signal ${c.diagnosticMetaData.signal}` : "hang"}${c.diagnosticMetaData?.terminationReason ? ` · ${c.diagnosticMetaData.terminationReason}` : ""}${c.diagnosticMetaData?.virtualMemoryRegionInfo ? ` · ${c.diagnosticMetaData.virtualMemoryRegionInfo.slice(0, 120)}` : ""}`
-const crashesText = (r) => {
-  if (!r) return "Reading…"
-  const deaths = foregroundDeaths(r.log || [])
-  const bits = []
-  if (r.crashes.length) bits.push(`${r.crashes.length} crash${r.crashes.length > 1 ? "es" : ""}, last ${when(r.crashes[0].at)}`)
-  if (deaths.length) bits.push(`${deaths.length} died on screen`)
-  const gone = (r.log || []).filter((l) => / webcontent gone /.test(l)).length
-  if (gone) bits.push(`reclaimed ${gone}×`)
-  return bits.join(" · ") || (shell() ? "None · MetricKit reports at the next launch" : "Page errors and boots")
-}
-// The device's storage, as the browser estimates it: read on each paint of Debug, the Cache row rewritten when it lands.
-let storage = 0
-const cacheText = () => {
-  const pinned = pins()
-  return [storage ? pretty(storage) : "Nothing yet", pinned.length ? `offline: ${pinned.map((p) => p.split("/").pop()).join(", ")}` : ""].filter(Boolean).join(" · ")
-}
 const own = {
   debug: {
     title: "Debug",
     wrap: true,
-    meta: () => (shell() ? "CPU, RAM, crashes, cache, version, the log" : "Timings, cache, version, the log"),
+    meta: () => "Version, the log",
     rows() {
-      const r = report
-      const exits = r?.metrics?.applicationExitMetrics
-      const exitRow = (name, d) => d ? { name: `Exits, last day · ${name}`, meta: Object.entries(d).filter(([, n]) => n).map(([k, n]) => `${k.replace(/^cumulative|ExitCount$/g, "")} ${n}`).join(" · ") || "none" } : null
       return [
-        { name: "Metrics", meta: loadText(r), id: "load" },
-        { name: "Timings", meta: catchupText(), id: "catchup" },
-        { name: "Crashes", meta: crashesText(r), id: "crashes" },
-        { name: "Cache", meta: cacheText(), id: "cache", act: "clear-data", label: "Clear" },
         { name: "Version", meta: version ? `${version.v} · ${pastLabel(Date.parse(version.at))}` : "—", act: "update", label: "Update" },
-        ...(r?.crashes ?? []).map((c, i) => ({ name: crashLine(c), meta: `${c.diagnosticMetaData?.appVersion ?? ""} (${c.diagnosticMetaData?.appBuildVersion ?? ""}) · iOS ${c.diagnosticMetaData?.osVersion ?? ""} · ${c.diagnosticMetaData?.deviceType ?? ""}`, act: "copy-crash", label: "Copy", data: { i } })),
-        ...foregroundDeaths(r?.log ?? []).reverse().map((l) => ({ name: `Died on screen · ${l.split(" ").slice(1).join(" ")}`, meta: when(l.split(" ")[0]) })),
-        ...(exits ? [exitRow("foreground", exits.foregroundExitData), exitRow("background", exits.backgroundExitData)].filter(Boolean) : []),
-        { name: "Log", meta: r?.error || "Shell and page · a day opens newest first", act: "copy-diag", label: "Copy all" },
+        { name: "Log", meta: report?.error || "Shell and page · a day opens newest first", act: "copy-diag", label: "Copy all" },
       ]
     },
     // Under the rows, the log by day (app.js byDay), as Activity's: a row per day, its lines under it once opened.
@@ -116,20 +67,14 @@ const own = {
       return this.rows().map(rowHTML).join("") + (report ? log.map((d) => rowHTML({ name: d.label, meta: `${d.items.length} line${d.items.length === 1 ? "" : "s"} · ${d.span}`, act: "log-day", label: logOpen.has(d.day) ? "Close" : "Open", data: { day: d.day } }) + (logOpen.has(d.day) ? `<pre class="diag">${esc(d.items.slice().reverse().join("\n"))}</pre>` : "")).join("") || `<div class="row"><div class="meta">Nothing yet.</div></div>` : `<div class="row"><div class="meta">Reading…</div></div>`)
     },
     acts() { return acts(this.rows()) },
-    fill(main) {
-      navigator.storage?.estimate?.().then((est) => { storage = est?.usage || 0; const el = main.querySelector("#cache"); if (el) el.textContent = cacheText() }).catch(() => {})
+    fill() {
       if (Date.now() - reportAt >= 5000) readReport().then(() => { if (state.app === "settings" && state.path === "/history") { painted.app = ""; render() } }) // what is in hand paints first
     },
   },
 }
 const logOpen = new Set() // the log's days unfolded, by their start
-// The Debug rows follow the device while History is up: one `diag` every 2 s, the metas rewritten in place.
-setInterval(() => {
-  if (state.app !== "settings" || state.path !== "/history" || document.hidden) return
-  readReport().then(() => { for (const [id, text] of [["load", loadText(report)], ["crashes", crashesText(report)], ["catchup", catchupText()]]) { const el = document.getElementById(id); if (el) el.textContent = text } })
-}, 2000)
 
-// The core's own rows: the drive, and its trash — on History, after Activity: emptying it resets the history too.
+// The core's own rows: the drive, and its trash — on Drive, beside what it holds: emptying it resets the history too.
 // The apps' join by title; a title no screen names lands after them on Drive.
 function rowSections() {
   const trashed = Object.keys(trash).length
@@ -147,9 +92,9 @@ function rowSections() {
 }
 // The three screens: the parts of each, as row sections (by title) or panels (by id), in this order.
 const SCREENS = [
-  { id: "drive", title: "Drive", parts: ["Drive", "Backup", "Photos"], meta: () => driveLine(owned) },
+  { id: "drive", title: "Drive", parts: ["Drive", "Backup", "Photos", "Trash"], meta: () => driveLine(owned) },
   { id: "access", title: "Access", parts: ["shares", "devices", "members"], meta: () => ["shares", "devices"].map((id) => panels()[id]?.meta()).filter(Boolean).join(" · ") },
-  { id: "history", title: "History", parts: ["activity", "Trash", "debug", "Reports"], meta: () => ["activity", "debug"].map((id) => panels()[id]?.meta()).filter(Boolean).join(" · ") },
+  { id: "history", title: "History", parts: ["debug", "Reports", "activity"], meta: () => ["debug", "activity"].map((id) => panels()[id]?.meta()).filter(Boolean).join(" · ") },
 ]
 const screenOf = () => SCREENS.find((s) => s.id === state.path.slice(1))
 function screenHTML(screen) {
@@ -178,9 +123,8 @@ register("settings", {
   place() { return screenOf()?.title ?? "" },
   actions: () => [...acts(rowSections().flatMap((s) => s.rows)), ...Object.values(panels()).flatMap((p) => p.acts?.() ?? [])],
   act(act, el) {
-    if (act === "copy-diag" || act === "copy-crash") {
-      const text = JSON.stringify(act === "copy-diag" ? { ...report, catchup } : report?.crashes[Number(el.dataset.i)], null, 1)
-      navigator.clipboard?.writeText(text).then(() => { el.textContent = "Copied" }, () => { el.textContent = "Cannot copy here" })
+    if (act === "copy-diag") {
+      navigator.clipboard?.writeText(JSON.stringify({ ...report, catchup }, null, 1)).then(() => { el.textContent = "Copied" }, () => { el.textContent = "Cannot copy here" })
       return true
     }
     if (act === "update") { update("asked"); return true }

@@ -882,13 +882,13 @@ async function upload(event) {
   dispatch({ type: "busy", text: "" })
   if (linked.length) alert(`Same bytes already on the drive, linked without upload:\n${linked.join("\n")}`)
 }
-// This device's catch-up since the drive opened, for Settings › Debug › Timings: the open in phases (unlock → session →
+// This device's catch-up since the drive opened, for Settings › History › Debug's Copy all: the open in phases (unlock → session →
 // cache decrypt → parse → paint → journal), the thumbs fetched (counted where they land), the originals read (wire
 // bytes, from resource timing: the same origin tells transferSize), and what the mint made of them (media.js). RAM only.
 export const catchup = { unlockAt: 0, sessionAt: 0, decryptAt: 0, cacheAt: 0, cached: false, paintAt: 0, fetch: { at: 0, end: 0, n: 0, bytes: 0 }, originals: { n: 0, bytes: 0 }, make: { at: 0, end: 0, made: 0, failed: 0 } }
 export const clock = (ms) => ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)}`
-// "Opened in 5.1 s: unlock 0.3 s · decrypt 4.0 s · parse 0.2 s · paint 0.1 s · journal 3.9 s" — the row and the log.
-export function openedText() {
+// "Opened in 5.1 s: unlock 0.3 s · decrypt 4.0 s · parse 0.2 s · paint 0.1 s · journal 3.9 s" — a line of the log.
+function openedText() {
   const c = catchup
   if (!c.paintAt) return ""
   const phases = [["unlock", c.unlockAt, c.sessionAt], [c.cached ? "decrypt" : "no cache", c.sessionAt, c.decryptAt], ...(c.cached ? [["parse", c.decryptAt, c.cacheAt]] : []), ["paint", c.cacheAt, c.paintAt], ["journal", c.paintAt, c.fetch.at]].filter(([, a, b]) => a && b)
@@ -1252,7 +1252,7 @@ async function queued() {
 }
 // Pinned folders: every original under them is on the device — fetched here one by one, never evicted.
 const PINS = `drivePinned${BASE ? `@${BASE}` : ""}`
-export const pins = () => { try { return JSON.parse(localStorage.getItem(PINS) || "[]") } catch { return [] } }
+const pins = () => { try { return JSON.parse(localStorage.getItem(PINS) || "[]") } catch { return [] } }
 let pinBusy = false
 async function pinTick() {
   const at = pins()
@@ -1694,12 +1694,6 @@ function onAct(t) {
     if (act === "pin") at.push(state.path)
     try { localStorage.setItem(PINS, JSON.stringify(at)) } catch {}
     pinTick().catch(() => {})
-    return
-  }
-  if (act === "clear-data") {
-    try { localStorage.removeItem(PINS) } catch {}
-    drive.data.clear().catch(() => {})
-    painted.app = ""; render()
     return
   }
   if (act === "open-file") { openBlob(t.dataset.id, t.dataset.name); return }

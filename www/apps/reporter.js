@@ -1,6 +1,6 @@
 // Crash reports, hosted only: the worker adds this module's tag to the page (hosted/worker.ts `page`), `past serve` does
 // not. After a crash (MetricKit's, a lost web process, a death on screen) or a page error, the device sends what Settings ›
-// History › Debug shows — numbers, crashes, the log — to past.app with its handle (hosted/reports.ts), ten times a day
+// History › Debug's Copy all holds — numbers, crashes, the log — to past.app with its handle (hosted/reports.ts), ten times a day
 // at most. The drive's content never goes: every string is scrubbed here, before it leaves, of paths, file names, quoted
 // names, queries and tokens; only our own code's file names stay. On by default, Settings › History › Reports turns it off.
 import { painted, register, render, version } from "../app.js"

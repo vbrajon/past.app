@@ -777,7 +777,6 @@ export const drive = {
       await this.save(c, l)
     },
     async has(path) { const c = await this.cache(); return !!(c && await c.match(path)) },
-    async clear() { try { await caches.delete(`drv-data-${await drive.fingerprint()}`) } catch {} },
   },
   async exists(path) {
     if (this.nativeStore()) {
