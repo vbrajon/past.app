@@ -1,10 +1,10 @@
 // Crash reports, hosted only: the worker adds this module's tag to the page (hosted/worker.ts `page`), `past serve` does
 // not. After a crash (MetricKit's, a lost web process, a death on screen) or a page error, the device sends what Settings ›
-// History › Debug's Copy all holds — numbers, crashes, the log — to past.app with its handle (hosted/reports.ts), ten times a day
+// History › Debug's Copy holds — numbers, crashes, the log — to past.app with its handle (hosted/reports.ts), ten times a day
 // at most. The drive's content never goes: every string is scrubbed here, before it leaves, of paths, file names, quoted
-// names, queries and tokens; only our own code's file names stay. On by default, Settings › History › Reports turns it off.
+// names, queries and tokens; only our own code's file names stay. On by default, Settings › History › Debug turns it off.
 import { painted, register, render, version } from "../app.js"
-import { foregroundDeaths, readReport } from "./settings.js"
+import { foregroundDeaths, readReport, report } from "./settings.js"
 
 const DAY = 86400e3
 const PER_DAY = 10 // hosted/reports.ts keeps as many per handle; three hid a phone's fourth crash of the day
@@ -66,11 +66,15 @@ addEventListener("unhandledrejection", soon)
 
 register("reporter", {
   opened: soon, // a shell's crash of the last run is in its report by now; MetricKit's, at this launch
-  settings: () => ({ title: "Reports", rows: [{
-    name: "Crash reports",
-    meta: `Sent to past.app with your handle, never what the drive holds${localStorage.reportsAt ? ` · last ${new Date(Number(localStorage.reportsAt)).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : ""}`,
-    choices: [{ label: "On", act: "reports-on", on: on() }, { label: "Off", act: "reports-off", on: !on() }],
-  }] }),
+  // In Debug, between the log and the trash: when this device last died (MetricKit's crash or hang, a death on screen).
+  settings() {
+    const last = report && Math.max(0, ...report.crashes.map((c) => Date.parse(c.at)), ...foregroundDeaths(report.log ?? []).map(at))
+    return { title: "Debug", rows: [{
+      name: "Crash reports",
+      meta: !report ? "Reading…" : last ? `Last crash ${new Date(last).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : "No crash",
+      choices: [{ label: "On", act: "reports-on", on: on() }, { label: "Off", act: "reports-off", on: !on() }],
+    }] }
+  },
   act(act) {
     if (act !== "reports-on" && act !== "reports-off") return false
     try { if (act === "reports-off") localStorage.reportsOff = "1"; else delete localStorage.reportsOff } catch {}

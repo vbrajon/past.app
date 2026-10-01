@@ -282,7 +282,7 @@ test.skipIf(!CHROME)("history: days from keys, bursts on open, a purge is named 
   expect(await preview("c.jpg", "c")).toEqual([["Restore", false, "restore-past"], ["", false, "download"]])
 }, 90_000)
 
-// Empty trash, on Settings › Drive, takes the history with it: the trash and every past state go, nothing
+// Empty trash, in Settings › History › Debug, takes the history with it: the trash and every past state go, nothing
 // before now to travel to. A second device that opened before it boots on its cache: the fold's mark in the records
 // past that cache sends it to the index, so it sees the trash empty rather than replaying what it never saw.
 test.skipIf(!CHROME)("history: Empty trash purges and resets the history; a device cached before it reads the index", async () => {
@@ -312,12 +312,12 @@ test.skipIf(!CHROME)("history: Empty trash purges and resets the history; a devi
   await offer
   expect(await b.until("import('/app.js').then((m) => Object.keys(m.trash).length === 1)")).toBe(true) // B's cache holds the trashed file
 
-  await a.ev("import('/app.js').then((m) => m.dispatch({ type: 'go', app: 'settings', path: '/drive' }))")
+  await a.ev("import('/app.js').then((m) => m.dispatch({ type: 'go', app: 'settings', path: '/history' }))")
   expect(await a.until("!!document.querySelector('.settings [data-act=empty-trash]')")).toBe(true)
   await a.click("empty-trash") // the confirm is accepted as it opens
   expect(await a.until("import('/app.js').then((m) => !Object.keys(m.trash).length)")).toBe(true)
   expect(await a.ev(`import('/drive.js').then(async ({ drive }) => [(await drive.ls('/x')).length, await drive.stateAt(${t0}).then(() => 'a past', (e) => e.message)])`)).toEqual([1, "no history that far back"])
-  expect(await a.until("[...document.querySelectorAll('.settings .section')].find((s) => s.querySelector('h2').textContent === 'Trash')?.querySelector('.row .name')?.textContent === 'Empty'")).toBe(true)
+  expect(await a.until("!document.querySelector('.settings [data-act=empty-trash]')")).toBe(true) // nothing left to empty
 
   // B boots on its cache, behind the fold: the index, not a replay of what it never saw.
   await b.reload()

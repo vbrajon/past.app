@@ -19,7 +19,7 @@ const shellReport = {
 const apps: Record<string, { act(a: string): boolean }> = {}
 mock.module("cloudflare:workers", () => ({ DurableObject: class { constructor(readonly ctx: unknown, readonly env: unknown) {} } }))
 mock.module("../app.js", () => ({ painted: {}, render() {}, register: (name: string, app: never) => { apps[name] = app }, version: { v: "abc1234" } }))
-mock.module("../apps/settings.js", () => ({ readReport: async () => shellReport, foregroundDeaths: () => [] }))
+mock.module("../apps/settings.js", () => ({ readReport: async () => shellReport, foregroundDeaths: () => [], report: shellReport }))
 const store: Record<string, string> = {}
 const globals = { window: globalThis.window, localStorage: globalThis.localStorage }
 Object.assign(globalThis, { window: { webkit: { messageHandlers: { files: {} } } }, localStorage: store })

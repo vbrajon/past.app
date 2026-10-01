@@ -792,7 +792,7 @@ export function pastLabel(at) {
 const timeLabel = (at) => new Date(at).toLocaleTimeString(undefined, { timeStyle: "short" })
 export const timeSpan = (a, b) => { const x = timeLabel(a), y = timeLabel(b); return x === y ? x : `${x}–${y}` }
 // Items in time order by their day (local), newest day first: the label (Today, Yesterday, the date), the items, the
-// span of their times. Activity's records and Debug's log lines fold this way.
+// span of their times. Activity's records fold this way.
 export function byDay(items, at) {
   const dayOf = (t) => new Date(t).setHours(0, 0, 0, 0), today = dayOf(Date.now())
   const m = new Map()
@@ -882,7 +882,7 @@ async function upload(event) {
   dispatch({ type: "busy", text: "" })
   if (linked.length) alert(`Same bytes already on the drive, linked without upload:\n${linked.join("\n")}`)
 }
-// This device's catch-up since the drive opened, for Settings › History › Debug's Copy all: the open in phases (unlock → session →
+// This device's catch-up since the drive opened, for Settings › History › Debug's Copy: the open in phases (unlock → session →
 // cache decrypt → parse → paint → journal), the thumbs fetched (counted where they land), the originals read (wire
 // bytes, from resource timing: the same origin tells transferSize), and what the mint made of them (media.js). RAM only.
 export const catchup = { unlockAt: 0, sessionAt: 0, decryptAt: 0, cacheAt: 0, cached: false, paintAt: 0, fetch: { at: 0, end: 0, n: 0, bytes: 0 }, originals: { n: 0, bytes: 0 }, make: { at: 0, end: 0, made: 0, failed: 0 } }

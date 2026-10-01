@@ -276,7 +276,7 @@ audio.pv-player { width: min(100%, 480px); }
 .settings .choices { display: flex; flex-wrap: wrap; gap: 6px; }
 .settings .row .alt.on { background: var(--btn); border-color: var(--btn); color: var(--on-btn); }
 .settings .row.sub { padding-left: 16px; } /* a burst under its day (Activity) */
-.settings pre.diag { margin: 8px 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; color: var(--muted); user-select: text; -webkit-user-select: text; }
+.settings pre.diag { max-height: 50vh; overflow-y: auto; margin: 8px 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; color: var(--muted); user-select: text; -webkit-user-select: text; }
 /* the drive's gauge under the Files root: the household's bytes against what is included, a segment per drive, this one
    bright. On an iPhone it drops into the home indicator's band (34 px): 14 px from the edge, the line just clear of it */
 .foot { flex: none; padding: 12px 32px max(12px, calc(env(safe-area-inset-bottom, 0px) - 20px)); }

@@ -151,7 +151,7 @@ All from the page, the `catchup` counters (app.js), kept for the session. Run 1 
 | Device storage | 620 MB at 5 min | 1,629 MB after A+B | thumbs + model + index, nothing else |
 
 - **Counters** · `catchup` in app.js: `unlockAt`, `paintAt`, `fetch { at, end, n, bytes }` counted where a thumb lands, `originals { n, bytes }` from resource timing on `/o/o/` (wire bytes, same origin), `make { at, end, made, failed }` from the mint. Failed by cause: next.
-- **Row** · Settings › Debug › Timings shipped, then left the screen: Debug's Copy all carries the counters, the log carries "Opened in …".
+- **Row** · Settings › Debug › Timings shipped, then left the screen: Debug's Copy carries the counters, the log carries "Opened in …".
 - **Test** · `reconnect.test.ts`, the `onboarding.test.ts` harness against `past serve` on a seeded `fs` store: JPEG with and without an EXIF preview, HEIC with a preview, one MP4, half without thumbs, one ghost. It prints the table and asserts: paint ≤ 3 s; no `/o/` read while the fetch runs; a HEIC thumb costs ≤ 64 KB; a failed mint reads 0 bytes after reload; the pill text has no `/`; the row is one line.
 
 ## Tests
