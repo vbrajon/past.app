@@ -335,6 +335,21 @@ test.skipIf(!CHROME)("history: Empty trash purges and resets the history; a devi
   expect(await b.ev("import('/app.js').then((m) => [Object.keys(m.trash), m.catchup.cached])")).toEqual([[], true]) // no reload: the same page
 }, 90_000)
 
+// Debug's log opens as one block that scrolls inside; History repaints on its own (the report read again, Activity
+// landing), and a repaint leaves the block where the finger left it.
+test.skipIf(!CHROME)("debug: the open log keeps its scroll across a repaint", async () => {
+  const a = await firstDevice(await serve())
+  await a.size(390, 844)
+  await a.ev("localStorage.diagLog = JSON.stringify(Array.from({ length: 40 }, (_, i) => ({ at: Date.now() - (40 - i) * 60e3, msg: 'line ' + i }))); 1")
+  await a.ev("import('/app.js').then((m) => { m.dispatch({ type: 'go', app: 'settings', path: '/history' }); return 1 })")
+  expect(await a.until("!!document.querySelector('[data-act=log-open]') && !/Reading…/.test(document.querySelector('.settings').innerText)")).toBe(true)
+  await a.click("log-open")
+  expect(await a.until("!!document.querySelector('.settings pre.diag')")).toBe(true)
+  expect(await a.ev("(() => { const p = document.querySelector('.settings pre.diag'); p.scrollTop = 150; return p.scrollTop })()")).toBe(150)
+  await a.ev("import('/app.js').then((m) => { m.painted.app = ''; m.render(); return 1 })")
+  expect(await a.ev("document.querySelector('.settings pre.diag').scrollTop")).toBe(150)
+}, 60_000)
+
 // With every app in: a picture uploaded from Files lands in the gallery by year, its blur and thumb journaled beside
 // it (photos' `landing`, media's `sidecar`); the gallery folder opens Photos (`claims`); Files previews it from the
 // thumb over its blur (`preview`).

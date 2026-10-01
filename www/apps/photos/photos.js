@@ -617,10 +617,12 @@ function* captionsOf(ph) {
 // and their chips are the library's — the first LINES families with a value that is a filter (not every photo), their
 // TOP values — whatever the field says; a query only turns the counts, and dims a chip the other families' words leave
 // without a photo. Place and Date are funnels: a country chosen offers its cities, a year its months, right after it
-// on the same line (a typed city or month alone, at the line's start). A count keeps the width of the library's, so no
-// chip nudges the next. Nothing is fetched.
-// A step's `key` names a photo's values; `sub`, the funnel's next step; `order`, the values' order when not the counts;
-// `typed`, the chip a word metaHits takes for it stands for ("video", "clip" light Videos; "march", Mar).
+// on the same line (a typed city or month alone, at the line's start). Source opens on how a picture was made (SHOT),
+// then what made it, by count. A count keeps the width of the library's, so no chip nudges the next. Nothing is fetched.
+// A step's `key` names a photo's values; `order`, the values' order when not the counts (`lib`: the library's counts);
+// `sub`, the funnel's next step; `typed`, the chip a word metaHits takes for it stands for ("video", "clip" light
+// Videos; "march", Mar).
+const byCount = (lib) => Object.keys(lib).sort((a, b) => lib[b] - lib[a])
 const monthOf = (tok) => (tok.length >= 3 ? MONTHS_SHORT[MONTHS.findIndex((m) => m.toLowerCase().startsWith(tok))] : undefined)
 const FACETS = [
   { title: "Type", key: (p) => (p.video ? "Videos" : "Photos"), typed: (tok) => ({ image: "Photos", video: "Videos" })[KIND[tok]] },
@@ -628,7 +630,7 @@ const FACETS = [
   { title: "Place", key: (p) => p.country, sub: { key: (p) => p.city } },
   { title: "People", key: (p) => p.people },
   { title: "Tags", key: (p) => [p.fav === true && "Favourites", p.from === "partner" ? "Partner" : "Mine"], typed: (tok) => (/^favou?rites?$/.test(tok) ? "Favourites" : tok === "partner" ? "Partner" : tok === "mine" ? "Mine" : undefined) },
-  { title: "Source", key: (p) => [SHOT[p.shot], p.cam, p.by && deviceName(p.by), p.from !== "partner" && FROM[p.from]] },
+  { title: "Source", key: (p) => [SHOT[p.shot], p.cam, p.by && deviceName(p.by), p.from !== "partner" && FROM[p.from]], order: (ph, lib) => [...Object.values(SHOT).filter((v) => lib[v]), ...byCount(lib).filter((v) => !Object.values(SHOT).includes(v))].slice(0, TOP) },
 ]
 const LINES = 5
 const TOP = 12
@@ -662,7 +664,7 @@ function facetsHTML(q) {
     if (lines.length === LINES) break
     const lib1 = count(f.key)
     const [w1, on1] = chosen(f, lib1)
-    const list = (f.order ? f.order(ph) : Object.keys(lib1).sort((a, b) => lib1[b] - lib1[a]).slice(0, TOP)).filter((v) => lib1[v] < ph.total)
+    const list = (f.order ? f.order(ph, lib1) : byCount(lib1).slice(0, TOP)).filter((v) => lib1[v] < ph.total)
     if (on1 && !list.includes(on1)) list.push(on1) // typed past the library's top: at the end, nothing else moves
     if (!list.length) continue
     const lib2 = f.sub && count(f.sub.key)
@@ -673,7 +675,7 @@ function facetsHTML(q) {
     if (f.sub && (on1 || on2)) {
       const base = w1 ? `${rest} ${w1}` : rest
       const c2 = count(f.sub.key, within(base))
-      const subs = (f.sub.order ? f.sub.order(ph) : Object.keys(c2).sort((a, b) => c2[b] - c2[a])).filter((v) => c2[v]).slice(0, TOP)
+      const subs = (f.sub.order ? f.sub.order(ph) : byCount(c2)).filter((v) => c2[v]).slice(0, TOP)
       if (on2 && !subs.includes(on2)) subs.push(on2)
       chips.splice(on1 ? list.indexOf(on1) + 1 : 0, 0, ...subs.map((v) => chip(v, c2[v] || 0, lib2[v], v === on2 ? base : tidy(`${base} ${v}`), v === on2, true)))
     }

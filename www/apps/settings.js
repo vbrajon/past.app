@@ -106,9 +106,12 @@ function screenHTML(screen) {
 
 function paintSettings(main) {
   const screen = screenOf()
-  const top = main.querySelector(".view")?.scrollTop || 0 // a repaint while the rows count along stays where it was
+  // A repaint (the rows counting along, the report read again) stays where it was: the screen, and the open log in it.
+  const top = main.querySelector(".view")?.scrollTop || 0, logTop = main.querySelector("pre.diag")?.scrollTop || 0
   main.innerHTML = `<div class="view settings">${screen ? screenHTML(screen) : section("", SCREENS.map((s) => rowHTML({ name: s.title, meta: s.meta(), act: `page-${s.id}`, label: "Open" })).join(""))}</div>`
   main.querySelector(".view").scrollTop = top
+  const log = main.querySelector("pre.diag")
+  if (log) log.scrollTop = logTop
   if (screen) { screen.fill?.(); for (const part of screen.parts) panels()[part]?.fill?.(main) }
 }
 
