@@ -639,15 +639,37 @@ navigator.serviceWorker?.addEventListener("message", (ev) => {
     .then((bytes) => port.postMessage({ bytes, size: s.size, type: s.type }), (err) => { s.error = err; port.postMessage({ status: err?.status || 502 }) })
 })
 const videoType = (name) => (/\.mov$/i.test(name) ? "video/quicktime" : /\.m4v$/i.test(name) ? "video/x-m4v" : /\.avi$/i.test(name) ? "video/x-msvideo" : "video/mp4")
-// A film for this <video>, until `signal` says its viewer went: synchronous, so the tap that opened it is still the
-// gesture WebKit asks of play(). The record answers what a failed read said (`error`), the element only its code.
+// A film for this <video>, until `signal` says its viewer went. Synchronous when the worker controls the page, so the
+// tap that opened it is still the gesture WebKit asks of play(). Without a controller — the worker's first install
+// (seconds, it snapshots the modules first), a hard reload (the browser bypassed it for that page) — the page asks
+// the worker to claim it (sw.js `claim`) and streams once it has; on WebKit that play() may need a tap, the poster
+// stands for it. No controller in 8 s, or no worker API: the film comes in whole, decrypted, as a Blob,
+// fine under WHOLE_MAX, past it the user is told to try again. The record answers what a failed read said (`error`),
+// the element only its code.
+const WHOLE_MAX = 48 << 20
 function streamTo(v, { path, size, k, name }, signal) {
-  if (!navigator.serviceWorker?.controller) throw new Error("The player is still installing: open the video again in a moment")
-  const token = drive.randId(), s = { path, size, k, type: videoType(name), error: null }
-  streams.set(token, s)
-  signal?.addEventListener("abort", () => streams.delete(token), { once: true })
-  v.src = `stream/${token}`
-  v.play().catch(() => {})
+  const s = { path, size, k, type: videoType(name), error: null }
+  const stream = () => {
+    const token = drive.randId()
+    streams.set(token, s)
+    signal?.addEventListener("abort", () => streams.delete(token), { once: true })
+    v.src = `stream/${token}`
+    v.play().catch(() => {})
+  }
+  const sw = navigator.serviceWorker
+  if (sw?.controller) { stream(); return s }
+  const claimed = sw ? Promise.race([sw.ready.then((r) => sw.controller || new Promise((ok) => { sw.addEventListener("controllerchange", ok, { once: true }); r.active?.postMessage({ type: "claim" }) })), new Promise((ok) => setTimeout(ok, 8000))]) : Promise.resolve()
+  claimed.then(async () => {
+    if (signal?.aborted) return
+    if (sw?.controller) { stream(); return }
+    if (size > WHOLE_MAX) throw Object.assign(new Error("The player is still installing: open the video again in a moment"), { status: 0 })
+    const bytes = await drive.plainRange(path, 0, size, { size, k, signal })
+    if (signal?.aborted) return
+    const url = URL.createObjectURL(new Blob([bytes], { type: s.type }))
+    signal?.addEventListener("abort", () => URL.revokeObjectURL(url), { once: true })
+    v.src = url
+    v.play().catch(() => {})
+  }).catch((err) => { if (!signal?.aborted) { s.error = err; v.dispatchEvent(new Event("error")) } })
   return s
 }
 // The viewer's film: the picture as soon as it has a frame, the strip after (playback reads first; the drive's stored

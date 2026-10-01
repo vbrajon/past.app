@@ -354,8 +354,10 @@ test.skipIf(!CHROME)("apps: a picture lands in the gallery with its thumb, the g
 
 // The player is the platform's <video>, fed by the service worker range by range (sw.js `stream`, media.js
 // `streamTo`): a film the page records itself (MediaRecorder, MP4) goes up sealed, Files previews it from
-// `stream/<token>`, it plays, and a seek near the end reads where it lands — with no whole file in the page.
-test.skipIf(!CHROME)("video: a film plays from the service worker's stream and seeks", async () => {
+// `stream/<token>`, it plays, and a seek near the end reads where it lands — with no whole file in the page. A hard
+// reload leaves the page to the network: the film asks the worker to claim it, and streams. A browser without
+// workers plays the same film whole, decrypted into a Blob.
+test.skipIf(!CHROME)("video: a film plays from the service worker's stream and seeks, after a hard reload too; whole without a worker", async () => {
   const a = await firstDevice(await serve())
   expect(await a.until("!!navigator.serviceWorker.controller")).toBe(true)
   const b64 = await a.ev<string>(`(async () => {
@@ -380,7 +382,24 @@ test.skipIf(!CHROME)("video: a film plays from the service worker's stream and s
   expect(await a.until("(() => { const v = document.querySelector('video.pv-player'); return v.readyState >= 2 && v.currentTime > 0.3 })()")).toBe(true)
   await a.ev("(() => { const v = document.querySelector('video.pv-player'); v.currentTime = v.duration - 0.5; return 1 })()")
   expect(await a.until("(() => { const v = document.querySelector('video.pv-player'); return !v.seeking && v.currentTime >= v.duration - 0.6 && !v.error })()")).toBe(true)
-}, 60_000)
+  // A hard reload: the browser bypasses the worker for the page, the film has it claim the page, and streams.
+  await a.cdp("Page.reload", { ignoreCache: true })
+  expect(await a.until("!document.querySelector('.lock') && !navigator.serviceWorker.controller")).toBe(true)
+  await a.lists("film.mp4")
+  await a.ev("document.querySelector('.q-row[data-name=\"film.mp4\"]').click(); 1")
+  expect(await a.until("!!document.querySelector('video.pv-player')?.src.includes('/stream/')")).toBe(true)
+  await a.ev("(() => { const v = document.querySelector('video.pv-player'); v.muted = true; v.play(); return 1 })()")
+  expect(await a.until("(() => { const v = document.querySelector('video.pv-player'); return v.readyState >= 2 && v.currentTime > 0.3 && !v.error })()")).toBe(true)
+  // A browser without workers: the same film plays whole, from a Blob.
+  await a.onNewDocument("Object.defineProperty(Navigator.prototype, 'serviceWorker', { get: () => undefined })")
+  await a.open(where)
+  expect(await a.until("!document.querySelector('.lock')")).toBe(true)
+  await a.lists("film.mp4")
+  await a.ev("document.querySelector('.q-row[data-name=\"film.mp4\"]').click(); 1")
+  expect(await a.until("document.querySelector('video.pv-player')?.src.startsWith('blob:')")).toBe(true)
+  await a.ev("(() => { const v = document.querySelector('video.pv-player'); v.muted = true; v.play(); return 1 })()")
+  expect(await a.until("(() => { const v = document.querySelector('video.pv-player'); return v.readyState >= 2 && v.currentTime > 0.3 && !v.error })()")).toBe(true)
+}, 90_000)
 
 // The shell is one snapshot of one deploy (sw.js). A deploy that adds a module names it in the page, which goes
 // network-first: before the fix that file came from the network over the snapshot's old modules (reporter.js importing
@@ -460,6 +479,52 @@ test.skipIf(!CHROME)("photos: the star journals fav on every entry of the object
   expect(await a.until(`${favs}.then((f) => f.every((v) => v === false))`)).toBe(true)
   await a.reload()
   expect(await a.until(`${favs}.then((f) => f.length === 2 && f.every((v) => v === false))`)).toBe(true)
+}, 90_000)
+
+// The rail lies over the grid's right column. A tap on it is the photo's beneath — a mouse's, a finger's, ⌘ picking it as
+// anywhere else; a slide of 6 px or more is the rail's: it lights and opens nothing. Real input (CDP), not el.click():
+// the pointer capture and the click the browser raises at release are the path.
+test.skipIf(!CHROME)("photos: a tap on the rail opens the photo beneath it, ⌘ picks it; a slide seeks and opens nothing", async () => {
+  const a = await firstDevice(await serve())
+  for (const n of ["r1.jpg", "r2.jpg", "r3.jpg"]) { await a.pick(await picture(a, n)); expect(await a.until(`${record(n)}.then((e) => !!e?.tk)`)).toBe(true) }
+  await a.size(390, 844)
+  await a.ev("document.querySelector('.q-row[data-path=\"/photos\"]').click(); 1")
+  expect(await a.until("document.querySelectorAll('.photos .th[data-act=photo]').length === 3")).toBe(true)
+  const at = await a.ev<{ x: number; y: number; id: string; key: string; under: string }>(`(() => { const r = document.querySelector('.photos > .rail').getBoundingClientRect()
+    const t = [...document.querySelectorAll('.photos .th[data-act=photo]')].sort((p, q) => q.getBoundingClientRect().right - p.getBoundingClientRect().right)[0], b = t.getBoundingClientRect()
+    const x = r.left + r.width / 2, y = b.top + b.height / 2
+    return { x, y, id: t.dataset.id, key: t.dataset.key, under: document.elementFromPoint(x, y).className } })()`)
+  expect(at.under).toBe("rail")
+  const opened = "document.querySelector('.lightbox')?.dataset.id ?? null"
+  const close = async () => { await a.ev("document.querySelector('.lightbox [data-act=close]').click(); 1"); expect(await a.until("!document.querySelector('.lightbox')")).toBe(true) }
+  const mouse = async (modifiers = 0) => {
+    await a.cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: at.x, y: at.y, button: "left", buttons: 1, clickCount: 1, modifiers })
+    await a.cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x, y: at.y, button: "left", buttons: 0, clickCount: 1, modifiers })
+  }
+  await mouse()
+  expect(await a.until(`${opened} === ${JSON.stringify(at.id)}`)).toBe(true)
+  await close()
+  await mouse(4) // ⌘
+  expect(await a.until(`import('/app.js').then((m) => !!m.state.pick?.has(${JSON.stringify(at.key)}))`)).toBe(true)
+  expect(await a.ev(opened)).toBe(null)
+  await a.ev("import('/app.js').then((m) => { m.dispatch({ type: 'pick', off: true }); return 1 })")
+  // A mouse slide: its release raises a click on the rail, and nothing reaches a tile (forwarded at once, in that click).
+  await a.ev("window.__clicks = []; document.addEventListener('click', (e) => __clicks.push(e.target.closest('.th') ? 'tile' : e.target.classList[0]), true); 1")
+  await a.cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: at.x, y: at.y, button: "left", buttons: 1, clickCount: 1 })
+  await a.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y + 50, button: "left", buttons: 1 })
+  const slid = await a.ev("document.querySelector('.photos > .rail').classList.contains('live')")
+  await a.cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x, y: at.y + 50, button: "left", buttons: 0, clickCount: 1 })
+  expect([slid, await a.ev("__clicks"), await a.ev(opened)]).toEqual([true, ["rail"], null])
+  await a.cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 })
+  await a.cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y }] })
+  await a.cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+  expect(await a.until(`${opened} === ${JSON.stringify(at.id)}`)).toBe(true)
+  await close()
+  // A finger's slide lights the rail too.
+  await a.cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y }] })
+  for (let i = 1; i <= 5; i++) await a.cdp("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: at.x, y: at.y + i * 10 }] })
+  expect(await a.ev("document.querySelector('.photos > .rail').classList.contains('live')")).toBe(true)
+  await a.cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
 }, 90_000)
 
 // A memory's link, as the shells' widget and notification open it (ios/Shared/MemoriesPlan.swift, android Memories.kt):
@@ -595,6 +660,66 @@ test.skipIf(!CHROME)("photos: a search answered before the gallery was in shows 
   expect(await a.ev(`[${hits}, ${note}]`)).toEqual([0, ["No matches", "1 indexed · 4 pending on desktop"]])
   await a.ev("import('/app.js').then((m) => { m.state.entries = window.__entries; m.render(); return 1 })") // the sync brings the drive in
   expect(await a.until(`${hits} === 1`)).toBe(true)
+}, 60_000)
+
+// A caption's words are the model's words too: "forest" in one Takeout paragraph ("…Institute of Forestry…") made
+// every "forest …" query a filter on that one picture, and the model's forests vanished. Captions are evidence the
+// search weighs (seek.search `texts`), never a filter: the model's answer stands. Metadata filters on a whole word
+// of its own: "east" is not "EASTMAN KODAK" and "swit" not Switzerland (the model's, both — "east asian temple" read
+// as Kodak's 13 photos ∩ the model's 60 temples, and was empty), "kodak" and "switzerland" are, and a chip's phrase
+// is its words in a row ("people's republic of china").
+test.skipIf(!CHROME)("photos: a caption word or the start of a metadata word does not filter the search; a whole one does", async () => {
+  const a = await firstDevice(await serve())
+  await a.cdp("Fetch.enable", { patterns: [{ urlPattern: "*jsdelivr*" }, { urlPattern: "*r2.dev*" }] })
+  for (const n of ["lab.jpg", "path.jpg"]) { await a.pick(await picture(a, n)); expect(await a.until(`${record(n)}.then((e) => !!e?.tk)`)).toBe(true) }
+  const hits = "document.querySelectorAll('#seekpane .th[data-act=photo]').length"
+  const n = "document.querySelector('.hdr .bar .n')?.textContent"
+  const hit = "import('/app.js').then((m) => m.owned[document.querySelector('#seekpane .th[data-act=photo]')?.dataset.id]?.path)"
+  await a.ev(`(async () => { const m = await import("/app.js"), { drive } = await import("/drive.js"), { seek } = await import("/apps/photos/seek.js")
+    localStorage.seek = "1"
+    const id = (n) => Object.entries(m.owned).find(([, e]) => e.path.endsWith("/" + n))[0]
+    const rec = { op: "meta", m: { [id("lab.jpg")]: { desc: "A seed health workshop with the National Institute of Forestry, Agriculture, and Livestock Research.", country: "People's Republic of China", cam: "EASTMAN KODAK COMPANY KODAK Z740 ZOOM DIGITAL CAMERA" } } }
+    await drive.journal(rec); m.applyRec(m.owned, rec); m.state.entries = { ...m.owned }
+    seek.load = async () => {}; seek.count = () => 2; seek.search = async (q) => (q === "nothing" ? [] : [id("path.jpg")]) // the model: whatever is asked, the other picture
+    m.dispatch({ type: "go", app: "photos", path: "/" }); return 1 })()`)
+  // The model's answer, whatever the words: a caption word, the start of a make, the start of a country.
+  for (const q of ["forest path", "east asian temple", "peop"]) {
+    await a.ev("import('/app.js').then((m) => { m.dispatch({ type: 'pq', value: 'nothing' }); return 1 })")
+    expect(await a.until(`${hits} === 0 && ${n} === '0'`)).toBe(true)
+    await a.ev(`import('/app.js').then((m) => { m.dispatch({ type: 'pq', value: ${JSON.stringify(q)} }); return 1 })`)
+    expect(await a.until(`${hits} === 1 && ${n} === '1' && ${hit}.then((p) => /\\/path\\.jpg$/.test(p))`)).toBe(true)
+  }
+  // A whole word of the metadata: the filter, the model aside.
+  for (const q of ["kodak", "People's Republic of China"]) {
+    await a.ev(`import('/app.js').then((m) => { m.dispatch({ type: 'pq', value: ${JSON.stringify(q)} }); return 1 })`)
+    expect(await a.until(`${hits} === 1 && ${n} === '1' && ${hit}.then((p) => /\\/lab\\.jpg$/.test(p))`)).toBe(true)
+  }
+}, 60_000)
+
+// A picture's chips in the viewer: its year, its place, then the words it looks like — each counting what a tap on it
+// shows, the search's own answer to the word (the metadata's count for a year or a place, the model's gated answer
+// through the same filters for a word), and a tap puts the word in the field and shows that many.
+test.skipIf(!CHROME)("photos: the viewer's chips count what a tap on them shows", async () => {
+  const a = await firstDevice(await serve())
+  await a.cdp("Fetch.enable", { patterns: [{ urlPattern: "*jsdelivr*" }, { urlPattern: "*r2.dev*" }] })
+  for (const n of ["lab.jpg", "path.jpg"]) { await a.pick(await picture(a, n)); expect(await a.until(`${record(n)}.then((e) => !!e?.tk)`)).toBe(true) }
+  const year = new Date().getFullYear()
+  await a.ev(`(async () => { const m = await import("/app.js"), { drive } = await import("/drive.js"), { seek } = await import("/apps/photos/seek.js")
+    localStorage.seek = "1"
+    const id = (n) => Object.entries(m.owned).find(([, e]) => e.path.endsWith("/" + n))[0]
+    const rec = { op: "meta", m: { [id("lab.jpg")]: { country: "Switzerland" } } }
+    await drive.journal(rec); m.applyRec(m.owned, rec); m.state.entries = { ...m.owned }
+    seek.load = async () => {}; seek.count = () => 2; seek.has = () => true; seek.similar = () => []; seek.warm = () => true
+    seek.tags = async (x) => (x === id("lab.jpg") ? [{ word: "bench", p: 0.5 }, { word: "microscope", p: 0.2 }] : [])
+    seek.search = async (q) => ({ bench: [id("lab.jpg"), id("path.jpg")], microscope: [id("lab.jpg")] })[q] ?? [] // the model: the bench is in both, the microscope in one
+    m.dispatch({ type: "go", app: "photos", path: "/" }); return 1 })()`)
+  expect(await a.until("document.querySelectorAll('.photos .th[data-act=photo]').length === 2")).toBe(true)
+  await a.ev("import('/app.js').then((m) => { document.querySelector(`.photos .th[data-id=\"${Object.entries(m.owned).find(([, e]) => e.path.endsWith('/lab.jpg'))[0]}\"]`).click(); return 1 })")
+  const chips = "[...document.querySelectorAll('.lightbox .about .tags .chip')].map((c) => c.textContent)"
+  expect(await a.until(`${chips}.length === 4 && ${chips}.every((c) => /\\d$/.test(c))`)).toBe(true)
+  expect(await a.ev(chips)).toEqual([`${year} 2`, "Switzerland 1", "Bench 2", "Microscope 1"])
+  await a.ev("[...document.querySelectorAll('.lightbox .about .tags .chip')].find((c) => c.textContent.startsWith('Bench')).click(); 1")
+  expect(await a.until("!document.querySelector('.lightbox') && document.querySelector('.pq')?.value === 'bench' && document.querySelector('.hdr .bar .n')?.textContent === '2'")).toBe(true)
 }, 60_000)
 
 // A phone shell (a fake DriveShell answering the photos and files bridges): one Back up covers the camera roll and a

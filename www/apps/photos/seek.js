@@ -19,6 +19,18 @@ const QUANT = "i8" // per-vector-scaled int8: measured ±1 rank vs float; sign b
 // cos 0.999) and the shells' Core ML tower (ios/Drive/Index.swift, cos 0.9999) agree; chunks without this tag
 // are dropped and re-embedded.
 export const VIS = "f32"
+// SigLIP's pairing head: sigmoid(scale · cosine + bias) is the model's own probability that a text fits a picture —
+// calibrated across words, so one threshold serves every tag (seek-words.py prints both when it embeds the words).
+const LOGIT_SCALE = 112.8
+const LOGIT_BIAS = -16.77
+const WORDS = "seek-words-384-2107.bin" // the vocabulary a picture is read against (seek-words.py): named by its count, a rebuild is a new name
+const WORDS_VPP = 3 // one row per template (TEMPLATES below): a photo's word is the best of the three, like a query
+const TAG_MIN = 0.015 // measured on the demo's 3.5k photos: 87% get a word, a median of 3; 0.03 left a quarter with none
+// A query's answer is every photo at or above this, by the same head — the best of its views and templates, so junk
+// still lands on a few. Measured on the demo (3.6k): sunset 96, temple 25, cat 28, bull 11, street 269; "zzz" 5,
+// "qwerty" 10, "sqdkjnwcxkj" 0. At 0.03: sunset 105, temple 38 — and "zzz" 18. A fixed top-60 answered 60 to every word.
+const QUERY_MIN = 0.05
+const QUERY_MAX = 600 // what a pane will hold of "street" on a 30k library: the best of them
 const FLUSH_N = 32 // vectors per s/ chunk: small enough that a crash loses little
 // Fold chunks into /.seek beyond this — on a device that builds the index (seek.builds: a desktop page) only. A phone
 // that folded wrote 73 MB from a web process iOS kills at will: one killed mid-PUT tore /.seek for every device.
@@ -104,6 +116,19 @@ export function topk(scores, k, skip = -1) {
   for (let i = 0; i < scores.length; i++) if (i !== skip) ids.push(i)
   ids.sort((a, b) => scores[b] - scores[a])
   return ids.slice(0, k)
+}
+
+// The words a picture looks like: its global view against every word's templates (the best of a word's three rows),
+// SigLIP's own sigmoid as the probability, the words at or above `min` by probability, `k` at most. `row`/`qs`:
+// the picture's int8 row and scale, as stored. Returns [{ word, p }].
+export function wordScores(row, qs, words, min = TAG_MIN, k = 5) {
+  const s = floatScores(Float32Array.from(row, (x) => x * qs), words.flat, words.scales, WORDS_VPP)
+  const out = []
+  for (let i = 0; i < s.length; i++) {
+    const p = 1 / (1 + Math.exp(-(LOGIT_SCALE * s[i] + LOGIT_BIAS)))
+    if (p >= min) out.push({ word: words.ids[i], p })
+  }
+  return out.sort((a, b) => b.p - a.p).slice(0, k)
 }
 
 // A chunk of the index: `ids`, their rows (`flat`, or `rows` — one Int8Array each — from a build's staging) and
@@ -253,6 +278,13 @@ export function rrfTopk(scores, ranks, k, K = 60) {
   order.forEach((p, r) => { fused[p] = 1 / (K + r + 1) })
   for (const [p, r] of ranks) if (p >= 0 && p < scores.length) fused[p] += 1 / (K + r)
   return topk(fused, k)
+}
+
+// A query's hits: the photos that fit it (QUERY_MIN, the model's own probability on the cosine) and those a literal
+// text hit names (`ranks`, textRanks), fused by rank, best first, `k` at most. Nothing fits: nothing.
+export function queryHits(scores, ranks, k) {
+  const fits = (i) => 1 / (1 + Math.exp(-(LOGIT_SCALE * scores[i] + LOGIT_BIAS))) >= QUERY_MIN || !!ranks?.has(i)
+  return rrfTopk(scores, ranks, scores.length).filter(fits).slice(0, k)
 }
 
 async function gzip(bytes) {
@@ -481,6 +513,7 @@ if (IN_WORKER) {
       return null
     }
     if (msg.op === "text") return embedText(msg.texts)
+    if (msg.op === "words") { const b = await loadEnc(WORDS, "downloading words"); return b }
     // One decode, five views: full frame + quadrants, batched in one forward.
     // A card filling 15% of a selfie owns ~60% of one quadrant — findable.
     const { RawImage } = await boot()
@@ -531,6 +564,7 @@ if (IN_WORKER) {
 const store = (vpp) => ({ vpp, ids: [], flat: new Int8Array(0), scales: new Float32Array(0), pos: new Map(), version: "" })
 let idx = store(VECS)
 let loadP = null
+let wordsP = null // the vocabulary, once read: the model's, not the account's — a lock leaves it
 let worker = null
 let seq = 0
 const jobs = new Map()
@@ -732,12 +766,15 @@ async function ocrThumb(bytes) {
   return normTxt(words.join(" ")).slice(0, 500)
 }
 
-function* ocrEntries() {
+// The literal text of every indexed picture: what was read off it (OCR), and what the caller knows it says
+// (`texts`: [id, text] — a Takeout's caption, its people). Normalized here; OCR is stored that way.
+function* textEntries(texts) {
   for (const [id, t] of ocr) {
     if (!t) continue
     const at = idx.pos.get(id)
     if (at != null) yield [at, t]
   }
+  if (texts) for (const [id, t] of texts) { const at = idx.pos.get(id); if (at != null) yield [at, normTxt(t)] }
 }
 
 // Latest-wins query embedding: slow typing fires one search per keystroke, and
@@ -829,7 +866,8 @@ export const seek = {
   // BOTH before and after the embed — an in-flight forward (~28 ms) cannot be
   // aborted, but its 62 ms main-thread scan can and must be skipped. A query
   // superseded DURING the scan itself still finishes it (accepted: one scan).
-  async search(q, k = 12) {
+  // Returns the ids that fit (QUERY_MIN), best first, `k` at most; a literal hit in what a picture says stays in.
+  async search(q, texts, k = QUERY_MAX) {
     const loading = this.load() // index bytes and engine JS side by side, not one after the other
     const vecs = await embedQuery(q)
     await loading
@@ -838,10 +876,11 @@ export const seek = {
     if (!vecs || qLatest !== q) return null
     const { flat, scales } = chunkOf(idx) // the rows in use: the buffers run past them
     const scores = floatScoresMulti(vecs, flat, scales, VECS)
-    // OCR fusion: reciprocal-rank blend of the vector ranking with literal
-    // text hits — "Vitale" is printed on the card. Queries with no text hit
-    // keep the pure vector order.
-    return rrfTopk(scores, textRanks(q, ocrEntries()), k).map((i) => idx.ids[i])
+    // Text fusion: reciprocal-rank blend of the vector ranking with literal hits in what the picture says — "Vitale"
+    // printed on the card, "CIMMYT" in its caption. Evidence, never a filter: a caption word that is also a thing to
+    // see ("forest") lifts its picture and leaves the model's forests in. Queries with no text hit keep the pure
+    // vector order.
+    return queryHits(scores, textRanks(q, textEntries(texts)), k).map((i) => idx.ids[i])
   },
 
   similar(id, k = 12) {
@@ -849,6 +888,17 @@ export const seek = {
     if (at == null) return []
     const { flat, scales } = chunkOf(idx)
     return topk(similarScores(at, flat, scales, VECS), k, at).map((i) => idx.ids[i])
+  },
+
+  // The words one indexed picture looks like, from the vocabulary shipped beside the model (seek-words.py): one
+  // scan, no model; the words come in once per device (4.8 MB, the worker's OPFS). Empty when nothing fits.
+  words() { return (wordsP ??= embed({ op: "words" }).then((b) => unpackIndex(b, WORDS_VPP) ?? Promise.reject(new Error("words: bad file"))).catch((e) => { wordsP = null; throw e })) },
+  async tags(id, k = 5) {
+    const at = idx.pos.get(id)
+    if (at == null) return []
+    const words = await this.words()
+    const r = at * VECS
+    return wordScores(idx.flat.subarray(r * DIM, (r + 1) * DIM), idx.scales[r], words, TAG_MIN, k)
   },
 
   // Look-alikes of one picture rather than of one entry: a video frame is a subject of its own,

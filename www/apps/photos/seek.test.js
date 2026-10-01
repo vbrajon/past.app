@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { drive } from "../../drive.js"
-import { DIM, VECS, floatScores, floatScoresMulti, normTxt, packIndex, packText, quantize8, rrfTopk, seek, similarScores, textRanks, topk, unpackIndex, unpackText } from "./seek.js"
+import { DIM, VECS, floatScores, floatScoresMulti, normTxt, packIndex, packText, quantize8, queryHits, rrfTopk, seek, similarScores, textRanks, topk, unpackIndex, unpackText, wordScores } from "./seek.js"
 
 // Deterministic pseudo-random vectors (LCG), roughly zero-centered like embeddings.
 function lcg(seed) {
@@ -34,6 +34,30 @@ test("quantize8 dequantizes back to ~the unit vector", () => {
   const { row, s } = quantize8(v)
   const deq = Float32Array.from(row, (x) => x * s)
   expect(cos(v, deq)).toBeGreaterThan(0.9995)
+})
+
+// A picture's words: a word fits through any of its three templates, the model's sigmoid gates them (a stranger sits
+// near cosine 0: p ≈ 5e-8; a fit is cosine 0.1–0.25, where the sigmoid still tells them apart), the fit sorts them,
+// `k` caps them.
+test("wordScores: best template counts, the sigmoid gate drops strangers, order by fit", () => {
+  const unit = (v) => { const n = Math.hypot(...v); return Float32Array.from(v, (x) => x / n) }
+  const pic = unit(vec(1))
+  const at = (seed, c) => { // a word at cosine c of the picture: c·pic + √(1−c²)·(a unit vector orthogonal to pic)
+    const v = vec(seed), d = v.reduce((a, x, j) => a + x * pic[j], 0)
+    const r = unit(Float32Array.from(v, (x, j) => x - d * pic[j]))
+    return Float32Array.from(pic, (x, j) => c * x + Math.sqrt(1 - c * c) * r[j])
+  }
+  // word 0 fits through its third template only (0.14 → p ≈ 0.27); word 1 fits better, first template (0.20 → p ≈ 0.997); words 2-3 are strangers.
+  const rows = [vec(10), vec(11), at(12, 0.14), at(20, 0.2), vec(21), vec(22), vec(30), vec(31), vec(32), vec(40), vec(41), vec(42)]
+  const qz = rows.map(quantize8)
+  const flat = new Int8Array(rows.length * DIM)
+  qz.forEach((q, i) => flat.set(q.row, i * DIM))
+  const words = { ids: ["through its third template", "closest", "stranger", "another stranger"], flat, scales: Float32Array.from(qz, (q) => q.s) }
+  const { row, s } = quantize8(pic)
+  const got = wordScores(row, s, words, 0.015, 5)
+  expect(got.map((t) => [t.word, Math.round(t.p * 100)])).toEqual([["closest", 100], ["through its third template", 27]])
+  expect(wordScores(row, s, words, 0.015, 1).map((t) => t.word)).toEqual(["closest"])
+  expect(wordScores(row, s, words, 0.5).map((t) => t.word)).toEqual(["closest"])
 })
 
 test("grouped scoring: a photo wins via ANY of its views", () => {
@@ -175,6 +199,16 @@ test("rrfTopk: no ranks preserves vector order; a text hit lifts a deep photo", 
   // relative order of non-hit photos is untouched
   const rest = rrfTopk(scores, new Map([[90, 1]]), 10).filter((p) => p !== 90)
   expect(rest).toEqual([...rest].sort((a, b) => a - b))
+})
+
+// A query's answer is what fits, not a top-k: cosine 0.18 is p ≈ 0.98, 0.12 p ≈ 0.04 (out), 0.0 nothing; a literal
+// hit below the gate stays in, and leads (rrfTopk); the best first; nothing fits, nothing.
+test("queryHits: the gate admits what fits and what a text hit names, best first, nothing for nothing", () => {
+  const scores = Float32Array.from([0.12, 0.18, 0.0, 0.16, 0.02])
+  expect(queryHits(scores, null, 10)).toEqual([1, 3])
+  expect(queryHits(scores, new Map([[4, 1]]), 10)).toEqual([4, 1, 3]) // a literal hit outranks the vector's best: "Vitale" printed on the card
+  expect(queryHits(scores, null, 1)).toEqual([1])
+  expect(queryHits(Float32Array.from([0.0, 0.05, 0.1]), null, 10)).toEqual([])
 })
 
 // A give link carries the search index of what it gives: only those ids, from every index (photos, film moments, read

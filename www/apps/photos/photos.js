@@ -2,7 +2,7 @@
 // registry, takes core's state and services from its exports and its thumbs from media.js (needed: the gallery is
 // thumbs). Delete this file's <script> in index.html and the page boots without a Photos app.
 import { drive } from "../../drive.js"
-import { IMAGE, VIDEO, catchup, deviceName, diag, dispatch, esc, framed, painted, picked, register, render, searchBar, showcase, state, tint, wide } from "../../app.js"
+import { IMAGE, VIDEO, catchup, deviceName, diag, dispatch, esc, framed, owned, painted, picked, register, render, searchBar, showcase, state, tint, wide } from "../../app.js"
 import { flushMeta, genThumb, genVideoThumb, listThumbs, loadThumb, phUrl, stageHead, stagePlace, thumbCache, thumbKnown, thumbOnlyBytes, thumbsWarm, videoCells, warmThumbs } from "../media/media.js"
 import { countryName } from "../media/places.js"
 
@@ -198,20 +198,25 @@ function bindRail(g) {
     }
     onGridScroll(g)
   }, { passive: true })
-  const onRail = (e) => {
-    const row = e.target.closest?.(".rail-y")
-    if (row && !(e.clientY > 0)) {
-      seekYear(g, [...rail.children].indexOf(row), 0.5)
-      return
-    }
+  // Tap or slide: a press seeks once it moves 6 px; a tap goes through to what lies beneath the rail, a photo most often.
+  // .live: the rail slid — by a finger or a pressed mouse; a mouse merely passing lights nothing.
+  let press = null
+  rail.addEventListener("pointerdown", (e) => { rail.setPointerCapture?.(e.pointerId); press = { y: e.clientY, moved: false } })
+  rail.addEventListener("pointermove", (e) => {
+    hoverRail(g, e)
+    if (!press || !e.buttons || (!press.moved && Math.abs(e.clientY - press.y) < 6)) return
+    press.moved = true
+    rail.classList.add("live")
     railSeek(g, e)
-  }
-  // .live: the rail held — a finger from its touch, a mouse from its press; a mouse merely passing lights nothing.
-  rail.addEventListener("pointerdown", (e) => { rail.setPointerCapture?.(e.pointerId); rail.classList.add("live"); railSeek(g, e) })
-  rail.addEventListener("mousedown", onRail)
-  rail.addEventListener("click", onRail)
-  rail.addEventListener("pointermove", (e) => { hoverRail(g, e); if (e.buttons) railSeek(g, e) })
-  rail.addEventListener("pointerenter", (e) => { if (e.pointerType !== "mouse") rail.classList.add("live"); hoverRail(g, e) })
+  })
+  rail.addEventListener("pointercancel", () => { press = null })
+  rail.addEventListener("click", (e) => {
+    const row = e.target.closest?.(".rail-y")
+    if (row && !(e.clientY > 0)) return seekYear(g, [...rail.children].indexOf(row), 0.5) // a click with no point: assistive tech
+    if (press?.moved) return
+    document.elementsFromPoint(e.clientX, e.clientY).find((n) => !rail.contains(n))?.dispatchEvent(new MouseEvent("click", e)) // ⌘/Ctrl ride along: a pick
+  })
+  rail.addEventListener("pointerenter", (e) => hoverRail(g, e))
   // Let go: the chip back on the position; at the grid's top the header, as always. A finger's badges linger 700 ms.
   const rest = () => {
     rail.classList.remove("live")
@@ -547,17 +552,17 @@ function memoriesRowsOf() {
 // title), instant, works without the model.
 // Words no photo's metadata holds are the model's: `{ ids, text }` — the photos the metadata words keep (every photo
 // when there are none), and the words left over ("sunset" in "sunset 2024"), "" when there are none.
-// A filename token has to start the name or be one of its segments: "vacation.jpg" is no hit
-// for "cat" — that one is the model's job.
-const nameHit = (name, tok) => name.startsWith(tok) || name.split(/[^a-z0-9]+/).includes(tok)
+// What a picture's metadata says, as whole words: a token filters on one it equals, in a row for a token that holds
+// several ("people's" in "People's Republic of China"). Never on one it starts: "east" is not EASTMAN KODAK, "cat"
+// is not "vacation.jpg", "swit" is not Switzerland — those are the model's, until the word is whole.
+const wordsOf = (s) => String(s).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+const wordHit = (text, tok) => { const ws = wordsOf(text), ts = wordsOf(tok); return ts.length > 0 && ws.some((_, i) => ts.every((t, j) => ws[i + j] === t)) }
 const KIND = { photo: "image", photos: "image", image: "image", images: "image", video: "video", videos: "video", clip: "video", clips: "video" }
-const placeOf = (p) => [p.city, p.state, p.country].filter(Boolean).join(" ").toLowerCase()
+const placeOf = (p) => [p.city, p.state, p.country].filter(Boolean).join(" ")
 // Where Google Photos says a picture came from (a Takeout's `from`), as the Tags and Source chips name it.
 const FROM = { partner: "Partner", phone: "Phone", web: "Web", picasa: "Picasa", drive: "Drive", creation: "Creations" }
 // How a picture was made, as the file says (media/embed.js fileMeta), as the Source chips name it.
 const SHOT = { camera: "Camera", screenshot: "Screenshot", received: "Received" }
-// A caption or a name is words: a token is a hit on a word it starts, typed as far as it goes.
-const wordHit = (text, tok) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).some((w) => w.startsWith(tok))
 function metaHits(query) {
   const ph = gallery()
   let year = null, month = null, day = null, kind = null, monthAt = -1, mine = false, shot = ""
@@ -577,9 +582,12 @@ function metaHits(query) {
   const d = nums.find(([at]) => monthAt >= 0 && Math.abs(at - monthAt) === 1)
   if (d) day = Number(d[1])
   toks.push(...nums.filter((n) => n !== d).map(([, tok]) => tok))
-  const matches = (p, tok) => (p.cam || "").toLowerCase().includes(tok) || (p.lens || "").toLowerCase().includes(tok) || placeOf(p).includes(tok) || (p.by ? deviceName(p.by).toLowerCase().includes(tok) : false) || nameHit(p.name.toLowerCase(), tok)
-    || (p.fav === true && /^favou?rites?$/.test(tok)) || FROM[p.from]?.toLowerCase() === tok || (p.people || []).some((n) => wordHit(n, tok)) || (p.desc ? wordHit(p.desc, tok) : false) || (p.title ? nameHit(p.title.toLowerCase(), tok) : false)
-  // A leftover token names a camera, a place, a file, a person, an origin or a caption word here, else it's the model's ("cat").
+  // A camera, a lens, a place, a device, a file, a name from Google, a person: a whole word of theirs.
+  const matches = (p, tok) => [p.cam, p.lens, placeOf(p), p.by && deviceName(p.by), p.name, p.title, ...(p.people || [])].some((t) => t && wordHit(t, tok))
+    || (p.fav === true && /^favou?rites?$/.test(tok)) || FROM[p.from]?.toLowerCase() === tok
+  // A leftover token names a camera, a place, a file, a person or an origin here, else it's the model's ("cat"). A
+  // caption is not asked: its words are common ones ("forest" in a Takeout's paragraph), and a filter on them would
+  // leave the model's forests out — captions reach the search as literal evidence instead (seek.search `texts`).
   const text = toks.filter((tok) => !ph.months.some((mo) => mo.items.some((p) => matches(p, tok))))
   const words = toks.filter((tok) => !text.includes(tok))
   // A day asked for ("sep 26", "sep 26 2021": a memory's link) is the photo's own date, as the shells date it (t, else
@@ -599,6 +607,10 @@ function metaHits(query) {
     }
   }
   return { ids, text: text.join(" ") }
+}
+// What the gallery's pictures say in words (a Takeout's captions), for the search to weigh beside what it reads off them.
+function* captionsOf(ph) {
+  for (const mo of ph.months) for (const p of mo.items) if (p.desc) yield [p.id, p.desc]
 }
 // What the gallery holds, as chips, a family per line: Type, Date, Place, People, Tags, Source. A tap toggles its word
 // in the field, one per step of a family: another chip of the step takes its place. Nothing moves on a tap: the lines
@@ -642,9 +654,8 @@ function facetsHTML(q) {
   // answer the hits come from, so a chip's count is what its tap shows. null: the library.
   const within = (s) => {
     if (!s) return null
-    const { ids, text } = metaHits(s)
-    const hits = text && photoSeek.text === text ? new Set(photoSeek.hits) : null
-    return new Set(hits ? ids.filter((id) => hits.has(id)) : ids)
+    const { text } = metaHits(s)
+    return new Set(answerOf(s, text && photoSeek.text === text ? photoSeek.found : null, ph))
   }
   const lines = []
   for (const f of FACETS) {
@@ -672,20 +683,25 @@ function facetsHTML(q) {
 }
 let adopting = null
 let asked = "" // the query the last schedule took: a query set by other means (a ?q= scene) is scheduled when its pane paints
+// A query's answer, from the model's (`found`): the gallery's pictures among them — a Live Photo's clip counts as its
+// still, once; the ids the metadata and the chips know — kept by the metadata words. Folded again whenever it is
+// used: a gallery the sync filled after the answer holds more of it. `found` null: the metadata's answer alone.
+function answerOf(q, found, lib = gallery()) {
+  const { ids } = metaHits(q)
+  if (!found) return ids
+  const at = new Set(ids)
+  return [...new Set(found.filter((id) => lib.ids.has(id)).map((id) => findPhoto(id).id))].filter((id) => at.has(id))
+}
 function schedulePhotoSeek() {
   const q = (state.pq || "").trim()
   clearTimeout(pqTimer)
   asked = q
   if (!q) return
-  const { ids, text } = metaHits(q)
+  const { text } = metaHits(q)
   const lib = gallery()
-  const keep = (hits) => { const at = new Set(ids); return hits.filter((id) => at.has(id)) }
-  if (!text) { photoSeek = { q, ids, lib }; paintSeekPane(); return }
-  // The model's answer as the gallery holds it: a Live Photo's clip counts as its still, once — the ids the metadata
-  // and the chips know. Folded again whenever it is used: a gallery the sync filled after the answer holds more of it.
-  const fold = (found) => [...new Set(found.filter((id) => lib.ids.has(id)).map((id) => findPhoto(id).id))]
+  if (!text) { photoSeek = { q, ids: answerOf(q, null, lib), lib }; paintSeekPane(); return }
   // The same words (a chip tapped beside "sunset"): the metadata filters the answer again, at once.
-  if (photoSeek.text === text && photoSeek.found) { const hits = fold(photoSeek.found); photoSeek = { q, ids: keep(hits), text, found: photoSeek.found, hits, lib }; paintSeekPane(); return }
+  if (photoSeek.text === text && photoSeek.found) { photoSeek = { q, ids: answerOf(q, photoSeek.found, lib), text, found: photoSeek.found, lib }; paintSeekPane(); return }
   if (!seek?.enabled()) {
     // Not opted in on this device yet — but an index in the store means some device was: adopt it and search,
     // rather than showing "Enable" to a visitor who typed a query (the site's "sunset" frame, a second device).
@@ -698,10 +714,9 @@ function schedulePhotoSeek() {
   // the perceived latency instead of protecting anything.
   pqTimer = setTimeout(async () => {
     try {
-      const found = await seek.search(text, 60)
+      const found = await seek.search(text, captionsOf(lib))
       if (!found || state.app !== "photos" || (state.pq || "").trim() !== q) return
-      const hits = fold(found)
-      photoSeek = { q, ids: keep(hits), text, found, hits, lib }
+      photoSeek = { q, ids: answerOf(q, found, lib), text, found, lib }
       paintSeekPane()
     } catch (e) {
       if (state.app !== "photos" || (state.pq || "").trim() !== q) return
@@ -807,6 +822,37 @@ function paintLook(overlay, id, ids, status = "No similar photos or videos") {
   overlay.insertAdjacentHTML("beforeend", `<div class="look${lookOff ? " off" : ""}"><button class="grab" type="button" aria-label="Similar"></button><div class="similar">${ids.length ? ids.map((x) => tileHTML(findPhoto(x))).join("") : `<div class="similar-status" role="status">${esc(status)}</div>`}</div></div>`)
   bindLook(overlay)
   sweepSoon()
+}
+// What the picture is, as chips under its caption (media.js paintAbout wrote the block; the next picture wipes it):
+// its year, its town or country, Partner when Google marked it so, Shared when it is a followed link's — then the
+// words it looks like, once the vocabulary is in. The search's chips, each with how many of the look-alikes below
+// share it — the strip is the set these counts read on, as a facet's count reads on the hits. A tap searches the
+// word, the field taking it as a typed one; Shared is no word the search knows, so it is not a button.
+const titleize = (w) => w.replace(/\p{L}+/gu, (s) => s[0].toUpperCase() + s.slice(1))
+const yearOf = (p) => (p.t || p.mtime ? String(new Date(p.t || p.mtime).getFullYear()) : "")
+// `counts`: word → what its tap shows (the search's answer to it), where known: a metadata word's is the gallery's
+// count, at once; a model word's needs the text tower, warm on a building session, not loaded for this on a phone.
+function paintTags(overlay, id, words, counts) {
+  const about = overlay.querySelector(".about")
+  if (!about) return
+  const p = findPhoto(id)
+  const chip = (word, n, prob) => `<button class="chip" type="button" data-q="${esc(word)}"${prob == null ? "" : ` title="${Math.round(prob * 100)}%"`}>${esc(titleize(word))}${n == null ? "" : ` <span>${n}</span>`}</button>`
+  const meta = [yearOf(p), p.city || p.country || "", p.from === "partner" && "Partner"].filter(Boolean).map((v) => chip(v, answerOf(v, null).length))
+  if (!owned[id]) meta.push(`<span class="chip">Shared</span>`)
+  const el = document.createElement("div")
+  el.className = "tags chips"
+  el.innerHTML = [...meta, ...words.map((t) => chip(t.word, counts.get(t.word), t.p))].join("")
+  el.addEventListener("click", (ev) => {
+    const q = ev.target.closest("[data-q]")?.dataset.q
+    if (!q) return
+    overlay.querySelector("[data-act=close]").click()
+    if (state.app !== "photos") dispatch({ type: "go", app: "photos", path: "/" })
+    dispatch({ type: "pq", value: q })
+    const field = document.querySelector(".pq") // the field stays when the search was already open (chrome): the word into it, as pq-set does
+    if (field) field.value = q
+  })
+  about.querySelector(".tags")?.remove()
+  about.appendChild(el)
 }
 function bindLook(overlay) {
   const grab = overlay.querySelector(".look .grab")
@@ -960,6 +1006,21 @@ const app = {
       }
       if (!index.has(id)) { paintLook(overlay, id, [], video ? "Similar follows the picture" : "Not indexed yet"); return }
       paintLook(overlay, id, index.similar(id, 24))
+      paintTags(overlay, id, [], new Map()) // the year, the place, now; the words once the vocabulary is in (a download the first time)
+      index.tags(id).then(async (words) => {
+        if (!words.length || !current()) return
+        paintTags(overlay, id, words, new Map())
+        // Each word's count is the search's own answer to it — the same path a tap takes — on a session whose text
+        // tower is warm (a desktop's is, ahead of any query); a phone loads it for a search, not for this line.
+        if (!index.warm()) return
+        const counts = new Map()
+        for (const { word } of words) {
+          const found = await index.search(word, captionsOf(gallery()))
+          if (!current()) return
+          if (found) counts.set(word, answerOf(word, found).length)
+        }
+        paintTags(overlay, id, words, counts)
+      }, () => {}) // no vocabulary: the line stands as it is
     } catch {
       if (current()) paintLook(overlay, id, [], "Could not load similar")
     }

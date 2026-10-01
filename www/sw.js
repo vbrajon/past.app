@@ -88,8 +88,13 @@ async function shell() {
 
 self.addEventListener("install", (e) => e.waitUntil(precache().then(() => self.skipWaiting())))
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()))
-// The page asks for the next deploy: the snapshot is taken again and the version it holds answers on the port.
-self.addEventListener("message", (e) => { if (e.data?.type === "precache") e.waitUntil(precache().then((v) => e.ports[0]?.postMessage(v), () => e.ports[0]?.postMessage(null))) })
+// The page asks for the next deploy: the snapshot is taken again and the version it holds answers on the port. A page
+// the worker does not control (a hard reload: the browser bypassed it) asks to be: on a fresh snapshot, so its next
+// module comes from the deploy the page runs, never half of two.
+self.addEventListener("message", (e) => {
+  if (e.data?.type === "precache") e.waitUntil(precache().then((v) => e.ports[0]?.postMessage(v), () => e.ports[0]?.postMessage(null)))
+  if (e.data?.type === "claim") e.waitUntil(precache().catch(() => {}).then(() => self.clients.claim()))
+})
 
 self.addEventListener("fetch", (e) => {
   const req = e.request

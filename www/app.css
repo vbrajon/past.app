@@ -157,13 +157,14 @@ audio.pv-player { width: min(100%, 480px); }
 .photos { flex: 1; min-height: 0; display: flex; position: relative; }
 .photos .view { padding-top: var(--top); }
 .photos .view > [data-label] { overflow: hidden; }
-/* the search bar: it covers the header, the pane below it holds what it finds. ✕ clears the field (shown with text), Cancel leaves. */
+/* the search bar: it covers the header, the pane below it holds what it finds. ✕ clears the field (shown with text), Cancel leaves.
+   Its glyph sits where the header's glyphs sit (8px into a 36px button, their colour), Cancel ends where its buttons end. */
 .bar {
   display: flex; align-items: center; gap: 8px; height: 100%; flex: 1; min-width: 0;
-  padding: 0 calc(var(--gutter, 16px) - 8px) 0 var(--gutter, 16px);
+  padding: 0 0 0 8px;
   background: none; border: 0;
 }
-.bar > svg { width: 18px; height: 18px; flex: none; color: var(--muted); }
+.bar > svg { width: 20px; height: 20px; flex: none; }
 .bar input { flex: 1; min-width: 0; height: 100%; border: 0; background: none; color: var(--fg); font-size: 17px; letter-spacing: -0.02em; outline: none; -webkit-appearance: none; }
 .bar input::-webkit-search-cancel-button { display: none; }
 .bar .clear { width: 28px; height: 28px; font-size: 12px; background: var(--hit); }
@@ -171,8 +172,8 @@ audio.pv-player { width: min(100%, 480px); }
 .bar .n:empty { display: none; }
 .bar input:placeholder-shown ~ .clear, .bar input:placeholder-shown ~ .n { display: none; }
 .bar .cancel { flex: none; height: 32px; padding: 0 12px; border: 0; border-radius: 999px; background: var(--btn); color: var(--on-btn); font-size: 13px; font-weight: 600; }
-/* rail: nothing while browsing; the tint, the year badges and the month chip while the grid scrolls or the rail is held (.live: pointer
-   on it, mouse or touch — no :hover, WebKit keeps that lit after a touch), a second past the last scroll on every screen */
+/* rail: nothing while browsing; the tint, the year badges and the month chip while the grid scrolls or the rail is slid (.live: a finger
+   or a pressed mouse sliding on it — no :hover, WebKit keeps that lit after a touch), a second past the last scroll on every screen */
 .rail {
   position: absolute; top: 0; right: 0; bottom: 0; z-index: 2; width: var(--rail);
   display: flex; flex-direction: column;
@@ -284,11 +285,12 @@ audio.pv-player { width: min(100%, 480px); }
 .gauge .track i.me { opacity: 1; }
 .gauge .meta { margin-top: 8px; font-size: 12px; color: var(--muted); text-align: center; }
 .gauge .meta .link { padding: 0; border: 0; background: none; font: inherit; color: var(--fg); text-decoration: underline; text-underline-offset: 2px; }
-.searchpane .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.searchpane .chip { height: 30px; padding: 0 12px; border: 0; border-radius: 999px; background: var(--tile); color: inherit; font-size: 13px; }
-.searchpane .chip span { color: var(--muted); margin-left: 4px; font-variant-numeric: tabular-nums; }
-.searchpane .chip.on { background: var(--btn); color: var(--on-btn); }
-.searchpane .chip.on span { color: inherit; opacity: .7; }
+/* A chip: a word and its count, in the search's facets and under a picture (the words it looks like). */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { height: 30px; padding: 0 12px; border: 0; border-radius: 999px; background: var(--tile); color: inherit; font-size: 13px; cursor: pointer; }
+.chip span { color: var(--muted); margin-left: 4px; font-variant-numeric: tabular-nums; }
+.chip.on { background: var(--btn); color: var(--on-btn); }
+.chip.on span { color: inherit; opacity: .7; }
 /* Photo search: one line per family, its name at the left, lined up with the grid — the same empty or above the hits,
    on a phone or a desk. A line never wraps, it slides sideways; a count holds its width (inline min-width, in digits).
    A chip without a photo under the other filters dims in place; a funnel's step (a city, a month) is outlined. */
@@ -347,6 +349,11 @@ audio.pv-player { width: min(100%, 480px); }
 .lightbox .grab::before { content: ""; width: 36px; height: 4px; border-radius: 999px; background: rgba(255,255,255,.4); }
 .lightbox .look { padding-bottom: env(safe-area-inset-bottom, 0px); }
 .lightbox .look.off .similar { display: none; }
+/* The words the picture looks like, under its caption: the search's chips, centred like the caption, on the viewer's black. */
+.lightbox.photo .about .tags { justify-content: center; margin-top: 10px; }
+.lightbox.photo .about .tags:first-child { margin-top: 0; }
+.lightbox.photo .about .chip { background: #1a1a1a; color: #f3f1ec; }
+.lightbox.photo .about .chip span { color: rgba(243,241,236,.55); }
 /* One tile tall, always: a status message leaves the strip the height it has with look-alikes in it. */
 .lightbox .similar { display: flex; gap: 2px; height: calc((100vw - 6px) / 4); overflow: auto hidden; overscroll-behavior: none; scroll-snap-type: x mandatory; scrollbar-width: none; background: #000; }
 .lightbox .similar::-webkit-scrollbar { display: none; }

@@ -1881,9 +1881,9 @@ export async function update(when) {
   if (when === "hourly" && !document.hidden) { reloadWhenHidden = true; return }
   reload()
 }
-// A framed page (the site's demo, a deck scene) registers no worker of its own, but runs under the one a visit to the
-// account registered: its snapshot goes stale like any other, and the frame is the page that reloads on the new one.
-if (!framed) navigator.serviceWorker?.register("sw.js").catch(() => {})
+// A framed page (the site's demo, a deck scene) registers the worker like any other: its films stream through it
+// (media.js streamTo), and its snapshot goes stale like any other — the frame is the page that reloads on the new one.
+navigator.serviceWorker?.register("sw.js").catch(() => {})
 update("launch").catch(() => {})
 setInterval(() => update("hourly").catch(() => {}), 3600e3)
 document.addEventListener("visibilitychange", () => { if (document.hidden && reloadWhenHidden) reload() })
