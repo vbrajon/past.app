@@ -876,3 +876,22 @@ test.skipIf(!CHROME)("layout: no screen scrolls sideways or paints off the edge,
   }
   expect(found).toEqual([])
 }, 120_000)
+
+// The Source line opens on how a picture was made, however few: one screenshot among thousands of camera shots is a
+// chip, not a word to type. The cap on the line falls on the devices behind them.
+test.skipIf(!CHROME)("photos: the Source line keeps Camera and Screenshot ahead of the devices, whatever their counts", async () => {
+  const a = await firstDevice(await serve())
+  await a.cdp("Fetch.enable", { patterns: [{ urlPattern: "*jsdelivr*" }, { urlPattern: "*r2.dev*" }] }) // no model download: the chips count, they never embed
+  await a.ev(`(async () => { const m = await import("/app.js")
+    const add = {}, t = Date.UTC(2020, 5, 1)
+    for (let d = 0; d < 13; d++) for (let i = 0; i < 2; i++) add["d" + d + "_" + i] = { path: "/photos/2020/d" + d + "_" + i + ".jpg", size: 1, mtime: t, t, cam: "Device " + d, shot: "camera" }
+    add.shot1 = { path: "/photos/2020/shot1.png", size: 1, mtime: t, t, shot: "screenshot" }
+    m.state.entries = { ...m.state.entries, ...add }
+    m.render(); return 1 })()`)
+  await a.ev("document.querySelector('.q-row[data-path=\"/photos\"]').click(); 1")
+  expect(await a.until("!!document.querySelector('.photos .th[data-act=photo]')")).toBe(true)
+  await a.ev("document.querySelector('[data-act=search]').click(); 1")
+  expect(await a.until("!!document.querySelector('#seekpane .facet')")).toBe(true)
+  const source = "(() => { const f = [...document.querySelectorAll('#seekpane .facet')].find((f) => f.querySelector('.meta').textContent === 'Source'); return [...f.querySelectorAll('.chip')].map((c) => c.firstChild.textContent.trim() + ':' + c.querySelector('span').textContent) })()"
+  expect(await a.ev(source)).toEqual(["Camera:26", "Screenshot:1", ...Array.from({ length: 12 }, (_, d) => `Device ${d}:2`)])
+}, 60_000)

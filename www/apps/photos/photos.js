@@ -630,7 +630,7 @@ const FACETS = [
   { title: "Place", key: (p) => p.country, sub: { key: (p) => p.city } },
   { title: "People", key: (p) => p.people },
   { title: "Tags", key: (p) => [p.fav === true && "Favourites", p.from === "partner" ? "Partner" : "Mine"], typed: (tok) => (/^favou?rites?$/.test(tok) ? "Favourites" : tok === "partner" ? "Partner" : tok === "mine" ? "Mine" : undefined) },
-  { title: "Source", key: (p) => [SHOT[p.shot], p.cam, p.by && deviceName(p.by), p.from !== "partner" && FROM[p.from]], order: (ph, lib) => [...Object.values(SHOT).filter((v) => lib[v]), ...byCount(lib).filter((v) => !Object.values(SHOT).includes(v))].slice(0, TOP) },
+  { title: "Source", key: (p) => [SHOT[p.shot], p.cam, p.by && deviceName(p.by), p.from !== "partner" && FROM[p.from]], order: (ph, lib) => [...Object.values(SHOT).filter((v) => lib[v]), ...byCount(lib).filter((v) => !Object.values(SHOT).includes(v)).slice(0, TOP)] },
 ]
 const LINES = 5
 const TOP = 12
