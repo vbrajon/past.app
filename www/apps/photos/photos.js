@@ -2,7 +2,7 @@
 // registry, takes core's state and services from its exports and its thumbs from media.js (needed: the gallery is
 // thumbs). Delete this file's <script> in index.html and the page boots without a Photos app.
 import { drive } from "../../drive.js"
-import { IMAGE, VIDEO, catchup, deviceName, diag, dispatch, esc, framed, owned, painted, picked, register, render, searchBar, showcase, state, tint, wide } from "../../app.js"
+import { IMAGE, VIDEO, catchup, diag, dispatch, esc, framed, owned, painted, picked, register, render, searchBar, showcase, state, tint, wide } from "../../app.js"
 import { flushMeta, genThumb, genVideoThumb, listThumbs, loadThumb, phUrl, stageHead, stagePlace, thumbCache, thumbKnown, thumbOnlyBytes, thumbsWarm, videoCells, warmThumbs } from "../media/media.js"
 import { countryName } from "../media/places.js"
 
@@ -38,7 +38,7 @@ function mediaOf(entries) {
     const video = VIDEO.test(name)
     if ((!image && !video) || e.trash) continue
     // The country as the gallery names it: ours for a code (media/places.js), else the name an import wrote (the demo's).
-    const p = { id, o: e.o, path, size: e.size, k: e.k, mtime: e.mtime, t: e.t, cam: e.cam, lens: e.lens, city: e.city, state: e.state, country: e.cc ? countryName(e.cc) : e.country, by: e.by, dur: e.dur, ph: e.ph, desc: e.desc, fav: e.fav, from: e.from, people: e.people, title: e.title, shot: e.shot, name, image, video }
+    const p = { id, o: e.o, path, size: e.size, k: e.k, mtime: e.mtime, t: e.t, cam: e.cam, lens: e.lens, city: e.city, state: e.state, country: e.cc ? countryName(e.cc) : e.country, dur: e.dur, ph: e.ph, desc: e.desc, fav: e.fav, from: e.from, people: e.people, title: e.title, shot: e.shot, name, image, video }
     if (video) clips.push(p)
     else { stills.set(path.replace(/\.[^.]+$/, "").toLowerCase(), p); items.push(p) }
   }
@@ -559,8 +559,6 @@ const wordsOf = (s) => String(s).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(B
 const wordHit = (text, tok) => { const ws = wordsOf(text), ts = wordsOf(tok); return ts.length > 0 && ws.some((_, i) => ts.every((t, j) => ws[i + j] === t)) }
 const KIND = { photo: "image", photos: "image", image: "image", images: "image", video: "video", videos: "video", clip: "video", clips: "video" }
 const placeOf = (p) => [p.city, p.state, p.country].filter(Boolean).join(" ")
-// Where Google Photos says a picture came from (a Takeout's `from`), as the Tags and Source chips name it.
-const FROM = { partner: "Partner", phone: "Phone", web: "Web", picasa: "Picasa", drive: "Drive", creation: "Creations" }
 // How a picture was made, as the file says (media/embed.js fileMeta), as the Source chips name it.
 const SHOT = { camera: "Camera", screenshot: "Screenshot", received: "Received" }
 function metaHits(query) {
@@ -582,9 +580,11 @@ function metaHits(query) {
   const d = nums.find(([at]) => monthAt >= 0 && Math.abs(at - monthAt) === 1)
   if (d) day = Number(d[1])
   toks.push(...nums.filter((n) => n !== d).map(([, tok]) => tok))
-  // A camera, a lens, a place, a device, a file, a name from Google, a person: a whole word of theirs.
-  const matches = (p, tok) => [p.cam, p.lens, placeOf(p), p.by && deviceName(p.by), p.name, p.title, ...(p.people || [])].some((t) => t && wordHit(t, tok))
-    || (p.fav === true && /^favou?rites?$/.test(tok)) || FROM[p.from]?.toLowerCase() === tok
+  // A camera, a lens, a place, a file, a name from Google, a person: a whole word of theirs. Of what Google says about
+  // a picture's origin (a Takeout's `from`), only a partner's sharing is asked: the rest (a phone, the web, Picasa)
+  // names how it reached Google, not what made it — and the device that put it here is the importer's, every time.
+  const matches = (p, tok) => [p.cam, p.lens, placeOf(p), p.name, p.title, ...(p.people || [])].some((t) => t && wordHit(t, tok))
+    || (p.fav === true && /^favou?rites?$/.test(tok)) || (p.from === "partner" && tok === "partner")
   // A leftover token names a camera, a place, a file, a person or an origin here, else it's the model's ("cat"). A
   // caption is not asked: its words are common ones ("forest" in a Takeout's paragraph), and a filter on them would
   // leave the model's forests out — captions reach the search as literal evidence instead (seek.search `texts`).
@@ -630,7 +630,7 @@ const FACETS = [
   { title: "Place", key: (p) => p.country, sub: { key: (p) => p.city } },
   { title: "People", key: (p) => p.people },
   { title: "Tags", key: (p) => [p.fav === true && "Favourites", p.from === "partner" ? "Partner" : "Mine"], typed: (tok) => (/^favou?rites?$/.test(tok) ? "Favourites" : tok === "partner" ? "Partner" : tok === "mine" ? "Mine" : undefined) },
-  { title: "Source", key: (p) => [SHOT[p.shot], p.cam, p.by && deviceName(p.by), p.from !== "partner" && FROM[p.from]], order: (ph, lib) => [...Object.values(SHOT).filter((v) => lib[v]), ...byCount(lib).filter((v) => !Object.values(SHOT).includes(v)).slice(0, TOP)] },
+  { title: "Source", key: (p) => [SHOT[p.shot], p.cam], order: (ph, lib) => [...Object.values(SHOT).filter((v) => lib[v]), ...byCount(lib).filter((v) => !Object.values(SHOT).includes(v)).slice(0, TOP)] },
 ]
 const LINES = 5
 const TOP = 12
