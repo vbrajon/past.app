@@ -559,8 +559,10 @@ const wordsOf = (s) => String(s).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(B
 const wordHit = (text, tok) => { const ws = wordsOf(text), ts = wordsOf(tok); return ts.length > 0 && ws.some((_, i) => ts.every((t, j) => ws[i + j] === t)) }
 const KIND = { photo: "image", photos: "image", image: "image", images: "image", video: "video", videos: "video", clip: "video", clips: "video" }
 const placeOf = (p) => [p.city, p.state, p.country].filter(Boolean).join(" ")
-// How a picture was made, as the file says (media/embed.js fileMeta), as the Source chips name it.
+// How a picture was made, as the file says (media/embed.js fileMeta), as the Source chips name it. A camera's name
+// without the word (an import's, a head not read yet) says camera on its own.
 const SHOT = { camera: "Camera", screenshot: "Screenshot", received: "Received" }
+const shotOf = (p) => p.shot || (p.cam ? "camera" : undefined)
 function metaHits(query) {
   const ph = gallery()
   let year = null, month = null, day = null, kind = null, monthAt = -1, mine = false, shot = ""
@@ -600,7 +602,7 @@ function metaHits(query) {
     for (const p of mo.items) {
       if (kind === "video" ? !p.video : kind === "image" ? p.video : false) continue
       if (mine && p.from === "partner") continue
-      if (shot && p.shot !== shot) continue
+      if (shot && shotOf(p) !== shot) continue
       if (day != null && (at(p).getDate() !== day || at(p).getMonth() + 1 !== month || (year != null && String(at(p).getFullYear()) !== year))) continue
       if (!words.every((tok) => matches(p, tok))) continue
       ids.push(p.id)
@@ -630,7 +632,7 @@ const FACETS = [
   { title: "Place", key: (p) => p.country, sub: { key: (p) => p.city } },
   { title: "People", key: (p) => p.people },
   { title: "Tags", key: (p) => [p.fav === true && "Favourites", p.from === "partner" ? "Partner" : "Mine"], typed: (tok) => (/^favou?rites?$/.test(tok) ? "Favourites" : tok === "partner" ? "Partner" : tok === "mine" ? "Mine" : undefined) },
-  { title: "Source", key: (p) => SHOT[p.shot], typed: (tok) => (tok === "camera" || tok === "received" || /^screenshots?$/.test(tok) ? SHOT[tok.replace(/s$/, "")] : undefined), sub: { key: (p) => p.cam } },
+  { title: "Source", key: (p) => SHOT[shotOf(p)], typed: (tok) => (tok === "camera" || tok === "received" || /^screenshots?$/.test(tok) ? SHOT[tok.replace(/s$/, "")] : undefined), sub: { key: (p) => p.cam } },
 ]
 const LINES = 5
 const TOP = 12
@@ -675,7 +677,7 @@ function facetsHTML(q) {
     if (f.sub && (on1 || on2)) {
       const base = w1 ? `${rest} ${w1}` : rest
       const c2 = count(f.sub.key, within(base))
-      const subs = (f.sub.order ? f.sub.order(ph) : byCount(c2)).filter((v) => c2[v]).slice(0, TOP)
+      const subs = (f.sub.order ? f.sub.order(ph) : byCount(c2)).filter((v) => c2[v]) // every one: the line scrolls
       if (on2 && !subs.includes(on2)) subs.push(on2)
       chips.splice(on1 ? list.indexOf(on1) + 1 : 0, 0, ...subs.map((v) => chip(v, c2[v] || 0, lib2[v], v === on2 ? base : tidy(`${base} ${v}`), v === on2, true)))
     }
