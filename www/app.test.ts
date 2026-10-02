@@ -877,9 +877,9 @@ test.skipIf(!CHROME)("layout: no screen scrolls sideways or paints off the edge,
   expect(found).toEqual([])
 }, 120_000)
 
-// The Source line opens on how a picture was made, however few: one screenshot among thousands of camera shots is a
-// chip, not a word to type. The cap on the line falls on the devices behind them.
-test.skipIf(!CHROME)("photos: the Source line keeps Camera and Screenshot ahead of the devices, whatever their counts", async () => {
+// The Source line is how a picture was made — Camera, Screenshot, Received — however few of one kind. The cameras come
+// out under Camera, as cities under a country: a tap on Camera lists them after it, a tap on one adds it to the field.
+test.skipIf(!CHROME)("photos: the Source line is the shot kinds, and Camera chosen unfolds the cameras after it", async () => {
   const a = await firstDevice(await serve())
   await a.cdp("Fetch.enable", { patterns: [{ urlPattern: "*jsdelivr*" }, { urlPattern: "*r2.dev*" }] }) // no model download: the chips count, they never embed
   await a.ev(`(async () => { const m = await import("/app.js")
@@ -892,6 +892,12 @@ test.skipIf(!CHROME)("photos: the Source line keeps Camera and Screenshot ahead 
   expect(await a.until("!!document.querySelector('.photos .th[data-act=photo]')")).toBe(true)
   await a.ev("document.querySelector('[data-act=search]').click(); 1")
   expect(await a.until("!!document.querySelector('#seekpane .facet')")).toBe(true)
-  const source = "(() => { const f = [...document.querySelectorAll('#seekpane .facet')].find((f) => f.querySelector('.meta').textContent === 'Source'); return [...f.querySelectorAll('.chip')].map((c) => c.firstChild.textContent.trim() + ':' + c.querySelector('span').textContent) })()"
-  expect(await a.ev(source)).toEqual(["Camera:26", "Screenshot:1", ...Array.from({ length: 12 }, (_, d) => `Device ${d}:2`)])
+  const source = "(() => { const f = [...document.querySelectorAll('#seekpane .facet')].find((f) => f.querySelector('.meta').textContent === 'Source'); return [...f.querySelectorAll('.chip')].map((c) => (c.classList.contains('on') ? '*' : c.classList.contains('sub') ? '>' : '') + c.firstChild.textContent.trim() + ':' + c.querySelector('span').textContent) })()"
+  expect(await a.ev(source)).toEqual(["Camera:26", "Screenshot:1"])
+  await a.ev("[...document.querySelectorAll('#seekpane .chip')].find((c) => c.textContent.startsWith('Camera')).click(); 1")
+  expect(await a.until("document.querySelector('.pq').value === 'Camera'")).toBe(true)
+  expect(await a.ev(source)).toEqual(["*Camera:26", ...Array.from({ length: 12 }, (_, d) => `>Device ${d}:2`), "Screenshot:1"])
+  await a.ev("[...document.querySelectorAll('#seekpane .chip')].find((c) => c.textContent.startsWith('Device 3')).click(); 1")
+  expect(await a.until("document.querySelector('.pq').value === 'Camera Device 3'")).toBe(true)
+  expect(await a.ev(source)).toEqual(["*Camera:26", ...Array.from({ length: 12 }, (_, d) => `${d === 3 ? "*" : ">"}Device ${d}:2`), "Screenshot:1"])
 }, 60_000)

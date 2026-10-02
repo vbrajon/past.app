@@ -580,9 +580,9 @@ function metaHits(query) {
   const d = nums.find(([at]) => monthAt >= 0 && Math.abs(at - monthAt) === 1)
   if (d) day = Number(d[1])
   toks.push(...nums.filter((n) => n !== d).map(([, tok]) => tok))
-  // A camera, a lens, a place, a file, a name from Google, a person: a whole word of theirs. Of what Google says about
-  // a picture's origin (a Takeout's `from`), only a partner's sharing is asked: the rest (a phone, the web, Picasa)
-  // names how it reached Google, not what made it — and the device that put it here is the importer's, every time.
+  // A camera, a lens, a place, a file, a name from Google, a person: a whole word of theirs. Not the device that put
+  // the picture here (`by`: who uploaded it, not what took it — `cam` names that), and of what Google says about its
+  // origin (a Takeout's `from`) only a partner's sharing: a phone, the web, Picasa name how it reached Google.
   const matches = (p, tok) => [p.cam, p.lens, placeOf(p), p.name, p.title, ...(p.people || [])].some((t) => t && wordHit(t, tok))
     || (p.fav === true && /^favou?rites?$/.test(tok)) || (p.from === "partner" && tok === "partner")
   // A leftover token names a camera, a place, a file, a person or an origin here, else it's the model's ("cat"). A
@@ -617,9 +617,9 @@ function* captionsOf(ph) {
 // and their chips are the library's — the first LINES families with a value that is a filter (not every photo), their
 // TOP values — whatever the field says; a query only turns the counts, and dims a chip the other families' words leave
 // without a photo. Place and Date are funnels: a country chosen offers its cities, a year its months, right after it
-// on the same line (a typed city or month alone, at the line's start). Source opens on how a picture was made (SHOT),
-// then what made it, by count. A count keeps the width of the library's, so no chip nudges the next. Nothing is fetched.
-// A step's `key` names a photo's values; `order`, the values' order when not the counts (`lib`: the library's counts);
+// on the same line (a typed city or month alone, at the line's start), and so is Source: how a picture was made, Camera
+// chosen offering the cameras. A count keeps the width of the library's, so no chip nudges the next. Nothing is fetched.
+// A step's `key` names a photo's values; `order`, the values' order when not the counts;
 // `sub`, the funnel's next step; `typed`, the chip a word metaHits takes for it stands for ("video", "clip" light
 // Videos; "march", Mar).
 const byCount = (lib) => Object.keys(lib).sort((a, b) => lib[b] - lib[a])
@@ -630,7 +630,7 @@ const FACETS = [
   { title: "Place", key: (p) => p.country, sub: { key: (p) => p.city } },
   { title: "People", key: (p) => p.people },
   { title: "Tags", key: (p) => [p.fav === true && "Favourites", p.from === "partner" ? "Partner" : "Mine"], typed: (tok) => (/^favou?rites?$/.test(tok) ? "Favourites" : tok === "partner" ? "Partner" : tok === "mine" ? "Mine" : undefined) },
-  { title: "Source", key: (p) => [SHOT[p.shot], p.cam], order: (ph, lib) => [...Object.values(SHOT).filter((v) => lib[v]), ...byCount(lib).filter((v) => !Object.values(SHOT).includes(v)).slice(0, TOP)] },
+  { title: "Source", key: (p) => SHOT[p.shot], typed: (tok) => (tok === "camera" || tok === "received" || /^screenshots?$/.test(tok) ? SHOT[tok.replace(/s$/, "")] : undefined), sub: { key: (p) => p.cam } },
 ]
 const LINES = 5
 const TOP = 12
@@ -664,7 +664,7 @@ function facetsHTML(q) {
     if (lines.length === LINES) break
     const lib1 = count(f.key)
     const [w1, on1] = chosen(f, lib1)
-    const list = (f.order ? f.order(ph, lib1) : byCount(lib1).slice(0, TOP)).filter((v) => lib1[v] < ph.total)
+    const list = (f.order ? f.order(ph) : byCount(lib1).slice(0, TOP)).filter((v) => lib1[v] < ph.total)
     if (on1 && !list.includes(on1)) list.push(on1) // typed past the library's top: at the end, nothing else moves
     if (!list.length) continue
     const lib2 = f.sub && count(f.sub.key)
