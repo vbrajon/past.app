@@ -1547,12 +1547,24 @@ export const drive = {
   // records and headers sent. `keep(link)`: what the apps take from the link's parts (drive.share `parts`), before
   // `done` — once the moves are over, that closes the link, and the giver's page drops the entries that named them.
   // Returns the server's take as it stands (`.moved` of `.total`), for the page to follow while it is open.
+  // A phone's link drops mid-take (the screen locks, a tunnel, a busy box): a request refused as offline waits out the
+  // pause and goes again, TAKE_TRIES times, unless the server shows it landed — only its answer was lost.
   TAKE_RECORDS: 256,
   TAKE_HEADS: 512,
+  TAKE_TRIES: 8,
+  TAKE_WAIT: 2000,
   async take({ host, from, sid, key }, have, onProgress = () => {}, keep = async () => {}) {
     const before = await this.api("/take")
     if (before?.sid === sid && before.taken) return { recs: [], take: before }
-    const post = (body) => this.api("/take", { method: "POST", body: JSON.stringify({ from, sid, ...body }) })
+    const post = async (body, landed = async () => false) => {
+      for (let tries = 0; ; tries++) {
+        try { return tries && (await landed()) ? null : await this.api("/take", { method: "POST", body: JSON.stringify({ from, sid, ...body }) }) }
+        catch (e) {
+          if ((e.status !== 503 && e.status !== 429) || tries === this.TAKE_TRIES) throw e
+          await new Promise((ok) => setTimeout(ok, Math.max(this.TAKE_WAIT, (this._pauseUntil ?? 0) - Date.now())))
+        }
+      }
+    }
     if (before?.sid !== sid || !before.link) await post({ link: b64u.enc((await this.seal(json.enc({ host, from, sid, key }))).sealed) })
     const link = await this.mountShare(host, sid, key)
     const files = Object.entries(link.link.files)
@@ -1579,7 +1591,9 @@ export const drive = {
     }
     for (let i = queued; i < keys.length; i += this.TAKE_HEADS) {
       const chunk = keys.slice(i, i + this.TAKE_HEADS)
-      await post({ heads: Object.fromEntries(await Promise.all(chunk.map(async ([k, fk]) => [k, b64u.enc(await this.head(fk))]))), total: objects.length })
+      // Sent twice, a chunk would be queued twice and the count the next run resumes from would skip as many keys.
+      const landed = async () => (await this.api("/take"))?.queued >= i + chunk.length
+      await post({ heads: Object.fromEntries(await Promise.all(chunk.map(async ([k, fk]) => [k, b64u.enc(await this.head(fk))]))), total: objects.length }, landed)
       step(chunk.length)
     }
     await keep(link)

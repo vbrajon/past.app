@@ -147,7 +147,7 @@ test("take: given files become the taker's, their objects open under its key alo
     expect([rec.give, rec.invite, rec.parts, acl[rec.sid].give, acl[rec.sid].ids.sort()]).toEqual([true, "t0k", ["s"], true, [`o/${a}`, `o/${a}`, `o/${v}`, `t/${a}`, `t/${a}`, `t/${v}`].sort()])
 
     const done = [], queue = {}, sent = [], links = [] // per headers request: its keys, the records in by then
-    let state = null, cut = 0 // the server's take (account.ts `Take`); `cut`: the headers request that dies on the way
+    let state = null, cut = 0, lose = 0 // the server's take (account.ts `Take`); `cut`: the headers request refused; `lose`: the one that lands, its answer lost
     const taker = Object.assign(Object.create(drive), { origin: "https://past.app/bob", mk: crypto.getRandomValues(new Uint8Array(32)), token: "b", TAKE_HEADS: 2 })
     const journal = () => Promise.all([...box].filter(([k]) => k.startsWith(`${taker.origin}/j/`)).map(async ([, v]) => JSON.parse(new TextDecoder().decode(await taker.decrypt(v)))))
     taker.api = async (path, opts) => {
@@ -158,10 +158,11 @@ test("take: given files become the taker's, their objects open under its key alo
       if (b.link) { links.push(b.link); return (state = { ...state, sid: b.sid, link: b.link }) }
       if (b.records) { for (const r of b.records) box.set(`${taker.origin}/${r.key}`, Buffer.from(r.body, "base64url")); return { written: b.records.length } }
       if (b.heads) {
-        if (cut && !--cut) throw new TypeError("Load failed")
+        if (cut && !--cut) throw Object.assign(new Error("/take: box"), { status: 500 })
         sent.push([Object.keys(b.heads), (await journal()).length])
         Object.assign(queue, b.heads)
-        state = { ...state, total: b.total, queued: Object.keys(queue).length, moved: 0 }
+        state = { ...state, total: b.total, queued: (state.queued ?? 0) + Object.keys(b.heads).length, moved: 0 } // as account.ts counts: a chunk sent twice, twice
+        if (lose && !--lose) throw Object.assign(new Error("offline"), { status: 503 })
         return { take: state }
       }
       done.push(b.sid)
@@ -176,9 +177,10 @@ test("take: given files become the taker's, their objects open under its key alo
     }
     const link = { host: giver.origin, from: "ann", sid: rec.sid, key: rec.key }
     cut = 2
-    await expect(taker.take(link, {})).rejects.toThrow("Load failed")
+    await expect(taker.take(link, {})).rejects.toThrow("/take: box")
     // Another device of the same drive, nothing kept on it: the link comes from the server, sealed under the drive's key.
-    const other = Object.assign(Object.create(drive), { origin: taker.origin, mk: taker.mk, token: "b2", TAKE_HEADS: 2, api: taker.api })
+    const other = Object.assign(Object.create(drive), { origin: taker.origin, mk: taker.mk, token: "b2", TAKE_HEADS: 2, TAKE_WAIT: 0, api: taker.api })
+    lose = 1
     expect(await other.pendingTake()).toEqual(link)
     const have = {}
     for (const x of await journal()) drive.apply({ entries: have }, x)

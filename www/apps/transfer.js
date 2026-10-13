@@ -78,7 +78,9 @@ async function takeGiven() {
   diag.note(`take from ${from}: ${kept ? "link on this device" : "link from the server"}${mediaBusy ? ", waiting for the run under way" : ""}`)
   while (mediaBusy) await new Promise((ok) => setTimeout(ok, 5000))
   attended(async (progress) => {
-    const r = await drive.take(link, owned, (p) => progress(`From ${from} · sending ${Math.floor((p.done / p.of) * 100)}%`), (reader) => Promise.all(contributions("taking", reader)))
+    // Still offline after the take's own retries: what was sent is with the server, the next open sends the rest.
+    const offline = (e) => { if (e.status === 503 || e.status === 429) throw new Error(`The connection dropped while sending the files from ${from}. Open Past again to finish: what was sent is kept.`); throw e }
+    const r = await drive.take(link, owned, (p) => progress(`From ${from} · sending ${Math.floor((p.done / p.of) * 100)}%`), (reader) => Promise.all(contributions("taking", reader))).catch(offline)
     const entries = { ...owned }
     for (const rec of r.recs) applyRec(entries, rec)
     adopt(entries)
@@ -88,7 +90,7 @@ async function takeGiven() {
     while (!t.taken && !t.fatal) {
       progress(`From ${from} · ${Math.floor((100 * (t.moved + t.missing)) / Math.max(1, t.total))}%`)
       await new Promise((ok) => setTimeout(ok, 3000))
-      t = await drive.api("/take")
+      t = await drive.api("/take").catch(() => t) // a poll lost to the network changes nothing: the moves run on the server
     }
     localStorage.removeItem(GIVE)
     if (t.fatal) return `The files from ${from} stopped on their way: ${t.error}. Ask ${from} to send the link again.`
