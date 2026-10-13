@@ -20,10 +20,7 @@ function memStore(url: string): BlobStore {
 }
 const { webdavStore: realWebdav } = await import("../server/webdav") // dynamic and destructured: the mock below rewrites the namespace
 mock.module("../server/webdav", () => ({ webdavStore: (o: { url: string; user: string; pass: string }) => (o.url.startsWith("http://127.0.0.1") ? realWebdav(o) : memStore(o.url)) }))
-mock.module("cloudflare:workers", () => ({
-  DurableObject: class { constructor(readonly ctx: unknown, readonly env: unknown) {} },
-}))
-mock.module("./fleet.html", () => ({ default: "" })) // a wrangler Text rule in prod
+mock.module("./fleet.html", () => ({ default: "" })) // a text import in prod
 mock.module("./signup.html", () => ({ default: "" }))
 mock.module("./members.js", () => ({ default: "" }))
 mock.module("./wish.html", () => ({ default: "" }))
@@ -50,8 +47,8 @@ const bytes = (s: string) => new TextEncoder().encode(s)
 // fails the stale key, and one re-resolve lands the request on the new box.
 test("worker pumps /o/ from the account's placement; a cap minted after a move re-resolves the plane", async () => {
   const ctx = fakeCtx()
-  const authz = new Authz(ctx as never, { ASSETS: {} as Fetcher, AUTHZ: {} as never, APEX: "past.app" })
-  const env = { ASSETS: {} as Fetcher, APEX: "past.app", AUTHZ: { idFromName: (n: string) => n, get: () => authz } as never }
+  const authz = new Authz(ctx as never, { ASSETS: {} as never, AUTHZ: {} as never, APEX: "past.app" })
+  const env = { ASSETS: {} as never, APEX: "past.app", AUTHZ: { idFromName: (n: string) => n, get: () => authz } as never }
   const P = { url: "https://plane-a", user: "u", pass: "p" }
   const Q = { url: "https://plane-b", user: "u", pass: "p" }
   await memStore(P.url).put(".auth/state.json", bytes(`{"recovery":{"pub":"","envelope":"e","proof":"AAAA","label":"paper","counter":0,"at":0}}`))
@@ -96,8 +93,8 @@ test("worker pumps /o/ from the account's placement; a cap minted after a move r
 // passwords, so a cap minted before the reset cannot show the box's 401 here.)
 test("a reset on the same box re-keys: a cap minted after it makes a stale plane re-resolve once", async () => {
   const ctx = fakeCtx()
-  const authz = new Authz(ctx as never, { ASSETS: {} as Fetcher, AUTHZ: {} as never, APEX: "past.app" })
-  const env = { ASSETS: {} as Fetcher, APEX: "past.app", AUTHZ: { idFromName: (n: string) => n, get: () => authz } as never }
+  const authz = new Authz(ctx as never, { ASSETS: {} as never, AUTHZ: {} as never, APEX: "past.app" })
+  const env = { ASSETS: {} as never, APEX: "past.app", AUTHZ: { idFromName: (n: string) => n, get: () => authz } as never }
   const P = { url: "https://plane-r", user: "u", pass: "p1" }
   await memStore(P.url).put(".auth/state.json", bytes(`{"recovery":{"pub":"","envelope":"e","proof":"AAAA","label":"paper","counter":0,"at":0}}`))
   await memStore(P.url).put("o/1", bytes("same box"))
@@ -126,7 +123,7 @@ test("a reset on the same box re-keys: a cap minted after it makes a stale plane
 
 test("claim: first-passkey routes need the cookie the claim link sets; a successful register burns it; 7 days unused it expires until reclaimed", async () => {
   const ctx = fakeCtx()
-  const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } as unknown as Fetcher, AUTHZ: {} as never, APEX: "past.app" }
+  const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } as never, AUTHZ: {} as never, APEX: "past.app" }
   const authz = new Authz(ctx as never, env)
   await authz.place({ url: "https://claim", user: "u", pass: "p" }, { handle: "new", claim: "old" })
   const at = (path: string, init?: RequestInit) => authz.fetch(new Request(`https://past.app${path}`, { ...init, headers: { ...(init?.headers as Record<string, string>), "x-handle": "new" } }))
@@ -167,7 +164,7 @@ test("claim: first-passkey routes need the cookie the claim link sets; a success
 
 test("household: a live session makes an owner; invites fill up to MEMBERS_MAX members, a taken link remembers its handle, drop forgets both", async () => {
   const ctx = fakeCtx()
-  const env = { ASSETS: {} as Fetcher, AUTHZ: {} as never, APEX: "past.app" }
+  const env = { ASSETS: {} as never, AUTHZ: {} as never, APEX: "past.app" }
   const authz = new Authz(ctx as never, env)
   expect(await authz.owner("Bearer x")).toBe(false) // unplaced
   const P = { url: "https://payer", user: "u", pass: "p" }
@@ -214,7 +211,7 @@ test("household: a live session makes an owner; invites fill up to MEMBERS_MAX m
 // A give link as the giver's home stores it: `given` names the keys it hands over, and nothing once it is taken,
 // expired, or an ordinary share; `taken` stamps it once, and only when none of its objects is left in the home.
 test("given filters keys by a live give share; taken closes it", async () => {
-  const authz = new Authz(fakeCtx() as never, { ASSETS: {} as Fetcher, AUTHZ: {} as never, APEX: "past.app" })
+  const authz = new Authz(fakeCtx() as never, { ASSETS: {} as never, AUTHZ: {} as never, APEX: "past.app" })
   const sid = "0123456789abcdef0123456789abcdef", other = "fedcba9876543210fedcba9876543210", old = "00000000000000000000000000000000"
   expect(await authz.given(sid, ["o/1"])).toEqual([]) // unplaced
   const P = { url: "https://giver", user: "u", pass: "p" }
@@ -272,7 +269,7 @@ test("usage: the alarm walks every directory of the box, parts included, and swe
     expect((await realWebdav(P).list("")).map((e) => e.key).sort()).toEqual(["j/1", "o/a", "o/v", "t/a", "x/y/z/deep"])
     asked.length = 0
     const ctx = fakeCtx()
-    const authz = new Authz(ctx as never, { ASSETS: {} as Fetcher, AUTHZ: {} as never, APEX: "past.app" })
+    const authz = new Authz(ctx as never, { ASSETS: {} as never, AUTHZ: {} as never, APEX: "past.app" })
     expect(await authz.usage()).toBeNull() // unplaced
     await authz.place(P, { handle: "u" })
     const t0 = Date.now()

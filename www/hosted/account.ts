@@ -2,7 +2,7 @@
 // core over a `placement`, the Storage Box sub-account whose home is `<handle>`. It answers
 // the API only; the worker is the data plane (`route`) and serves every page. The worker
 // strips `/<handle>` and passes it as `x-handle`. `place` is the one operator mechanism.
-import { DurableObject } from "cloudflare:workers"
+import { DurableObject, type Namespace, type State } from "./durable"
 import { randomBytes, timingSafeEqual } from "node:crypto"
 import { capKeyOf, capSecretOf, createAuthz, SHARE_ID, SHARE_PATH, type Authz as Core, type AuthzKv, type Share } from "../server/authz"
 import { webdavStore } from "../server/webdav"
@@ -13,8 +13,8 @@ export type Placement = { url: string; user: string; pass: string }
 // that verifies caps minted for that placement. Cached per isolate, refreshed on a bad MAC.
 export type Route = { placement: Placement; capKey: string }
 export type Env = {
-  ASSETS: Fetcher
-  AUTHZ: DurableObjectNamespace<Authz>
+  ASSETS: { fetch(req: Request): Promise<Response> }
+  AUTHZ: Namespace<Authz>
   APEX: string
   DEMO?: string // handle of the public read-only demo
   DEMO_CODE?: string
@@ -72,7 +72,7 @@ export function same(a: string, b: string): boolean {
 export class Authz extends DurableObject<Env> {
   private impl: Promise<Core> | null = null
   private readonly kv: AuthzKv
-  constructor(ctx: DurableObjectState, env: Env) {
+  constructor(ctx: State, env: Env) {
     super(ctx, env)
     this.kv = {
       get: (key) => ctx.storage.get(key),

@@ -1,0 +1,21 @@
+# TLS for every host the hosted layer answers, in front of main.ts on loopback. Caddy sets X-Forwarded-For to the
+# client (it trusts no incoming one) and strips X-Fleet-User everywhere but fleet.past.app, where its basic auth
+# names the operator in it (fleet.ts). FLEET_HASH: `caddy hash-password`, in /etc/past/caddy.env.
+(app) {
+	reverse_proxy 127.0.0.1:8787 {
+		header_up -X-Fleet-User
+	}
+}
+
+past.app, drive.past.app, photos.past.app, box.past.app, copy.past.app {
+	import app
+}
+
+fleet.past.app {
+	basic_auth {
+		operator {$FLEET_HASH}
+	}
+	reverse_proxy 127.0.0.1:8787 {
+		header_up X-Fleet-User {http.auth.user.id}
+	}
+}

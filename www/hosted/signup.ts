@@ -6,7 +6,7 @@
 import { err, esc, fail, statusOf } from "../server/authz"
 import { CLAIM_MS, GRACE_MS, handleOf, same, type Env, type Household } from "./account"
 import { createAccount, hetzner, rand, removeAccount, type Created, type Hetzner } from "./fleet"
-import html from "./signup.html"
+import html from "./signup.html" with { type: "text" }
 
 export type SignupEnv = Env & { HETZNER_TOKEN?: string; STRIPE_KEY?: string; STRIPE_WEBHOOK_SECRET?: string }
 type Price = { id: string; recurring: { interval: string; usage_type: string } | null }

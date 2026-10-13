@@ -1,8 +1,7 @@
 import { expect, mock, test } from "bun:test"
 import type { Route } from "./account"
 
-mock.module("cloudflare:workers", () => ({ DurableObject: class { constructor(readonly ctx: unknown, readonly env: unknown) {} } }))
-mock.module("./fleet.html", () => ({ default: "" })) // a wrangler Text rule in prod
+mock.module("./fleet.html", () => ({ default: "" })) // a text import in prod
 mock.module("./signup.html", () => ({ default: "" }))
 mock.module("./members.js", () => ({ default: "" }))
 mock.module("./wish.html", () => ({ default: "" }))
@@ -79,7 +78,7 @@ const place = (sub: string): Route => ({ placement: { url: `https://${sub}.your-
 const routes: Record<string, Route> = { gil: place("u7-sub1"), ria: place("u7-sub2"), far: place("u8-sub1") }
 const shares: Record<string, { ids: string[]; taken?: number }> = {}
 const env = {
-  ASSETS: {} as Fetcher, APEX: "past.app", BOX_MAIN: JSON.stringify({ u7: "mainpass" }) as string | undefined,
+  ASSETS: {} as never, APEX: "past.app", BOX_MAIN: JSON.stringify({ u7: "mainpass" }) as string | undefined,
   AUTHZ: { idFromName: (n: string) => n, get: (h: string) => ({
     owner: async (auth: string) => auth === `Bearer ${h}`,
     route: async () => routes[h] ?? null,

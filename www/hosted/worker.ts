@@ -9,7 +9,7 @@ import { webdavStore } from "../server/webdav"
 import type { BlobStore } from "../server/store"
 import { Authz, handleOf, type Env } from "./account"
 import { fleet } from "./fleet"
-import members from "./members.js"
+import members from "./members.js" with { type: "text" }
 import { report, Reports } from "./reports"
 import { meter, reap, signup } from "./signup"
 import { take } from "./take"
@@ -21,7 +21,7 @@ const COOKIE = /(?:^|;\s*)handle=([a-z0-9-]+)/
 const SHARE_PAGE = /^\/s\/[0-9a-f]{32}$/
 const HOUSEHOLD = /^\/(members|invite|billing)(\/|$)/ // owner routes the worker answers (Stripe, Hetzner), not the DO
 const REFRESH_MS = 10_000
-const METER_CRON = "0 6 1 * *" // wrangler.jsonc triggers: this one meters, the daily one reaps
+const METER_CRON = "0 6 1 * *" // main.ts CRONS: this one meters, the daily one reaps
 const VOUCH_MS = 60_000
 
 // Data plane, one entry per handle per isolate, resolved by a single DO call: the
@@ -194,7 +194,7 @@ export default {
     return env.AUTHZ.get(env.AUTHZ.idFromName(handle)).fetch(fwd)
   },
   // Daily: households whose subscription ended a fortnight ago go. First of the month: terabytes beyond the first, per household, to Stripe.
-  async scheduled(c: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(c.cron === METER_CRON ? meter(env) : reap(env))
+  async scheduled(cron: string, env: Env): Promise<void> {
+    await (cron === METER_CRON ? meter(env) : reap(env))
   },
 }

@@ -1,0 +1,21 @@
+[Unit]
+Description=Past hosted layer (www/hosted/main.ts)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=past
+WorkingDirectory=/srv/past/app/hosted
+EnvironmentFile=/etc/past/env
+Environment=PAST_DB=/srv/past/data/past.db
+ExecStart=/usr/local/bin/bun run main.ts
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/srv/past/data
+
+[Install]
+WantedBy=multi-user.target

@@ -1,5 +1,6 @@
-// fleet.<apex>: the operator surface, one door: Cloudflare Access. The edge signs a JWT
-// we verify (team certs, our AUD); behind it, a person sees the boxes and sub-accounts
+// fleet.<apex>: the operator surface, one door: Caddy's basic auth on that host (deploy/Caddyfile), which names the
+// operator in `X-Fleet-User` and strips that header everywhere else; main.ts listens on loopback only, so nothing
+// but Caddy reaches it. Behind it, a person sees the boxes and sub-accounts
 // (Hetzner API, HETZNER_TOKEN), each account's bytes (its own DO), and may create,
 // re-key or remove an account. A sub-account password is born here and goes to the DO;
 // nobody else ever holds it, `reset` mints another — so HETZNER_TOKEN can open any home
@@ -7,10 +8,10 @@
 // move a given file from one home to another on the same box without copying its bytes.
 import { err, fail } from "../server/authz"
 import { handleOf, type Env } from "./account"
-import html from "./fleet.html"
+import html from "./fleet.html" with { type: "text" }
 import { reportsPage } from "./reports"
 
-type FleetEnv = Env & { HETZNER_TOKEN?: string; ACCESS_TEAM?: string; ACCESS_AUD?: string }
+type FleetEnv = Env & { HETZNER_TOKEN?: string }
 type StorageBoxJson = {
   id: number; name: string; server: string; status: string
   location: { name: string }
@@ -20,47 +21,6 @@ type StorageBoxJson = {
   protection: { delete: boolean }
 }
 type SubaccountJson = { id: number; name: string; username: string; server: string; home_directory: string }
-
-// Access publishes its signing keys per team; keys rotate, so a kid we do not know is fetched once more.
-// The issuer in the token is the source of keys — a team rename must not refuse a just-minted OTP.
-const keys = new Map<string, Promise<CryptoKey | null>>()
-function accessKey(iss: string, kid: string): Promise<CryptoKey | null> {
-  const cache = `${iss}\n${kid}`
-  let k = keys.get(cache)
-  if (!k) {
-    k = fetch(`${iss}/cdn-cgi/access/certs`)
-      .then((r) => r.json() as Promise<{ keys: (JsonWebKey & { kid: string })[] }>)
-      .then((j) => {
-        const jwk = j.keys.find((x) => x.kid === kid)
-        // Workers reject JWKs with Access's extra fields (`use`, `kid`); keep the RSA material only.
-        return jwk ? crypto.subtle.importKey("jwk", { kty: "RSA", n: jwk.n, e: jwk.e }, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]) : null
-      })
-    keys.set(cache, k)
-    k.then((v) => { if (!v) keys.delete(cache) }, () => keys.delete(cache))
-  }
-  return k
-}
-// The email Access vouches for, or null. Fail closed: no team or AUD, no JWT, another team, bad signature, wrong
-// audience, expired. The AUD tag is public (wrangler.jsonc): keys come from the issuer, so the issuer must be ours.
-async function person(req: Request, env: FleetEnv): Promise<string | null> {
-  if (!env.ACCESS_TEAM || !env.ACCESS_AUD) return null
-  const raw = req.headers.get("cf-access-jwt-assertion") ?? req.headers.get("cookie")?.match(/(?:^|;\s*)CF_Authorization=([^;]+)/)?.[1]
-  const jwt = raw ? decodeURIComponent(raw) : ""
-  const [h, p, s] = jwt.split(".")
-  if (!h || !p || !s) return null
-  try {
-    const header = JSON.parse(Buffer.from(h, "base64url").toString()) as { alg?: string; kid?: string }
-    const claims = JSON.parse(Buffer.from(p, "base64url").toString()) as { aud?: string | string[]; exp?: number; iss?: string; email?: string }
-    if (header.alg !== "RS256" || !header.kid) return null
-    const iss = `https://${env.ACCESS_TEAM}.cloudflareaccess.com`
-    if (claims.iss?.replace(/\/$/, "") !== iss) return null
-    const key = await accessKey(iss, header.kid)
-    if (!key || !(await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, Buffer.from(s, "base64url"), Buffer.from(`${h}.${p}`)))) return null
-    if (![claims.aud].flat().includes(env.ACCESS_AUD)) return null
-    if (!claims.exp || claims.exp * 1000 < Date.now()) return null
-    return claims.email ?? "someone"
-  } catch { return null }
-}
 
 type ActionJson = { action: { id: number; status: "running" | "success" | "error"; error?: { message: string } | null } }
 export const rand = (n: number) => Buffer.from(crypto.getRandomValues(new Uint8Array(n))).toString("base64url")
@@ -210,8 +170,8 @@ async function write(req: Request, env: FleetEnv, hz: Hetzner, url: URL, forget:
 }
 
 export async function fleet(req: Request, env: Env, url: URL, forget: (handle: string) => void): Promise<Response> {
-  const fe = env as FleetEnv // vars and secrets declared in wrangler.jsonc next to this file
-  if (!(await person(req, fe))) return Response.json({ error: "access required" }, { status: 401 })
+  const fe = env as FleetEnv // vars and secrets: main.ts VARS and /etc/past/env
+  if (!req.headers.get("x-fleet-user")) return Response.json({ error: "access required" }, { status: 401 })
   if (req.method === "GET" && url.pathname === "/") return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } })
   if (req.method === "GET" && /^\/reports(\/|$)/.test(url.pathname)) return reportsPage(env, url)
   if (!fe.HETZNER_TOKEN) return Response.json({ error: "HETZNER_TOKEN not set" }, { status: 503 })

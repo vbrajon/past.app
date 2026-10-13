@@ -1,11 +1,11 @@
 // Crash reports: what a device sends after it crashed or threw (reporter.js, the page module the worker injects), kept
-// 30 days in one Reports DO and read on fleet.past.app/reports behind Access. A report names its account by handle and
+// 30 days in one Reports DO and read on fleet.past.app/reports, behind the operator's door. A report names its account by handle and
 // carries the device's own numbers and log, scrubbed of the drive's content on the device before it leaves.
-import { DurableObject } from "cloudflare:workers"
+import { DurableObject, type Namespace, type State } from "./durable"
 import { esc } from "../server/authz"
 import { type Env } from "./account"
 
-export type ReportsEnv = Env & { REPORTS: DurableObjectNamespace<Reports> }
+export type ReportsEnv = Env & { REPORTS: Namespace<Reports> }
 type Row = { id: number; at: number; handle: string; version: string; shell: string; title: string; body: string }
 const KEEP_MS = 30 * 86400e3
 const PER_HANDLE_DAY = 10 // a device sends as many a day at most (reporter.js PER_DAY): a phone's day of crashes, whole
@@ -15,7 +15,7 @@ const ROWS_MAX = 5000
 const group = (title: string) => title.replace(/\d+/g, "#")
 
 export class Reports extends DurableObject<Env> {
-  constructor(ctx: DurableObjectState, env: Env) {
+  constructor(ctx: State, env: Env) {
     super(ctx, env)
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, handle TEXT NOT NULL, version TEXT NOT NULL, shell TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL)")
   }

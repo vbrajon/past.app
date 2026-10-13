@@ -1,8 +1,7 @@
 import { expect, mock, test } from "bun:test"
 
-mock.module("cloudflare:workers", () => ({ DurableObject: class { constructor(readonly ctx: unknown, readonly env: unknown) {} } }))
 mock.module("./fleet.html", () => ({ default: "" }))
-mock.module("./signup.html", () => ({ default: "<title>{{title}}</title><h1>{{title}}</h1>{{body}}" })) // a wrangler Text rule in prod
+mock.module("./signup.html", () => ({ default: "<title>{{title}}</title><h1>{{title}}</h1>{{body}}" })) // a text import in prod
 mock.module("./members.js", () => ({ default: "// members" }))
 mock.module("./wish.html", () => ({ default: "" }))
 // Dynamic on purpose: the mocks above must be registered before the modules resolve their imports.
@@ -61,7 +60,7 @@ type Fake = { placed: boolean; claim: boolean; owner: boolean; plan: unknown; pa
 const dos: Record<string, Fake> = {}
 const at = (h: string): Fake => (dos[h] ??= { placed: false, claim: false, owner: false, plan: null, payer: null, members: [], invites: {}, usage: 0, ended: null })
 const env = {
-  ASSETS: { fetch: async () => new Response(`<html><head><base href="/"></head><body><script type="module" src="app.js"></script></body></html>`, { headers: { "content-type": "text/html" } }) } as unknown as Fetcher,
+  ASSETS: { fetch: async () => new Response(`<html><head><base href="/"></head><body><script type="module" src="app.js"></script></body></html>`, { headers: { "content-type": "text/html" } }) } as never,
   APEX: "past.app", DEMO: "demo", HETZNER_TOKEN: "rw", STRIPE_KEY: "sk_test_x", STRIPE_WEBHOOK_SECRET: "whsec_x",
   AUTHZ: { idFromName: (n: string) => n, get: (h: string) => ({
     place: async (_p: unknown, o: { claim?: string }) => { Object.assign(at(h), { placed: true, claim: !!o.claim }) },

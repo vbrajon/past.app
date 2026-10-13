@@ -480,7 +480,7 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
     const ids = new Set(s.ids)
     const part = new RegExp(`^share/${sid}\\.[a-z]+$`) // sid is 32 hex (shareOf)
     const st = (await kv.get<ShareStats>(`sh:${sid}`)) ?? { visits: 0, reads: 0, last: 0, devices: {} }
-    const who = b64u.enc((await sha256(te.encode(`${req.headers.get("cf-connecting-ip") ?? "local"}\n${req.headers.get("user-agent") ?? ""}`))).slice(0, 6))
+    const who = b64u.enc((await sha256(te.encode(`${req.headers.get("x-forwarded-for") ?? "local"}\n${req.headers.get("user-agent") ?? ""}`))).slice(0, 6)) // the proxy's word for the client (hosted: Caddy)
     let admit = false
     return {
       allow(method, key) {
@@ -573,7 +573,7 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
               if (passkeys) throw err(401, "already set up: enroll instead")
             }
             await pruneExpired(kv)
-            const ip = req.headers.get("cf-connecting-ip") ?? "local"
+            const ip = req.headers.get("x-forwarded-for") ?? "local"
             const slot = Math.floor(Date.now() / 60_000)
             const rk = `rl:${ip}:${slot}`
             const n = ((await kv.get<number>(rk)) ?? 0) + 1

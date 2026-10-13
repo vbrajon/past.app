@@ -4,13 +4,13 @@
 // Votes are the worker's: one per (issue, email) in the Wish DO, mirrored as the first line of
 // the issue body so the maintainer sees them. Emails never reach GitHub, and none is sent.
 // Turnstile fronts every write; its hostname check is the CSRF guard.
-import { DurableObject } from "cloudflare:workers"
+import { DurableObject, type Namespace, type State } from "./durable"
 import { err, esc, fail, statusOf } from "../server/authz"
 import { type Env } from "./account"
-import html from "./wish.html"
+import html from "./wish.html" with { type: "text" }
 
 export type WishEnv = Env & {
-  WISH: DurableObjectNamespace<Wish>
+  WISH: Namespace<Wish>
   GITHUB_REPO?: string // owner/name
   GITHUB_APP_ID?: string
   GITHUB_APP_KEY?: string // the App's private key, PKCS#8 PEM
@@ -29,7 +29,7 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const COOKIE = /(?:^|;\s*)wish=([^;]+)/
 
 export class Wish extends DurableObject<Env> {
-  constructor(ctx: DurableObjectState, env: Env) {
+  constructor(ctx: State, env: Env) {
     super(ctx, env)
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS votes (issue INTEGER NOT NULL, email TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (issue, email))")
   }
@@ -88,7 +88,7 @@ function issues(env: WishEnv): Promise<Issue[]> {
 
 // Turnstile: the token is minted for our hostname only, so a foreign form cannot post here.
 async function human(env: WishEnv, req: Request, token: string): Promise<boolean> {
-  const r = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", { method: "POST", body: new URLSearchParams({ secret: env.TURNSTILE_SECRET!, response: token, remoteip: req.headers.get("cf-connecting-ip") ?? "" }) })
+  const r = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", { method: "POST", body: new URLSearchParams({ secret: env.TURNSTILE_SECRET!, response: token, remoteip: req.headers.get("x-forwarded-for") ?? "" }) })
   return r.ok && (await r.json() as { success: boolean }).success === true
 }
 function row(i: Issue, n: number, open: boolean): string {

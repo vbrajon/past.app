@@ -1,10 +1,9 @@
 import { expect, mock, test } from "bun:test"
 
-mock.module("cloudflare:workers", () => ({ DurableObject: class { constructor(readonly ctx: unknown, readonly env: unknown) {} } }))
 mock.module("./fleet.html", () => ({ default: "" }))
 mock.module("./signup.html", () => ({ default: "" }))
 mock.module("./members.js", () => ({ default: "" }))
-mock.module("./wish.html", () => ({ default: "<x>{{site}}</x><t>{{text}}</t><e>{{email}}</e>{{error}}<ol>{{open}}</ol><ol>{{shipped}}</ol>" })) // a wrangler Text rule in prod
+mock.module("./wish.html", () => ({ default: "<x>{{site}}</x><t>{{text}}</t><e>{{email}}</e>{{error}}<ol>{{open}}</ol><ol>{{shipped}}</ol>" })) // a text import in prod
 // Dynamic on purpose: the mocks above must be registered before the modules resolve their imports.
 const worker = (await import("./worker")).default
 
@@ -59,7 +58,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 // The Wish DO as a bag of votes.
 const votes = new Set<string>()
 const env = {
-  ASSETS: { fetch: async () => new Response("") } as unknown as Fetcher,
+  ASSETS: { fetch: async () => new Response("") } as never,
   APEX: "past.app", GITHUB_REPO: "vbrajon/past.app", GITHUB_APP_ID: "12345", GITHUB_APP_KEY: pem, GITHUB_INSTALLATION: "77", TURNSTILE_SITE: "site_x", TURNSTILE_SECRET: "ts_secret",
   AUTHZ: { idFromName: (n: string) => n, get: () => ({ route: async () => null }) } as never,
   WISH: { idFromName: (n: string) => n, get: () => ({
