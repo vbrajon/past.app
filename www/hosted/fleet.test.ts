@@ -37,6 +37,7 @@ const env = {
     unplace: async () => { (dos[h] ??= []).push("unplace") },
     claim: async () => (h === "ann" ? null : 1234),
     reclaim: async (token: string) => { (dos[h] ??= []).push(`reclaim ${token.length}`); return h !== "ann" },
+    takeStatus: async () => null,
   }) } as never,
 }
 const forgotten: string[] = []
@@ -53,8 +54,8 @@ test("the view joins Hetzner boxes and sub-accounts with each account's usage; a
   const f = await r.json() as { boxes: unknown[]; accounts: unknown[] }
   expect(f.boxes).toEqual([{ id: 7, name: "drive", location: "fsn1", server: "u7.box", status: "active", cap: 100, used: 90, snapshots: 1, limit: 100, plan: false, protected: true }])
   expect(f.accounts).toEqual([
-    { handle: "ann", box: 7, username: "u7-sub1", account: true, usage: { bytes: 42, objects: 3, at: 1000 }, claim: null },
-    { handle: "x", box: 7, username: "u7-sub2", account: false, usage: null, claim: null },
+    { handle: "ann", box: 7, username: "u7-sub1", account: true, usage: { bytes: 42, objects: 3, at: 1000 }, claim: null, take: null },
+    { handle: "x", box: 7, username: "u7-sub2", account: false, usage: null, claim: null, take: null },
   ])
   const fresh = await (await at("/api/fleet?fresh", { headers: operator })).json() as { accounts: { usage: { at: number } }[] }
   expect(fresh.accounts[0]!.usage.at).toBe(2000)

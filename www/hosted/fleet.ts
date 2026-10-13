@@ -94,6 +94,7 @@ async function view(env: FleetEnv, hz: Hetzner, fresh: boolean): Promise<Respons
         handle: s.name, box: b.id, username: s.username, account,
         usage: authz ? await authz.usage(fresh).catch(() => null) : null, // a fresh sub-account's host resolves minutes later
         claim: authz ? await authz.claim() : null, // `at` while nobody has enrolled the first passkey
+        take: authz ? await authz.takeStatus() : null, // a give being taken: the moves run on the server, the operator sees them stall
       }
     }))
   }))).flat()
@@ -159,6 +160,9 @@ async function write(req: Request, env: FleetEnv, hz: Hetzner, url: URL, forget:
     forget(handle)
     return Response.json({ handle, url: `https://${sub.server}`, user: sub.username, pass })
   }
+  // A take stopped on an error the account will not retry alone (the link was gone, files still with the giver):
+  // the queue runs again from where it is — the headers are the receiver's, sealed; the server only moves.
+  if (req.method === "POST" && action === "take") return Response.json(await authz.takeRetry())
   if (req.method === "POST" && action === "claim") {
     // Nobody took the first link in time: another one. Refused once a passkey owns the account.
     const claim = rand(24)

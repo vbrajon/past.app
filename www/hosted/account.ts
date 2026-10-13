@@ -4,8 +4,9 @@
 // strips `/<handle>` and passes it as `x-handle`. `place` is the one operator mechanism.
 import { DurableObject, type Namespace, type State } from "./durable"
 import { randomBytes, timingSafeEqual } from "node:crypto"
-import { capKeyOf, capSecretOf, createAuthz, SHARE_ID, SHARE_PATH, type Authz as Core, type AuthzKv, type Share } from "../server/authz"
+import { capKeyOf, capSecretOf, createAuthz, err, SHARE_ID, SHARE_PATH, statusOf, type Authz as Core, type AuthzKv, type Share } from "../server/authz"
 import { webdavStore } from "../server/webdav"
+import { moveKeys } from "./take"
 import type { BlobStore } from "../server/store"
 
 export type Placement = { url: string; user: string; pass: string }
@@ -42,6 +43,14 @@ type Dead = { id: string; keys: string[]; bytes: number; checked?: boolean }
 // A walk in progress. `manifests`: the ids under `o/` small enough to be a big object's manifest (MANIFEST_MAX, authz.ts)
 // — `o/` is walked before `o/.p/`, so a part folder is judged against them.
 type Measure = { queue: string[]; bytes: number; objects: number; at: number; age: number; parts: Record<string, number>; manifests: string[]; dead: Dead[]; tries?: number }
+// What this account takes on a give link (take.ts): the link sealed by the receiver's device (`link`, opaque here), the
+// headers queued so far (`queued`, keys: an original's, its thumbnail's), and in files — originals, a thumbnail travels
+// with its own — how many were given (`total`), moved, or at neither end (`missing`); whether the device said it sent
+// everything (`close`), and when the giver's link closed (`taken`). `error`: the last batch's failure — retried after
+// TAKE_RETRY_MS unless it can never pass (`fatal`).
+export type Take = { from: string; sid: string; link?: string; total: number; queued: number; moved: number; missing: number; batches: number; at: number; close?: true; taken?: number; error?: string; fatal?: true }
+const TAKE_BATCH = 128 // keys a step: progress the page sees move, little to redo after a restart
+const TAKE_RETRY_MS = 30_000
 export const CLAIM_MS = 7 * 86400_000
 export const GRACE_MS = 14 * 86400_000 // subscription over → read-only this long, then the bytes go
 export const MEMBERS_MAX = 9 // the payer and nine more: "up to ten people"
@@ -242,6 +251,97 @@ export class Authz extends DurableObject<Env> {
     }
     return "taken"
   }
+  // The take under way or last done, for the receiver's page, its household's and the fleet.
+  async takeStatus(): Promise<Take | null> {
+    return (await this.ctx.storage.get<Take>("take")) ?? null
+  }
+  // The take of `sid`, as stored or new. One give at a time: another link waits until this one is taken.
+  private async takeOf(from: string, sid: string): Promise<Take> {
+    const t = await this.ctx.storage.get<Take>("take")
+    if (t && t.sid !== sid && !t.taken) throw err(409, `the photos from ${t.from} are still on their way`)
+    return t && t.sid === sid ? t : { from, sid, total: 0, queued: 0, moved: 0, missing: 0, batches: 0, at: Date.now() }
+  }
+  // The link itself, sealed by the receiver's device under its drive's key — this server cannot open it: another of the
+  // receiver's devices opens it and resumes the take where the first one stopped (apps/transfer.js).
+  async takeLink(from: string, sid: string, link: string): Promise<Take> {
+    const t = await this.takeOf(from, sid)
+    if (t.taken) return t
+    const next: Take = { ...t, link }
+    await this.ctx.storage.put("take", next)
+    return next
+  }
+  // New headers from the receiver's device, `TAKE_BATCH` keys a batch, moved by `takeDrain` from now on.
+  async takeQueue(from: string, sid: string, patches: Record<string, Uint8Array>, total: number): Promise<Take> {
+    let t = await this.takeOf(from, sid)
+    if (t.taken) return t
+    const keys = Object.keys(patches), batches: Record<string, Record<string, Uint8Array>> = {}
+    for (let i = 0; i < keys.length; i += TAKE_BATCH) batches[`take:${String(t.batches++).padStart(6, "0")}`] = Object.fromEntries(keys.slice(i, i + TAKE_BATCH).map((k) => [k, patches[k]!]))
+    t = { ...t, total: Math.max(t.total, total), queued: t.queued + keys.length, error: undefined, fatal: undefined }
+    await this.ctx.storage.put({ ...batches, take: t })
+    await this.arm(Date.now())
+    return t
+  }
+  // The device sent everything: once the queue is empty, the giver's link closes (`taken`).
+  async takeClose(from: string, sid: string): Promise<Take> {
+    const next: Take = { ...(await this.takeOf(from, sid)), close: true }
+    await this.ctx.storage.put("take", next)
+    await this.arm(Date.now())
+    return next
+  }
+  // The operator's restart (fleet.ts) of a take an error stopped: the queue runs again from where it is.
+  async takeRetry(): Promise<Take | null> {
+    const t = await this.ctx.storage.get<Take>("take")
+    if (!t || t.taken) return t ?? null
+    const next: Take = { ...t, error: undefined, fatal: undefined }
+    await this.ctx.storage.put("take", next)
+    await this.arm(Date.now())
+    return next
+  }
+  // The queue, batch after batch, until it is empty — then the link closes if the device said it sent everything. A
+  // batch that fails stays queued for the next alarm; one that can never pass (the link is gone, two boxes) stops it.
+  private draining = false
+  private async takeDrain(): Promise<void> {
+    if (this.draining) return
+    this.draining = true
+    try {
+      const handle = await this.handle()
+      for (;;) {
+        const t = await this.ctx.storage.get<Take>("take")
+        if (!t || t.taken || t.fatal) return
+        const batch = [...(await this.ctx.storage.list<Record<string, Uint8Array>>({ prefix: "take:", limit: 1 })).entries()][0]
+        try {
+          if (!batch) {
+            if (!t.close) return
+            const closed = await this.env.AUTHZ.get(this.env.AUTHZ.idFromName(t.from)).taken(t.sid)
+            const now = (await this.ctx.storage.get<Take>("take"))!
+            await this.ctx.storage.put("take", closed === "taken" ? { ...now, taken: Date.now(), error: undefined } : { ...now, error: closed === "no give" ? "the link is gone" : `some files are still with ${t.from}`, fatal: true })
+            return
+          }
+          const r = await moveKeys(this.env, t.from, handle, t.sid, batch[1])
+          const now = (await this.ctx.storage.get<Take>("take"))! // queued meanwhile: counts read again, never overwritten
+          await this.ctx.storage.put("take", { ...now, moved: now.moved + r.moved.filter((k) => k.startsWith("o/")).length, missing: now.missing + r.missing.filter((k) => k.startsWith("o/")).length, error: undefined })
+          await this.ctx.storage.delete(batch[0])
+        } catch (e) {
+          const fatal = [403, 404, 409, 503].includes(statusOf(e))
+          console.error(`take ${handle} ← ${t.from}: ${e instanceof Error ? e.message : e}`)
+          const now = (await this.ctx.storage.get<Take>("take"))!
+          await this.ctx.storage.put("take", { ...now, error: e instanceof Error ? e.message : String(e), ...(fatal ? { fatal: true } : {}) })
+          if (!fatal) await this.arm(Date.now() + TAKE_RETRY_MS)
+          return
+        }
+      }
+    } finally {
+      this.draining = false
+      // A batch queued while the last step was ending: its alarm found this one running and passed.
+      const t = await this.ctx.storage.get<Take>("take")
+      if (t && !t.taken && !t.fatal && !t.error && (await this.ctx.storage.list({ prefix: "take:", limit: 1 })).size) await this.arm(Date.now())
+    }
+  }
+  // The alarm at `at`, unless one is due sooner: the walk and the take share it.
+  private async arm(at: number): Promise<void> {
+    const cur = await this.ctx.storage.getAlarm()
+    if (cur === null || at < cur) await this.ctx.storage.setAlarm(at)
+  }
   // Bytes and objects on the sub-account: a walk of the box, no client trust. A walk is one PROPFIND per directory
   // (part folders under `o/.p/` included) and a drive has dozens to hundreds — more than one invocation may make —
   // so it runs under the alarm, DIRS_PER_STEP directories a step, its queue and its tally in storage (`measure`); the
@@ -264,11 +364,16 @@ export class Authz extends DurableObject<Env> {
     }
     return cached ? { ...cached, measuring } : measuring ? { bytes: 0, objects: 0, at: 0, parts: {}, measuring } : null
   }
+  // One alarm for both runs the account keeps going on its own: the take's moves, then a step of the walk.
+  async alarm(): Promise<void> {
+    await this.takeDrain()
+    await this.walk()
+  }
   // The walk, then the sweep. A part folder is dead when no manifest under `o/` names it, every part carries a date and
   // the newest is `age` old; once the walk is done each is checked on its own — still no object at `o/<id>` — and
   // its parts go, then the folder. Nothing else deletes them: `/ls` hides dot folders, so the drive's maintenance never
   // sees them.
-  async alarm(): Promise<void> {
+  private async walk(): Promise<void> {
     const [p, kept] = await Promise.all([this.ctx.storage.get<Placement>("placement"), this.ctx.storage.get<Measure>("measure")])
     if (!p || !kept) return
     const m = structuredClone(kept) // the step works on a copy: a failed one leaves what was stored before it

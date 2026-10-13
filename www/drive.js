@@ -785,20 +785,24 @@ export const drive = {
   // Resolves to the object's raw file key (b64u). Offline the sealed bytes wait in the queue
   // (and an original lands in `data` so it opens meanwhile); `flush` uploads them in order.
   // No queue (Bun, a private window): the write's own error comes back, not "offline".
-  async put(path, plain, wrap = this.mk) {
+  // Bytes sealed for the store, and their raw file key: what `put` uploads, what a take hands the server (hosted/take.ts).
+  async seal(plain, wrap = this.mk) {
     const ctx = await this.beginSeal(wrap)
-    const sealed = await this.sealAll(ctx, plain)
-    if (wrap !== this.mk) { const r = await this.xfer("PUT", path, sealed); if (!r.ok) throw new Error(`PUT ${path}: ${r.status}`); return ctx.key }
+    return { sealed: await this.sealAll(ctx, plain), key: ctx.key }
+  },
+  async put(path, plain, wrap = this.mk) {
+    const { sealed, key } = await this.seal(plain, wrap)
+    if (wrap !== this.mk) { const r = await this.xfer("PUT", path, sealed); if (!r.ok) throw new Error(`PUT ${path}: ${r.status}`); return key }
     let cause = null
     if (!this.paused()) {
       try {
         const r = await this.xfer("PUT", path, sealed)
         if (!r.ok) throw new Error(`PUT ${path}: ${r.status}`)
-        return ctx.key
+        return key
       } catch (e) { if (e.status !== 503 && !(e instanceof TypeError)) throw e; cause = e } // the link died under the write: keep it
     }
     await this.queue.add(path, sealed, cause)
-    return ctx.key
+    return key
   },
   // Writes made offline, as sealed bytes under their store path, replayed oldest first with objects
   // before the records that name them. The journal's timestamped keys settle the order against other
@@ -928,9 +932,12 @@ export const drive = {
   // Timestamped key (fixed-width ms → lexicographic order = time order), strictly increasing on this page: two records
   // written in one millisecond sorted by their random tail, and the replay could apply the later first — a meta
   // replaces its fields whole (two twins' `aka`), so the earlier one then undid it.
-  async journal(record) {
+  journalKey() {
     this._journalMs = Math.max(Date.now(), (this._journalMs ?? 0) + 1)
-    const key = `${this._journalMs}-${hex(crypto.getRandomValues(new Uint8Array(3)))}`
+    return `${this._journalMs}-${hex(crypto.getRandomValues(new Uint8Array(3)))}`
+  },
+  async journal(record) {
+    const key = this.journalKey()
     await this.put(`/j/${key}`, json.enc(record))
     return key
   },
@@ -1526,53 +1533,61 @@ export const drive = {
     const r = await this.mountShare(host, sid, u.hash.slice(1), password)
     return { op: "follow", sid, key: b64u.enc(r.link.key), host, name: r.link.name }
   },
-  // Taking what another account gave (a `give` share): its files become this drive's and no byte is copied. The
-  // worker moves each object from the giver's home into this one and writes the head sealed here (hosted/take.ts),
-  // TAKE objects a call — each once every record naming it is journaled: a moved object nobody names is one this
-  // drive's maintenance would find a week old and drop. A batch moves while the next batch's records are written,
-  // so the take lasts as long as its moves, not records then moves. `have`: this drive's entries — a record already
-  // in is not journaled again, a path another file holds gets ` (2)` — so a stopped take runs again from where it
-  // was. The giver's origin (`from`) and device (`by`) are not this drive's. `onProgress({ done, of })` counts
-  // records and objects together. `keep(link)`: what the apps take from the link's parts (drive.share `parts`),
-  // before `done` — that tells the giver's drive its objects left, and its page drops the entries that named them
-  // and the link with its parts.
-  TAKE: 32,
+  // Taking what another account gave (a `give` share): its files become this drive's and no byte is copied. Only this
+  // device can do its part, the server holds no key: the link itself first, sealed under this drive's key, so another
+  // of its devices can resume (`pendingTake`); the records naming the files, sealed here and sent TAKE_RECORDS a
+  // request — the server writes them into this drive at once (hosted/take.ts) — then every object's file key
+  // re-wrapped under this drive's key, TAKE_HEADS a request, queued there. The server moves the objects after that, on
+  // its own (account.ts `takeDrain`): every record is in before the first object moves, since a moved object nobody
+  // names is one this drive's maintenance would find a week old and drop. This page may close once `take` returns.
+  // `have`: this drive's entries — a record already in is not sent again, a path another file holds gets ` (2)`; the
+  // headers the server already queued for this link are not sent again either: a stopped take runs again from where
+  // it was. One the server finished while no page was open returns at once: the giver's page has dropped the link
+  // since. The giver's origin (`from`) and device (`by`) are not this drive's. `onProgress({ done, of })` counts
+  // records and headers sent. `keep(link)`: what the apps take from the link's parts (drive.share `parts`), before
+  // `done` — once the moves are over, that closes the link, and the giver's page drops the entries that named them.
+  // Returns the server's take as it stands (`.moved` of `.total`), for the page to follow while it is open.
+  TAKE_RECORDS: 256,
+  TAKE_HEADS: 512,
   async take({ host, from, sid, key }, have, onProgress = () => {}, keep = async () => {}) {
+    const before = await this.api("/take")
+    if (before?.sid === sid && before.taken) return { recs: [], take: before }
+    const post = (body) => this.api("/take", { method: "POST", body: JSON.stringify({ from, sid, ...body }) })
+    if (before?.sid !== sid || !before.link) await post({ link: b64u.enc((await this.seal(json.enc({ host, from, sid, key }))).sealed) })
     const link = await this.mountShare(host, sid, key)
     const files = Object.entries(link.link.files)
     const paths = new Set(Object.values(have).map((e) => e.path))
-    const recs = [], naming = new Map()
+    const recs = []
     for (const [id, f] of files) {
       if (have[id]) continue
       const { from: _f, by: _b, ...fields } = f
       let path = f.path
       for (let i = 2; paths.has(path); i++) path = f.path.replace(/(\.[^./]+)?$/, ` (${i})$1`)
       paths.add(path)
-      const rec = { op: "put", id, ...fields, path }
-      recs.push(rec)
-      naming.set(f.o, [...(naming.get(f.o) ?? []), rec])
+      recs.push({ op: "put", id, ...fields, path })
     }
-    const objects = [...new Map(files.map(([, f]) => [f.o, f])).values()]
-    const missing = []
-    let done = 0, moving = Promise.resolve()
-    const step = (n) => onProgress({ done: (done += n), of: recs.length + objects.length })
-    for (let i = 0; i < objects.length; i += this.TAKE) {
-      const batch = objects.slice(i, i + this.TAKE)
-      await each(batch.flatMap((f) => naming.get(f.o) ?? []), async (rec) => { await this.journal(rec); step(1) })
-      await moving
-      moving = (async () => {
-        const heads = {}
-        for (const f of batch) {
-          heads[`o/${f.o}`] = b64u.enc(await this.head(f.k))
-          if (f.tk) heads[`t/${f.o}`] = b64u.enc(await this.head(f.tk))
-        }
-        missing.push(...(await this.api("/take", { method: "POST", body: JSON.stringify({ from, sid, heads }) })).missing)
-        step(batch.length)
-      })()
+    const objects = [...new Map(files.map(([, f]) => [f.o, f])).values()] // an album's entry names its original's object
+    const keys = objects.flatMap((f) => [[`o/${f.o}`, f.k], ...(f.tk ? [[`t/${f.o}`, f.tk]] : [])])
+    const queued = before?.sid === sid ? before.queued : 0
+    let done = 0
+    const step = (n) => onProgress({ done: (done += n), of: recs.length + keys.length - queued })
+    for (let i = 0; i < recs.length; i += this.TAKE_RECORDS) {
+      const chunk = recs.slice(i, i + this.TAKE_RECORDS)
+      const names = chunk.map(() => this.journalKey()) // in order, before any await: the journal replays by key
+      await post({ records: await Promise.all(chunk.map(async (rec, j) => ({ key: `j/${names[j]}`, body: b64u.enc((await this.seal(json.enc(rec))).sealed) }))) })
+      step(chunk.length)
     }
-    await moving
+    for (let i = queued; i < keys.length; i += this.TAKE_HEADS) {
+      const chunk = keys.slice(i, i + this.TAKE_HEADS)
+      await post({ heads: Object.fromEntries(await Promise.all(chunk.map(async ([k, fk]) => [k, b64u.enc(await this.head(fk))]))), total: objects.length })
+      step(chunk.length)
+    }
     await keep(link)
-    await this.api("/take", { method: "POST", body: JSON.stringify({ from, sid, done: true }) })
-    return { recs, objects: objects.length, missing }
+    return { recs, take: await post({ done: true }) }
+  },
+  // The link a take of this drive's left with the server, opened: one another device began and did not finish sending.
+  async pendingTake() {
+    const t = await this.api("/take")
+    return t?.link && !t.close && !t.taken ? json.dec(await this.decrypt(b64u.dec(t.link))) : null
   },
 }

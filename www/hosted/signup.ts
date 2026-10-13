@@ -84,11 +84,14 @@ function form(hidden: Record<string, string>, lead: string, typed = "", error = 
     <div class="err" role="alert">${esc(error)}</div>
     <button class="go">Create my drive</button></form>`)
 }
-// An account already exists for this proof: back into it while unclaimed, else it is someone's drive.
+// An account already exists for this proof: back into it while unclaimed, else it is someone's drive. The fragment the
+// invitation carried (`#give=`: files given with it, apps/transfer.js) never reaches this server: a redirect keeps it,
+// and on this page the link takes it along — a give one goes there at once, its take resumes in the drive.
 async function again(env: Env, handle: string): Promise<Response> {
   const token = rand(24)
   if (await env.AUTHZ.get(env.AUTHZ.idFromName(handle)).reclaim(token)) return Response.redirect(`https://${env.APEX}/${handle}/?claim=${token}`, 303)
-  return page(200, "Already set up", `<p>This drive has its passkey. Unlock it on the device that created it, or use its recovery code.</p><a class="go" href="https://${env.APEX}/${esc(handle)}/">Open past.app/${esc(handle)}</a>`)
+  return page(200, "Already set up", `<p>This drive has its passkey. Unlock it on the device that created it, or use its recovery code.</p><a class="go" id="open" href="https://${env.APEX}/${esc(handle)}/">Open past.app/${esc(handle)}</a>
+    <script>{ const a = document.getElementById("open"); a.href += location.hash; if (location.hash.startsWith("#give=")) location.replace(a.href) }</script>`)
 }
 // Handle from the form, or the form again saying why not; then the account (`pick`: a box, or an account whose box
 // to share), or the form again with what went wrong — the address still typed.
@@ -167,14 +170,18 @@ async function webhook(env: SignupEnv, req: Request): Promise<Response> {
 // What the members sheet paints. A member sees who pays; a payer (or an operator-made account) sees the household.
 // `fresh`: every drive walked now, not the day's cached figure — the user asked to measure. `clean`: the owner's
 // Clean up, on their own drive only (account.ts `usage`). Only one's own drive comes with its `parts` (the page sizes
-// its own objects with them); another's is a figure.
+// its own objects with them); another's is a figure. Each member comes with the invitations it took and how far it
+// took what this account gave it (account.ts `Take`): the page finds the give link by its invitation and sends it again.
 async function members(env: SignupEnv, hh: Household, handle: string, fresh: boolean, clean: boolean): Promise<Response> {
   const mine = env.AUTHZ.get(env.AUTHZ.idFromName(handle))
   if (hh.payer) return Response.json({ payer: hh.payer, usage: await mine.usage(fresh, clean).catch(() => null) }) // a member sees who pays and their own drive, nobody else's
   const people = await Promise.all([handle, ...hh.members].map(async (h) => {
     const a = env.AUTHZ.get(env.AUTHZ.idFromName(h))
     const u = await a.usage(fresh, clean && h === handle).catch(() => null)
-    return { handle: h, usage: u && h !== handle ? { ...u, parts: undefined } : u, claimed: (await a.claim()) === null }
+    const t = h === handle ? null : await a.takeStatus()
+    const take = t?.from === handle ? { sid: t.sid, total: t.total, moved: t.moved, missing: t.missing, taken: t.taken ?? null, error: t.error ?? null } : null
+    const invites = Object.entries(hh.invites).filter(([, i]) => i.handle === h).map(([token]) => token)
+    return { handle: h, usage: u && h !== handle ? { ...u, parts: undefined } : u, claimed: (await a.claim()) === null, invites, take }
   }))
   const invites = Object.entries(hh.invites).filter(([, i]) => !i.handle && Date.now() - i.at <= CLAIM_MS).map(([token, i]) => ({ url: `https://${env.APEX}/join/${handle}?invite=${token}`, at: i.at }))
   return Response.json({ plan: !!hh.plan, ended: hh.ended, members: people, invites })

@@ -14,8 +14,8 @@ async function api(path, method = "GET") {
   return j
 }
 
-// The page paints what it has, then again when the worker has answered. While a drive is being walked it asks
-// again every 2 s, so the figure lands on the page the user is looking at.
+// The page paints what it has, then again when the worker has answered. While a drive is being walked, or files given
+// to a member are on their way, it asks again every 2 s, so the figure lands on the page the user is looking at.
 let household = null // { data } | { error }
 let poll = 0
 const onPage = () => state.app === "settings" && state.path === "/access"
@@ -25,7 +25,7 @@ const drives = () => { const d = household?.data; return !d ? [] : d.members ?? 
 function load(fresh = false) {
   clearTimeout(poll)
   api(fresh ? "members?fresh=1" : "members").then((data) => { household = { data } }, (e) => { household = { error: e.message } }).then(() => {
-    if (onPage() && drives().some((m) => m.usage?.measuring)) poll = setTimeout(load, 2000)
+    if (onPage() && drives().some((m) => m.usage?.measuring || (m.take && !m.take.taken && given(m)))) poll = setTimeout(load, 2000)
     if (onPage() || home()) { painted.app = ""; render() }
   })
 }
@@ -96,12 +96,20 @@ function box(u) {
     + line("Leftovers", r.leftovers[1] ? `${n("leftovers")} · uploads cut short, replaced versions · gone after a week` : "None", r.leftovers[1] ? "clean-up" : "", "Clean up")
     + line("Index, keys", pretty(Math.max(0, rest)))
 }
+// The give link this drive handed `m` with its invitation, while it is still open: the giver's page drops it once taken.
+const given = (m) => Object.values(shares).find((s) => s.give && m.invites?.includes(s.invite))
 function row(m) {
   const me = m.handle === BASE.slice(1)
   if (me) return box(m.usage)
+  const g = given(m), t = m.take
+  // How far the files given travel, and the link to send again: the invitation's, which opens the app on a phone (its
+  // site association claims `/join/`) and, the account made, its drive — where the take resumes (signup.ts `again`).
+  const files = g ? `<div class="meta">${t ? `${(t.moved + t.missing).toLocaleString()} / ${t.total.toLocaleString()} files received${t.error ? ` · ${esc(t.error)}` : ""}` : `${g.src.ids.length.toLocaleString()} files not received yet`}</div>` : ""
+  const payer = BASE.slice(1)
+  const again = g ? `<button class="alt" data-act="invite-copy" data-url="${esc(`${location.origin}/join/${payer}?invite=${g.invite}#give=${payer}.${g.sid}.${g.key}`)}">Send again</button>` : ""
   return `<div class="row"><div class="body"><div class="name">${esc(m.handle)}</div>
-      <div class="meta">${!m.usage ? "Not measured yet" : m.usage.measuring ? "Measuring…" : `${pretty(m.usage.bytes)} · measured ${new Date(m.usage.at).toLocaleDateString()}`}${m.claimed ? "" : " · not unlocked yet"}</div></div>
-    <button class="alt" data-act="member-remove" data-handle="${esc(m.handle)}">Remove</button></div>`
+      <div class="meta">${!m.usage ? "Not measured yet" : m.usage.measuring ? "Measuring…" : `${pretty(m.usage.bytes)} · measured ${new Date(m.usage.at).toLocaleDateString()}`}${m.claimed ? "" : " · not unlocked yet"}</div>${files}</div>
+    ${again}<button class="alt" data-act="member-remove" data-handle="${esc(m.handle)}">Remove</button></div>`
 }
 // The partner's photos, as Google Photos marked them (a Takeout's `from`), and every entry naming one of their objects
 // (an album's): an invitation can carry them to the drive of whoever opens it (drive.share `give`, apps/transfer.js).

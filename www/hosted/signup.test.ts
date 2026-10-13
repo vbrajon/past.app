@@ -58,6 +58,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 // Durable Objects as bags of state: what the worker tells them, and what they answer.
 type Fake = { placed: boolean; claim: boolean; owner: boolean; plan: unknown; payer: string | null; members: string[]; invites: Record<string, { at: number; handle?: string }>; usage: number; ended: number | null }
 const dos: Record<string, Fake> = {}
+const takes: Record<string, object> = {}
 const at = (h: string): Fake => (dos[h] ??= { placed: false, claim: false, owner: false, plan: null, payer: null, members: [], invites: {}, usage: 0, ended: null })
 const env = {
   ASSETS: { fetch: async () => new Response(`<html><head><base href="/"></head><body><script type="module" src="app.js"></script></body></html>`, { headers: { "content-type": "text/html" } }) } as never,
@@ -77,6 +78,7 @@ const env = {
     drop: async (m: string) => { at(h).members = at(h).members.filter((x) => x !== m); for (const [t, i] of Object.entries(at(h).invites)) if (i.handle === m) delete at(h).invites[t] },
     usage: async () => ({ bytes: at(h).usage, objects: 1, at: 1, parts: { big: 7 } }),
     route: async () => (at(h).placed ? { placement: { url: "https://x", user: "u", pass: "p" }, capKey: "AA" } : null),
+    takeStatus: async () => takes[h] ?? null,
   }) } as never,
 }
 const go = (path: string, init?: RequestInit) => worker.fetch(new Request(`https://past.app${path}`, { redirect: "manual", ...init }), env as never)
@@ -121,7 +123,7 @@ test("welcome: the paid session is the ticket; the handle is checked where Hetzn
 test("household: the owner invites, a link makes one member with its own drive and remembers who pays, remove drops both; members cannot invite", async () => {
   expect((await go("/pam/members")).status).toBe(401)
   dos.pam!.owner = true
-  expect(await (await go("/pam/members", { headers: owner })).json()).toEqual({ plan: true, ended: null, members: [{ handle: "pam", usage: { bytes: 0, objects: 1, at: 1, parts: { big: 7 } }, claimed: true }], invites: [] })
+  expect(await (await go("/pam/members", { headers: owner })).json()).toEqual({ plan: true, ended: null, members: [{ handle: "pam", usage: { bytes: 0, objects: 1, at: 1, parts: { big: 7 } }, claimed: true, invites: [], take: null }], invites: [] })
   const inv = await (await go("/pam/invite", { method: "POST", headers: owner })).json() as { url: string }
   expect(inv.url).toMatch(/^https:\/\/past\.app\/join\/pam\?invite=[\w-]{32}$/)
   expect((await (await go("/pam/members", { headers: owner })).json() as { invites: unknown[] }).invites).toEqual([{ url: inv.url, at: expect.any(Number) }])
@@ -134,7 +136,12 @@ test("household: the owner invites, a link makes one member with its own drive a
   const kid = await post("/join/pam", { invite: token, handle: "kid" })
   expect([kid.status, kid.headers.get("location")]).toEqual([303, expect.stringMatching(/^https:\/\/past\.app\/kid\/\?claim=/)])
   expect([dos.kid!.payer, dos.pam!.members, dos.pam!.invites[token]!.handle]).toEqual(["pam", ["kid"], "kid"])
-  expect(await (await go("/pam/members", { headers: owner })).json()).toEqual({ plan: true, ended: null, members: [{ handle: "pam", usage: { bytes: 0, objects: 1, at: 1, parts: { big: 7 } }, claimed: true }, { handle: "kid", usage: { bytes: 0, objects: 1, at: 1 }, claimed: false }], invites: [] }) // another drive's parts stay with it
+  // What pam gave kid with the invitation, on its way: the household sees how far, and which invitation it came with.
+  takes.kid = { from: "pam", sid: "s".repeat(32), total: 10, queued: 10, moved: 4, missing: 1, batches: 1, at: 1, error: "box MOVE: 500" }
+  expect(await (await go("/pam/members", { headers: owner })).json()).toEqual({ plan: true, ended: null, members: [{ handle: "pam", usage: { bytes: 0, objects: 1, at: 1, parts: { big: 7 } }, claimed: true, invites: [], take: null }, { handle: "kid", usage: { bytes: 0, objects: 1, at: 1 }, claimed: false, invites: [token], take: { sid: "s".repeat(32), total: 10, moved: 4, missing: 1, taken: null, error: "box MOVE: 500" } }], invites: [] }) // another drive's parts stay with it
+  takes.kid = { ...takes.kid, from: "ann" } // someone else's give is not pam's to see
+  expect((await (await go("/pam/members", { headers: owner })).json() as { members: { take: unknown }[] }).members[1]!.take).toBeNull()
+  delete takes.kid
   expect((await post("/join/pam", { invite: token, handle: "other" })).headers.get("location")).toMatch(/^https:\/\/past\.app\/kid\/\?claim=/) // a taken link reopens its account
   const old = "o".repeat(32)
   dos.pam!.invites[old] = { at: Date.now() - 8 * 86400_000 }

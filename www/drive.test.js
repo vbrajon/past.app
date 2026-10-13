@@ -110,9 +110,10 @@ test("rewrap: same body opens under the new master key, closes under the old", a
 })
 
 // A give between two homes on one box: the giver's share carries whole paths, file keys and the apps' parts; the taker
-// journals the files as its own — the giver's origin and devices are not its — reads the parts before closing the link,
-// and the worker moves each object and writes the head the taker sealed for it (stubbed here as hosted/take.ts does
-// it). The moved bytes open under the taker's key and no longer under the giver's; a second take journals nothing twice.
+// seals the records naming the files as its own — the giver's origin and devices are not its — and every object's key
+// re-wrapped, records first, reads the parts before closing the link; the server (stubbed here as hosted/take.ts and
+// account.ts do it) writes the records and moves each object under the head the taker sealed. A take cut on its way
+// runs again from what the server queued; one the server finished returns without the link, gone by then.
 test("take: given files become the taker's, their objects open under its key alone", async () => {
   const saved = { xfer: drive.xfer, url: drive.url, api: drive.api, origin: drive.origin, mk: drive.mk, token: drive.token }
   const box = new Map() // `<origin><path>` → sealed bytes
@@ -145,27 +146,49 @@ test("take: given files become the taker's, their objects open under its key alo
     const rec = await giver.share({ ids: [a, v, album] }, { give: true, invite: "t0k", parts: async (put) => { await put("s", rows) } }, entries)
     expect([rec.give, rec.invite, rec.parts, acl[rec.sid].give, acl[rec.sid].ids.sort()]).toEqual([true, "t0k", ["s"], true, [`o/${a}`, `o/${a}`, `o/${v}`, `t/${a}`, `t/${a}`, `t/${v}`].sort()])
 
-    const done = []
-    const taker = Object.assign(Object.create(drive), { origin: "https://past.app/bob", mk: crypto.getRandomValues(new Uint8Array(32)), token: "b" })
+    const done = [], queue = {}, sent = [], links = [] // per headers request: its keys, the records in by then
+    let state = null, cut = 0 // the server's take (account.ts `Take`); `cut`: the headers request that dies on the way
+    const taker = Object.assign(Object.create(drive), { origin: "https://past.app/bob", mk: crypto.getRandomValues(new Uint8Array(32)), token: "b", TAKE_HEADS: 2 })
+    const journal = () => Promise.all([...box].filter(([k]) => k.startsWith(`${taker.origin}/j/`)).map(async ([, v]) => JSON.parse(new TextDecoder().decode(await taker.decrypt(v)))))
     taker.api = async (path, opts) => {
+      if (path !== "/take") throw new Error(`unexpected ${path}`)
+      if (!opts) return state
       const b = JSON.parse(opts.body)
-      if (path !== "/take" || b.from !== "ann" || b.sid !== rec.sid) throw new Error(`unexpected ${path}`)
-      if (b.done) { done.push(b.sid); return { ok: true } }
-      for (const [key, head] of Object.entries(b.heads)) {
+      if (b.from !== "ann" || b.sid !== rec.sid) throw new Error("not this link")
+      if (b.link) { links.push(b.link); return (state = { ...state, sid: b.sid, link: b.link }) }
+      if (b.records) { for (const r of b.records) box.set(`${taker.origin}/${r.key}`, Buffer.from(r.body, "base64url")); return { written: b.records.length } }
+      if (b.heads) {
+        if (cut && !--cut) throw new TypeError("Load failed")
+        sent.push([Object.keys(b.heads), (await journal()).length])
+        Object.assign(queue, b.heads)
+        state = { ...state, total: b.total, queued: Object.keys(queue).length, moved: 0 }
+        return { take: state }
+      }
+      done.push(b.sid)
+      for (const [key, head] of Object.entries(queue)) {
         const src = `${giver.origin}/${key}`, dst = `${taker.origin}/${key}`
         const bytes = box.get(src) ?? box.get(dst)
         bytes.set(Buffer.from(head, "base64url"), 0)
         box.delete(src)
         box.set(dst, bytes)
       }
-      return { moved: Object.keys(b.heads), missing: [] }
+      return (state = { ...state, moved: state.total, taken: 1 })
     }
     const link = { host: giver.origin, from: "ann", sid: rec.sid, key: rec.key }
+    cut = 2
+    await expect(taker.take(link, {})).rejects.toThrow("Load failed")
+    // Another device of the same drive, nothing kept on it: the link comes from the server, sealed under the drive's key.
+    const other = Object.assign(Object.create(drive), { origin: taker.origin, mk: taker.mk, token: "b2", TAKE_HEADS: 2, api: taker.api })
+    expect(await other.pendingTake()).toEqual(link)
+    const have = {}
+    for (const x of await journal()) drive.apply({ entries: have }, x)
     const kept = []
-    const r = await taker.take(link, {}, () => {}, async (reader) => { kept.push([reader.link.parts, [...await reader.part("s")], done.length, await reader.part("f")]) })
+    const r = await other.take(await other.pendingTake(), have, () => {}, async (reader) => { kept.push([reader.link.parts, [...await reader.part("s")], done.length, await reader.part("f")]) })
+    // Every record in before a header; the second run sends only what the first did not queue, each key once.
+    expect([sent.map(([, records]) => records), sent.flatMap(([keys]) => keys).sort()]).toEqual([[3, 3], [`o/${a}`, `t/${a}`, `o/${v}`, `t/${v}`].sort()])
     expect(kept).toEqual([[["s"], [...rows], 0, null]]) // the parts read while the link is open, before `done`
     const mine = ({ from: _f, by: _b, ...f }) => f
-    expect(Object.fromEntries(r.recs.map(({ op, id, ...f }) => [id, { op, ...f }]))).toEqual({
+    expect(Object.fromEntries((await journal()).map(({ op, id, ...f }) => [id, { op, ...f }]))).toEqual({
       [a]: { op: "put", ...mine(entries[a]) }, [v]: { op: "put", ...mine(entries[v]) }, [album]: { op: "put", ...mine(entries[album]) },
     })
     for (const id of [a, v]) {
@@ -174,12 +197,8 @@ test("take: given files become the taker's, their objects open under its key alo
       await expect(giver.decrypt(box.get(`${taker.origin}/o/${id}`))).rejects.toThrow()
     }
     expect([...box.keys()].filter((k) => /\/[ot]\//.test(k)).sort()).toEqual([`${giver.origin}/o/${own}`, `${giver.origin}/t/${own}`, ...[a, v].flatMap((id) => [`${taker.origin}/o/${id}`, `${taker.origin}/t/${id}`])].sort())
-    const journaled = () => [...box.keys()].filter((k) => k.startsWith(`${taker.origin}/j/`)).length
-    expect([r.objects, r.missing, done, journaled()]).toEqual([2, [], [rec.sid], 3])
-
-    const have = {}
-    for (const x of r.recs) drive.apply({ entries: have }, x)
-    expect([(await taker.take(link, have)).recs, journaled(), done.length]).toEqual([[], 3, 2])
+    expect([r, done, links.length]).toEqual([{ recs: [], take: { sid: rec.sid, link: links[0], total: 2, queued: 4, moved: 2, taken: 1 } }, [rec.sid], 1])
+    expect([await other.take(link, have), await other.pendingTake(), done.length]).toEqual([r, null, 1])
   } finally { Object.assign(drive, saved) }
 })
 

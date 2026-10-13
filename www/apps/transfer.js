@@ -60,23 +60,35 @@ function keepCopy({ sid, files }) {
 // ---- give: an invitation that carries files (members.js, drive.share `give`) ----
 // `#give=<giver>.<sid>.<key>` rides the invitation through the signup form and the claim link to this drive's first
 // page. It waits here, per account, until the drive opens — the passkey is made in between — then the files come.
+// The take leaves the link with the server, sealed under this drive's key: another device of this drive that opens
+// before the sending is over resumes it (drive.pendingTake).
 const GIVE = `driveGive@${BASE}`
 const given = location.hash.match(/^#give=([a-z0-9-]+)\.([0-9a-f]{32})\.([\w-]+)$/)
 if (given) {
   localStorage.setItem(GIVE, given.slice(1).join("."))
   history.replaceState(null, "", location.pathname + location.search)
 }
-function takeGiven() {
-  const kept = localStorage.getItem(GIVE)
-  if (!kept || drive.link) return
-  const [from, sid, key] = kept.split(".")
+async function takeGiven() {
+  const kept = localStorage.getItem(GIVE)?.split(".")
+  const link = kept ? { host: `${location.origin}/${kept[0]}`, from: kept[0], sid: kept[1], key: kept[2] } : await drive.pendingTake()
+  if (!link) return
+  const { from } = link
   attended(async (progress) => {
-    const r = await drive.take({ host: `${location.origin}/${from}`, from, sid, key }, owned, (p) => progress(`From ${from} · ${Math.floor((p.done / p.of) * 100)}%`), (reader) => Promise.all(contributions("taking", reader)))
+    const r = await drive.take(link, owned, (p) => progress(`From ${from} · sending ${Math.floor((p.done / p.of) * 100)}%`), (reader) => Promise.all(contributions("taking", reader)))
     const entries = { ...owned }
     for (const rec of r.recs) applyRec(entries, rec)
     adopt(entries)
+    // The server moves the files now, this page open or not; while it is, the pill says how far — and thumbnails are
+    // not minted from originals still on their way (photos.js waits out a long run).
+    let t = r.take
+    while (!t.taken && !t.fatal) {
+      progress(`From ${from} · ${Math.floor((100 * (t.moved + t.missing)) / Math.max(1, t.total))}%`)
+      await new Promise((ok) => setTimeout(ok, 3000))
+      t = await drive.api("/take")
+    }
     localStorage.removeItem(GIVE)
-    return `${r.objects} files from ${from} are in this drive now.${r.missing.length ? `\n${r.missing.length} were on neither drive.` : ""}`
+    if (t.fatal) return `The files from ${from} stopped on their way: ${t.error}. Ask ${from} to send the link again.`
+    return `${t.moved.toLocaleString()} files from ${from} are in this drive now.${t.missing ? `\n${t.missing} were on neither drive.` : ""}`
   })
 }
 // The giver's side: once the taker's drive holds the objects (`taken` on the link), the entries naming them go — not
@@ -109,7 +121,7 @@ const app = {
   },
   opened() {
     if (drive.link) return
-    takeGiven()
+    takeGiven().catch(() => {}) // offline, or a drive without takes (self-hosted: no /take): the next open asks again
     settleGiven().catch(() => {}) // offline, or the link already gone: the next open asks again
   },
   act(act) {

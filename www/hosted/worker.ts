@@ -180,7 +180,7 @@ export default {
     }
     if (rest === "/members.js") return new Response(members, { headers: { "content-type": "text/javascript; charset=utf-8" } })
     if (HOUSEHOLD.test(rest)) return signup(req, env, url, (h) => planes.delete(h), handle, rest) // the worker's own names, before a page's
-    if (rest === "/take" && req.method === "POST") return take(req, env, handle) // moves between homes: the main account's, not the DO's
+    if (rest === "/take" && (req.method === "POST" || req.method === "GET")) return take(req, env, handle) // a take: records, headers, its state (take.ts)
     // App files (app.js, drive.js, app.css, apps/*.js, icon.svg, vendor/…) are the same for every account: straight from assets.
     if (!isPage(rest) && !rest.startsWith("/o/") && /\.\w+$/.test(rest)) return env.ASSETS.fetch(new Request(new URL(rest, url.origin)))
     const inner = new URL(rest + url.search, url.origin)
