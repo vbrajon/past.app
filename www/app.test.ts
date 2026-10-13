@@ -566,7 +566,7 @@ test.skipIf(!CHROME)("photos: a memory's link opens the search on its day, and l
 
   await a.ev("import('/app.js').then((m) => { window.__samePage = true; m.dispatch({ type: 'go', app: 'files', path: '/' }); return 1 })")
   const route = (href: string) => a.ev<boolean>(`window.driveOpen(${JSON.stringify(href)})`)
-  expect([await route(`/photos?q=${encodeURIComponent(await day(Date.now()))}&claim=x`), await route("http://example.com/photos?q=sep%201")]).toEqual([false, false])
+  expect([await route(`/photos?q=${encodeURIComponent(await day(Date.now()))}&claim=x`), await route("http://example.com/photos?q=sep%201"), await route("/photos#give=vbrajon.0123.k")]).toEqual([false, false, false]) // a give link must load: transfer.js reads its fragment at load
   expect(await route(`/photos?q=${encodeURIComponent(await day(Date.now()))}`)).toBe(true)
   expect(await a.until(`${hits} === 1`)).toBe(true)
   expect(await a.ev("import('/app.js').then((m) => [window.__samePage, location.pathname + location.search, m.state.app])")).toEqual([true, "/photos", "photos"])
