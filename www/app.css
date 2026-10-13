@@ -307,6 +307,7 @@ audio.pv-player { width: min(100%, 480px); }
   padding: 8px 16px; border-radius: 999px; background: var(--panel);
   color: var(--fg); font-size: 13px; pointer-events: none;
   border: 1px solid var(--line);
+  white-space: nowrap; max-width: calc(100vw - 32px); overflow: hidden; text-overflow: ellipsis; /* a pill is one line, whatever it says */
 }
 /* the work pill (photos.js): same pill, digits that keep their width, the progress as a fill behind the text */
 #workbadge {

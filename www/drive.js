@@ -1526,41 +1526,51 @@ export const drive = {
     const r = await this.mountShare(host, sid, u.hash.slice(1), password)
     return { op: "follow", sid, key: b64u.enc(r.link.key), host, name: r.link.name }
   },
-  // Taking what another account gave (a `give` share): its files become this drive's and no byte is copied. Records
-  // first — a moved object keeps its age on the box, and one this drive's maintenance found unnamed and a week old
-  // would go — then the worker moves each object from the giver's home into this one and writes the head sealed here
-  // (hosted/take.ts), TAKE objects a call. `have`: this drive's entries — a record already in is not journaled again,
-  // a path another file holds gets ` (2)` — so a stopped take runs again from where it was. The giver's origin
-  // (`from`) and device (`by`) are not this drive's. `keep(link)`: what the apps take from the link's parts (drive.share
-  // `parts`), before `done` — that tells the giver's drive its objects left, and its page drops the entries that named
-  // them and the link with its parts.
+  // Taking what another account gave (a `give` share): its files become this drive's and no byte is copied. The
+  // worker moves each object from the giver's home into this one and writes the head sealed here (hosted/take.ts),
+  // TAKE objects a call — each once every record naming it is journaled: a moved object nobody names is one this
+  // drive's maintenance would find a week old and drop. A batch moves while the next batch's records are written,
+  // so the take lasts as long as its moves, not records then moves. `have`: this drive's entries — a record already
+  // in is not journaled again, a path another file holds gets ` (2)` — so a stopped take runs again from where it
+  // was. The giver's origin (`from`) and device (`by`) are not this drive's. `onProgress({ done, of })` counts
+  // records and objects together. `keep(link)`: what the apps take from the link's parts (drive.share `parts`),
+  // before `done` — that tells the giver's drive its objects left, and its page drops the entries that named them
+  // and the link with its parts.
   TAKE: 32,
   async take({ host, from, sid, key }, have, onProgress = () => {}, keep = async () => {}) {
     const link = await this.mountShare(host, sid, key)
     const files = Object.entries(link.link.files)
     const paths = new Set(Object.values(have).map((e) => e.path))
-    const recs = []
+    const recs = [], naming = new Map()
     for (const [id, f] of files) {
       if (have[id]) continue
       const { from: _f, by: _b, ...fields } = f
       let path = f.path
       for (let i = 2; paths.has(path); i++) path = f.path.replace(/(\.[^./]+)?$/, ` (${i})$1`)
       paths.add(path)
-      recs.push({ op: "put", id, ...fields, path })
+      const rec = { op: "put", id, ...fields, path }
+      recs.push(rec)
+      naming.set(f.o, [...(naming.get(f.o) ?? []), rec])
     }
-    let journaled = 0
-    await each(recs, async (rec) => { await this.journal(rec); onProgress({ records: ++journaled, of: recs.length }) })
     const objects = [...new Map(files.map(([, f]) => [f.o, f])).values()]
     const missing = []
+    let done = 0, moving = Promise.resolve()
+    const step = (n) => onProgress({ done: (done += n), of: recs.length + objects.length })
     for (let i = 0; i < objects.length; i += this.TAKE) {
-      const heads = {}
-      for (const f of objects.slice(i, i + this.TAKE)) {
-        heads[`o/${f.o}`] = b64u.enc(await this.head(f.k))
-        if (f.tk) heads[`t/${f.o}`] = b64u.enc(await this.head(f.tk))
-      }
-      missing.push(...(await this.api("/take", { method: "POST", body: JSON.stringify({ from, sid, heads }) })).missing)
-      onProgress({ objects: Math.min(i + this.TAKE, objects.length), of: objects.length })
+      const batch = objects.slice(i, i + this.TAKE)
+      await each(batch.flatMap((f) => naming.get(f.o) ?? []), async (rec) => { await this.journal(rec); step(1) })
+      await moving
+      moving = (async () => {
+        const heads = {}
+        for (const f of batch) {
+          heads[`o/${f.o}`] = b64u.enc(await this.head(f.k))
+          if (f.tk) heads[`t/${f.o}`] = b64u.enc(await this.head(f.tk))
+        }
+        missing.push(...(await this.api("/take", { method: "POST", body: JSON.stringify({ from, sid, heads }) })).missing)
+        step(batch.length)
+      })()
     }
+    await moving
     await keep(link)
     await this.api("/take", { method: "POST", body: JSON.stringify({ from, sid, done: true }) })
     return { recs, objects: objects.length, missing }

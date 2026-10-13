@@ -2,7 +2,7 @@
 // registry, takes core's state and services from its exports and its thumbs from media.js (needed: the gallery is
 // thumbs). Delete this file's <script> in index.html and the page boots without a Photos app.
 import { drive } from "../../drive.js"
-import { IMAGE, VIDEO, catchup, diag, dispatch, esc, framed, owned, painted, picked, register, render, searchBar, showcase, state, tint, wide } from "../../app.js"
+import { IMAGE, VIDEO, catchup, diag, dispatch, esc, framed, mediaBusy, owned, painted, picked, register, render, searchBar, showcase, state, tint, wide } from "../../app.js"
 import { flushMeta, genThumb, genVideoThumb, listThumbs, loadThumb, phUrl, stageHead, stagePlace, thumbCache, thumbKnown, thumbOnlyBytes, thumbsWarm, videoCells, warmThumbs } from "../media/media.js"
 import { countryName } from "../media/places.js"
 
@@ -446,7 +446,9 @@ const mint = { total: 0, done: 0 } // the pass under way: what the pill counts
 const PHONE = !!drive.nativeKind() || /iPhone|iPad|Android/.test(navigator.userAgent)
 const MINT_PAR = PHONE ? 1 : 2 // a phone decodes one original at a time; a desktop two
 async function backfillThumbs(now = false) {
-  if (backfillBusy || thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) return
+  // Not beside a long run (an import, a take): a take journals its records before their objects arrive, and a thumb
+  // still in the giver's home reads as one to make from an original that is not here yet either.
+  if (mediaBusy || backfillBusy || thumbActive || thumbQ.length || !drive.mk || document.hidden || document.querySelector(".lightbox")) return
   if (drive.paused() || (!now && !thumbsWarm())) return
   backfillBusy = true
   catchup.make.at ||= performance.now()
@@ -1155,7 +1157,7 @@ function working() {
 function paintWorkBadge() {
   const text = working(), kind = text.replace(/[\d/%]+$/, "").trim()
   let b = document.getElementById("workbadge")
-  if (!text || kind === badgeOff) { b?.remove(); return }
+  if (!text || kind === badgeOff || state.busy) { b?.remove(); return } // the app's own pill (an import, a take) holds the spot
   if (!b) {
     b = document.createElement("div")
     b.id = "workbadge"

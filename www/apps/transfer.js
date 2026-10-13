@@ -71,7 +71,7 @@ function takeGiven() {
   if (!kept || drive.link) return
   const [from, sid, key] = kept.split(".")
   attended(async (progress) => {
-    const r = await drive.take({ host: `${location.origin}/${from}`, from, sid, key }, owned, (p) => progress(p.records ? `From ${from} · ${p.records}/${p.of} files` : `From ${from} · moving ${p.objects}/${p.of}`), (reader) => Promise.all(contributions("taking", reader)))
+    const r = await drive.take({ host: `${location.origin}/${from}`, from, sid, key }, owned, (p) => progress(`From ${from} · ${Math.floor((p.done / p.of) * 100)}%`), (reader) => Promise.all(contributions("taking", reader)))
     const entries = { ...owned }
     for (const rec of r.recs) applyRec(entries, rec)
     adopt(entries)
