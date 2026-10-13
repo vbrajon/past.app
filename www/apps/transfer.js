@@ -1,7 +1,7 @@
 // Transfer: keep a copy of a followed share — ciphertext copied as is, file keys re-wrapped under this drive's key —
 // and take what another account gave: its objects moved into this drive's home, nothing copied.
 import { BASE, drive, pretty } from "../drive.js"
-import { adopt, applyRec, attended, contributions, dispatch, failed, mounted, owned, register, shares, state, trash } from "../app.js"
+import { adopt, applyRec, attended, contributions, diag, dispatch, failed, mediaBusy, mounted, owned, register, shares, state, trash } from "../app.js"
 
 // A copy between two Past accounts is pull only: the owner never holds my MK.
 // Resume is the drive: a destination path already present with the same size is skipped.
@@ -73,6 +73,10 @@ async function takeGiven() {
   const link = kept ? { host: `${location.origin}/${kept[0]}`, from: kept[0], sid: kept[1], key: kept[2] } : await drive.pendingTake()
   if (!link) return
   const { from } = link
+  // One long run at a time (app.js `exclusive`): a backup under way holds the slot, and a take started now would be
+  // dropped without a word. It waits its turn.
+  diag.note(`take from ${from}: ${kept ? "link on this device" : "link from the server"}${mediaBusy ? ", waiting for the run under way" : ""}`)
+  while (mediaBusy) await new Promise((ok) => setTimeout(ok, 5000))
   attended(async (progress) => {
     const r = await drive.take(link, owned, (p) => progress(`From ${from} · sending ${Math.floor((p.done / p.of) * 100)}%`), (reader) => Promise.all(contributions("taking", reader)))
     const entries = { ...owned }

@@ -114,7 +114,13 @@ export async function moveKeys(env: Env, from: string, handle: string, sid: stri
   return { moved, missing }
 }
 
+// Logged with the handle: the core's request lines (authz.ts) never see this route.
 export async function take(req: Request, env: Env, handle: string): Promise<Response> {
+  const res = await answer(req, env, handle)
+  console.log(`${new Date().toISOString()} ${req.method} /${handle}/take -> ${res.status}`)
+  return res
+}
+async function answer(req: Request, env: Env, handle: string): Promise<Response> {
   const home = (h: string) => env.AUTHZ.get(env.AUTHZ.idFromName(h))
   try {
     if (!(await home(handle).owner(req.headers.get("authorization") ?? ""))) throw err(401, "session required")
