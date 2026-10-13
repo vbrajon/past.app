@@ -74,14 +74,19 @@ export type Hetzner = {
   delete(box: number, sub: number): Promise<void>
 }
 export function hetzner(token: string): Hetzner {
+  const pause = () => { const { promise, resolve } = Promise.withResolvers<void>(); setTimeout(resolve, 1000); return promise }
   async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const r = await fetch(`https://api.hetzner.com/v1${path}`, {
-      method,
-      headers: { authorization: `Bearer ${token}`, ...(body ? { "content-type": "application/json" } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-    })
-    if (!r.ok) throw err(502, `hetzner ${method} ${path}: ${r.status} ${await r.text()}`)
-    return r.status === 204 ? (undefined as T) : (r.json() as Promise<T>)
+    for (let i = 0; ; i++) {
+      const r = await fetch(`https://api.hetzner.com/v1${path}`, {
+        method,
+        headers: { authorization: `Bearer ${token}`, ...(body ? { "content-type": "application/json" } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      })
+      // 423: another action still runs on the box (a sub-account being made or dropped) — wait it out, a minute at most.
+      if (r.status === 423 && i < 60) { await pause(); continue }
+      if (!r.ok) throw err(502, `hetzner ${method} ${path}: ${r.status} ${await r.text()}`)
+      return r.status === 204 ? (undefined as T) : (r.json() as Promise<T>)
+    }
   }
   // Sub-account changes are actions: poll until settled, a minute at most.
   async function settle(id: number): Promise<void> {
@@ -89,9 +94,7 @@ export function hetzner(token: string): Hetzner {
       const { action } = await api<ActionJson>("GET", `/storage_boxes/actions/${id}`)
       if (action.status === "success") return
       if (action.status === "error") throw err(502, `hetzner action ${id}: ${action.error?.message}`)
-      const { promise, resolve } = Promise.withResolvers<void>()
-      setTimeout(resolve, 1000)
-      await promise
+      await pause()
     }
     throw err(504, `hetzner action ${id}: still running`)
   }
@@ -146,16 +149,19 @@ export async function locate(hz: Hetzner, handle: string): Promise<{ box: Storag
   throw err(404, `${handle}: no such account`)
 }
 
-// New account: the box with the most free bytes that still has sub-accounts to give, unless one is named.
+// New account: the box with the most free bytes that still has sub-accounts to give, unless one is named — by id, or
+// by an account living there (a household shares its payer's box) — from the one listing this already makes.
 // The sub-account password is born here and goes to the DO with a claim; the link is the only way in.
-export async function createAccount(env: Env, hz: Hetzner, handle: string, pick?: number): Promise<Created> {
+export async function createAccount(env: Env, hz: Hetzner, handle: string, pick?: number | string): Promise<Created> {
   const boxes = await hz.boxes()
   const subs = Object.fromEntries(await Promise.all(boxes.map(async (b) => [b.id, await hz.subaccounts(b.id)] as const)))
   if (Object.values(subs).flat().some((s) => s.name === handle)) throw err(409, "handle taken")
-  const box = pick
+  const box = typeof pick === "string"
+    ? boxes.find((b) => subs[b.id]!.some((s) => s.name === pick && s.home_directory === pick))
+    : pick
     ? boxes.find((b) => b.id === pick)
     : boxes.filter((b) => subs[b.id]!.length < b.storage_box_type.subaccounts_limit).sort((x, y) => (y.storage_box_type.size - y.stats.size_data) - (x.storage_box_type.size - x.stats.size_data))[0]
-  if (!box) throw err(pick ? 404 : 507, pick ? "no such box" : "no box with room")
+  if (!box) throw err(pick ? 404 : 507, pick ? `no such ${typeof pick === "string" ? "account" : "box"}` : "no box with room")
   const pass = rand(24) + "!"
   const sub = await hz.create(box.id, handle, pass)
   const claim = rand(24)

@@ -5,7 +5,7 @@
 // finds the account again on a reload, the webhook and the monthly meter. No table.
 import { err, esc, fail, statusOf } from "../server/authz"
 import { CLAIM_MS, GRACE_MS, handleOf, same, type Env, type Household } from "./account"
-import { createAccount, hetzner, locate, rand, removeAccount, type Created, type Hetzner } from "./fleet"
+import { createAccount, hetzner, rand, removeAccount, type Created, type Hetzner } from "./fleet"
 import html from "./signup.html"
 
 export type SignupEnv = Env & { HETZNER_TOKEN?: string; STRIPE_KEY?: string; STRIPE_WEBHOOK_SECRET?: string }
@@ -74,27 +74,35 @@ async function signed(req: Request, body: string, secret: string): Promise<boole
 function page(status: number, title: string, body: string): Response {
   return new Response(html.replaceAll("{{title}}", esc(title)).replace("{{body}}", body), { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } })
 }
-// The one form: pick a handle. `hidden` carries the proof of entry (session or invite) along.
-function form(hidden: Record<string, string>, error = ""): Response {
+// The one form: pick a handle. `hidden` carries the proof of entry (session or invite) along; `typed` stays in the
+// field after a refusal, the reason under it.
+function form(hidden: Record<string, string>, lead: string, typed = "", error = "", status = 200): Response {
   const inputs = Object.entries(hidden).map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join("")
-  return page(error ? 409 : 200, "Choose your address", `<form method="post">${inputs}
-    <label>past.app/<input name="handle" placeholder="you" pattern="[a-z0-9][a-z0-9-]{0,31}" maxlength="32" autocapitalize="none" autocomplete="off" spellcheck="false" required autofocus></label>
-    ${error ? `<p class="err">${esc(error)}</p>` : `<p class="fine">Lowercase letters, digits and dashes. This is your drive's address — pick it once.</p>`}
-    <button class="btn blue">Continue</button></form>`)
+  return page(status, "Choose your address", `<form method="post">${inputs}
+    <p>${esc(lead)}</p>
+    <label class="addr"><span>past.app/</span><input name="handle" value="${esc(typed)}" placeholder="you" maxlength="32" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="go" required autofocus></label>
+    <div class="err" role="alert">${esc(error)}</div>
+    <button class="go">Create my drive</button></form>`)
 }
 // An account already exists for this proof: back into it while unclaimed, else it is someone's drive.
 async function again(env: Env, handle: string): Promise<Response> {
   const token = rand(24)
   if (await env.AUTHZ.get(env.AUTHZ.idFromName(handle)).reclaim(token)) return Response.redirect(`https://${env.APEX}/${handle}/?claim=${token}`, 303)
-  return page(200, "Already set up", `<p><a class="btn blue" href="https://${env.APEX}/${esc(handle)}/">Open past.app/${esc(handle)}</a></p><p class="fine">This drive has its passkey. Unlock it on the device that created it, or use its recovery code.</p>`)
+  return page(200, "Already set up", `<p>This drive has its passkey. Unlock it on the device that created it, or use its recovery code.</p><a class="go" href="https://${env.APEX}/${esc(handle)}/">Open past.app/${esc(handle)}</a>`)
 }
-// Handle from the form, or the form again saying why not; then the account (on `box` when named), or the form saying it is taken.
-async function create(env: Env, hz: Hetzner, hidden: Record<string, string>, wanted: string, done: (handle: string) => Promise<void>, box?: number): Promise<Response> {
-  const handle = handleOf(`/${wanted.trim().toLowerCase()}`)
-  if (!handle) return form(hidden, wanted.trim() ? `${wanted.trim()} is not available: lowercase letters, digits and dashes, 32 at most.` : "Pick an address.")
+// Handle from the form, or the form again saying why not; then the account (`pick`: a box, or an account whose box
+// to share), or the form again with what went wrong — the address still typed.
+async function create(env: Env, hz: Hetzner, hidden: Record<string, string>, lead: string, wanted: string, done: (handle: string) => Promise<void>, pick?: number | string): Promise<Response> {
+  const typed = wanted.trim().toLowerCase()
+  const handle = handleOf(`/${typed}`)
+  if (!handle) return form(hidden, lead, typed, typed ? `past.app/${typed} cannot be an address: lowercase letters, digits and dashes, 32 at most.` : "Pick an address.", 400)
   let created: Created
-  try { created = await createAccount(env, hz, handle, box) }
-  catch (e) { if (statusOf(e) === 409) return form(hidden, `past.app/${handle} is taken. Another?`); throw e }
+  try { created = await createAccount(env, hz, handle, pick) }
+  catch (e) {
+    if (statusOf(e) === 409) return form(hidden, lead, handle, `past.app/${handle} is taken. Another?`, 409)
+    console.error(`create ${handle}: ${e instanceof Error ? e.message : e}`) // wrangler tail: what the box said
+    return form(hidden, lead, handle, `past.app/${handle} could not be made just now. Try again in a minute.`, statusOf(e))
+  }
   await done(handle)
   return Response.redirect(created.url, 303)
 }
@@ -103,13 +111,14 @@ async function create(env: Env, hz: Hetzner, hidden: Record<string, string>, wan
 async function welcome(env: SignupEnv, hz: Hetzner, st: Stripe, req: Request, url: URL): Promise<Response> {
   const body = req.method === "POST" ? new URLSearchParams(await req.text()) : url.searchParams
   const id = body.get("session_id") ?? ""
-  if (!/^cs_\w+$/.test(id)) return page(400, "No session", `<p class="fine">This page follows a Stripe checkout. <a href="/">Back to the site</a>.</p>`)
+  if (!/^cs_\w+$/.test(id)) return page(400, "No session", `<p>This page follows a Stripe checkout.</p><a class="go" href="/">Back to the site</a>`)
   const s = await st.session(id)
   const sub = s.subscription
-  if (s.status !== "complete" || !sub || !LIVE.includes(sub.status)) return page(402, "Payment not complete", `<p class="fine">Stripe has not confirmed this checkout. <a href="/">Back to the site</a>.</p>`)
+  if (s.status !== "complete" || !sub || !LIVE.includes(sub.status)) return page(402, "Payment not complete", `<p>Stripe has not confirmed this checkout.</p><a class="go" href="/">Back to the site</a>`)
   if (sub.metadata.handle) return again(env, sub.metadata.handle)
-  if (req.method !== "POST") return form({ session_id: id })
-  return create(env, hz, { session_id: id }, body.get("handle") ?? "", async (handle) => {
+  const lead = "Your drive lives at this address. You pick it once."
+  if (req.method !== "POST") return form({ session_id: id }, lead)
+  return create(env, hz, { session_id: id }, lead, body.get("handle") ?? "", async (handle) => {
     await env.AUTHZ.get(env.AUTHZ.idFromName(handle)).setPlan({ sub: sub.id, customer: sub.customer })
     await st.adopt(sub, handle)
   })
@@ -123,14 +132,15 @@ async function join(env: SignupEnv, hz: Hetzner, req: Request, url: URL): Promis
   const token = body.get("invite") ?? ""
   const host = payer ? env.AUTHZ.get(env.AUTHZ.idFromName(payer)) : null
   const inv = host && /^[\w-]{32}$/.test(token) ? (await host.household()).invites[token] : undefined
-  if (!inv || !payer) return page(401, "Not an invitation", `<p class="fine">This link is not one of ours, or it was withdrawn. Ask for another.</p>`)
+  if (!inv || !payer) return page(401, "Not an invitation", `<p>This link is not one of ours, or it was withdrawn. Ask for another.</p>`)
   if (inv.handle) return again(env, inv.handle)
-  if (Date.now() - inv.at > CLAIM_MS) return page(410, "Invitation expired", `<p class="fine">Links last seven days. Ask ${esc(payer)} for another.</p>`)
-  if (req.method !== "POST") return form({ invite: token })
-  return create(env, hz, { invite: token }, body.get("handle") ?? "", async (handle) => {
+  if (Date.now() - inv.at > CLAIM_MS) return page(410, "Invitation expired", `<p>Links last seven days. Ask ${esc(payer)} for another.</p>`)
+  const lead = `${payer} invited you to Past. Your drive lives at this address. You pick it once.`
+  if (req.method !== "POST") return form({ invite: token }, lead)
+  return create(env, hz, { invite: token }, lead, body.get("handle") ?? "", async (handle) => {
     await host!.joined(token, handle)
     await env.AUTHZ.get(env.AUTHZ.idFromName(handle)).adopt(payer)
-  }, (await locate(hz, payer)).box.id)
+  }, payer)
 }
 
 // The payer and everyone on the plan go together; the members first, so no drive outlives its payer.
@@ -185,7 +195,8 @@ async function household(env: SignupEnv, hz: Hetzner, st: Stripe | null, req: Re
   }
   if (req.method === "DELETE" && route === "members" && arg) {
     if (!hh.members.includes(arg)) throw err(404, "not a member")
-    await removeAccount(env, hz, arg, forget)
+    // A sub-account already gone (a remove that stopped half way) still leaves the household.
+    await removeAccount(env, hz, arg, forget).catch((e) => { if (statusOf(e) !== 404) throw e })
     await authz.drop(arg)
     return Response.json({ handle: arg })
   }

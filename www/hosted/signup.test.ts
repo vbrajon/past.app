@@ -15,6 +15,8 @@ const stripe: string[] = []
 const canceled: (typeof sub)[] = []
 const hz: string[] = []
 let subs = [{ id: 1, name: "ann", username: "u7-sub1", server: "u7-sub1.box", home_directory: "ann" }]
+let locked = 0 // the box's next writes answer 423: another action still runs on it
+let down = false // Hetzner refuses every write
 const realFetch = globalThis.fetch
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const u = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
@@ -37,6 +39,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (u.hostname !== "api.hetzner.com") return realFetch(input, init)
   if (method !== "GET") hz.push(`${method} ${path} ${init?.body ? JSON.stringify(JSON.parse(String(init.body))) : ""}`.trim())
+  if (method !== "GET" && locked > 0) { locked--; return new Response(`{"error":{"code":"locked","message":"action is locked"}}`, { status: 423 }) }
+  if (method !== "GET" && down) return new Response(`{"error":{"code":"unavailable"}}`, { status: 503 })
   if (path === "/storage_boxes") return Response.json({ storage_boxes: [{ id: 7, name: "drive", server: "u7.box", status: "active", location: { name: "fsn1" }, storage_box_type: { size: 100, subaccounts_limit: 100 }, stats: { size_data: 90, size_snapshots: 1 }, snapshot_plan: null, protection: { delete: true } }] })
   if (path === "/storage_boxes/7/subaccounts" && method === "GET") return Response.json({ subaccounts: subs })
   if (path === "/storage_boxes/7/subaccounts" && method === "POST") {
@@ -87,11 +91,18 @@ test("welcome: the paid session is the ticket; the handle is checked where Hetzn
   const form = await go("/welcome?session_id=cs_paid")
   const formHtml = await form.text()
   expect([form.status, formHtml.includes(`name="session_id" value="cs_paid"`), formHtml.includes("{{")]).toEqual([200, true, false])
-  expect(await (await post("/welcome", { session_id: "cs_paid", handle: "Bad Name" })).text()).toContain("not available")
+  const bad = await post("/welcome", { session_id: "cs_paid", handle: "Bad Name" })
+  expect([bad.status, (await bad.text()).includes(`value="bad name"`)]).toEqual([400, true]) // what was typed stays, to be fixed
   expect(await (await post("/welcome", { session_id: "cs_paid", handle: "" })).text()).toContain("Pick an address")
   const taken = await post("/welcome", { session_id: "cs_paid", handle: "ann" })
   expect([taken.status, (await taken.text()).includes("past.app/ann is taken")]).toEqual([409, true])
   expect(hz).toEqual([])
+  down = true
+  const failed = await post("/welcome", { session_id: "cs_paid", handle: "pam" })
+  const failedHtml = await failed.text()
+  expect([failed.status, failedHtml.includes(`value="pam"`), failedHtml.includes("could not be made just now")]).toEqual([502, true, true]) // the form again, not a JSON dead end
+  down = false
+  hz.length = 0
 
   const ok = await post("/welcome", { session_id: "cs_paid", handle: " Pam " })
   expect([ok.status, ok.headers.get("location")]).toEqual([303, expect.stringMatching(/^https:\/\/past\.app\/pam\/\?claim=[\w-]{32}$/)])
@@ -140,8 +151,13 @@ test("household: the owner invites, a link makes one member with its own drive a
   // Billing lives with the payer; a removed member's drive stops, its sub-account goes.
   expect(await (await go("/pam/billing", { method: "POST", headers: owner })).json()).toEqual({ url: "https://billing.stripe.com/p/session/x?back=https%3A%2F%2Fpast.app%2Fpam%2F" })
   expect((await go("/pam/members/nobody", { method: "DELETE", headers: owner })).status).toBe(404)
-  expect((await go("/pam/members/kid", { method: "DELETE", headers: owner })).status).toBe(200)
-  expect([dos.kid!.placed, dos.pam!.members, Object.keys(dos.pam!.invites), hz.at(-1)]).toEqual([false, [], [old], "DELETE /storage_boxes/7/subaccounts/3"])
+  locked = 1
+  expect((await go("/pam/members/kid", { method: "DELETE", headers: owner })).status).toBe(200) // the box was busy: waited, then deleted
+  expect([dos.kid!.placed, dos.pam!.members, Object.keys(dos.pam!.invites), hz.slice(-2)]).toEqual([false, [], [old], ["DELETE /storage_boxes/7/subaccounts/3", "DELETE /storage_boxes/7/subaccounts/3"]])
+  // A remove that stopped half way (drive unplaced, sub-account gone, still listed): the next one finishes it.
+  dos.pam!.members.push("gone")
+  expect((await go("/pam/members/gone", { method: "DELETE", headers: owner })).status).toBe(200)
+  expect(dos.pam!.members).toEqual([])
   for (let i = 0; i < 9; i++) dos.pam!.members.push(`m${i}`)
   expect((await go("/pam/invite", { method: "POST", headers: owner })).status).toBe(409)
   dos.pam!.members = []

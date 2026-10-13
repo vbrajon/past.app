@@ -1,22 +1,47 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#efece6" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <meta name="robots" content="noindex">
 <title>{{title}} · Past</title>
-<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/app.css">
 <style>
-  main { max-width: 520px; margin: 0 auto; padding: 96px 24px; display: grid; gap: 24px; }
-  h1 { font-size: 32px; letter-spacing: -0.02em; }
-  form { display: grid; gap: 16px; }
-  label { display: flex; align-items: center; gap: 2px; font-family: var(--mono); font-size: 20px; letter-spacing: -0.02em; border: 1px solid var(--line); border-radius: 4px; padding: 0 16px; height: 56px; }
-  input { flex: 1; min-width: 0; font: inherit; color: inherit; background: none; border: 0; outline: 0; }
-  .fine { color: var(--muted); font-size: 13px; }
-  .err { color: #e8905a; font-size: 13px; }
-  .btn { justify-content: center; height: 52px; font-size: 15px; }
+  /* The app's lock screen (app.css .lock), one screen that never scrolls; high enough that the keyboard leaves the button in view. */
+  body { overflow: hidden; }
+  .lock { justify-content: flex-start; padding-top: calc(14vh + env(safe-area-inset-top, 0px)); }
+  .lock h1 { margin: 0; font-size: 28px; font-weight: 650; letter-spacing: -0.04em; text-align: center; }
+  .lock p { margin: 0; max-width: 300px; font-size: 14px; line-height: 1.45; color: var(--muted); text-align: center; }
+  .lock form { display: contents; }
+  .addr { display: flex; align-items: center; width: min(320px, 100%); margin-top: 12px; border-bottom: 1px solid var(--line); font-size: 19px; font-weight: 500; }
+  .addr:focus-within { border-color: var(--fg); }
+  .addr span { color: var(--muted); }
+  .addr input { flex: 1; min-width: 0; height: 48px; padding: 0; border: 0; outline: 0; background: none; font-size: inherit; font-weight: inherit; }
+  .lock .err { min-height: 1.3em; max-width: 300px; font-size: 13px; }
+  .lock .go { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+  .lock .go:disabled { opacity: .55; }
 </style>
-<main>
+<body><div class="root"><div class="lock">
   <h1>{{title}}</h1>
   {{body}}
-</main>
+</div></div>
+<script>
+  // The address as typed becomes one (lowercase, spaces to dashes) and an error goes once it is edited. Making the
+  // account takes a while: the wait shows, and a second tap sends no second request — which would find the
+  // address taken by the first.
+  const f = document.querySelector("form"), i = f?.handle, err = f?.querySelector(".err")
+  i?.addEventListener("input", () => {
+    const v = i.value.toLowerCase().replace(/[\s_.]+/g, "-").replace(/[^a-z0-9-]/g, "")
+    if (v !== i.value) i.value = v
+    err.textContent = ""
+  })
+  f?.addEventListener("submit", () => {
+    const b = f.querySelector("button")
+    b.disabled = true
+    b.textContent = "Creating your drive…"
+    err.textContent = ""
+  })
+  addEventListener("pageshow", (e) => { if (e.persisted) location.reload() }) // back to a form left mid-wait: live again
+</script>
 </html>
