@@ -153,7 +153,9 @@ async function answer(req: Request, env: Env, handle: string): Promise<Response>
     const heads = body!.heads && typeof body!.heads === "object" ? Object.entries(body!.heads) : []
     if (!heads.length || heads.length > HEADS_MAX) throw err(400, `heads: 1 to ${HEADS_MAX} keys`)
     const total = typeof body!.total === "number" && Number.isInteger(body!.total) && body!.total > 0 ? body!.total : 0
-    if (!total) throw err(400, "total: the files given")
+    // Only a page from before the queued take sends headers without the files' count: the app runs its last copy once
+    // after a deploy, and the next open runs the new one — the reader is told just that.
+    if (!total) throw err(400, "this copy of Past is out of date. Close the app completely, then open the link again")
     const patches: Record<string, Uint8Array> = {}
     for (const [k, v] of heads) {
       const bytes = typeof v === "string" && HEAD.test(v) ? Buffer.from(v, "base64url") : null
