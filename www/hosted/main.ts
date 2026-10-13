@@ -15,6 +15,16 @@ const VARS = {
   GITHUB_REPO: "vbrajon/past.app", // the ideas board (wish.ts)
   TURNSTILE_SITE: "0x4AAAAAAEuHlZUG9wt08hIN",
 }
+// Secrets, one per line in /etc/past/env (systemd EnvironmentFile; a PEM may sit on one line, wish.ts drops its whitespace):
+//   HETZNER_TOKEN — Hetzner Cloud token of the project holding the Storage Boxes; fleet.ts and signup.ts create and drop sub-accounts with it
+//   BOX_MAIN — `{ "<main username>": "<password>" }`, the Storage Boxes' main accounts; take.ts moves a given file from one home to another on a box with it
+//   STRIPE_KEY — Stripe *restricted* key: Checkout Sessions read, Subscriptions write, Prices read, Customer portal write, Billing meter events write.
+//     Test mode today (the site's buy.stripe.com/test_* links); live = recreate product, prices (lookup keys past-year, past-month, storage-tb-year, storage-tb-month),
+//     meter storage_tb_months, the two Payment Links (30-day trial, redirect to /welcome?session_id={CHECKOUT_SESSION_ID}), the webhook and the portal configuration
+//   STRIPE_WEBHOOK_SECRET — signing secret of the `https://past.app/stripe` endpoint (`customer.subscription.deleted`)
+//   GITHUB_APP_ID, GITHUB_APP_KEY, GITHUB_INSTALLATION — a GitHub App installed on GITHUB_REPO only, permission Issues: read & write, nothing else.
+//     The key GitHub downloads is PKCS#1; wish.ts wants PKCS#8: `openssl pkcs8 -topk8 -nocrypt -in app.pem`
+//   TURNSTILE_SECRET — the Turnstile widget's secret (widget mode: managed or invisible, hostname past.app)
 const SECRETS = ["HETZNER_TOKEN", "BOX_MAIN", "STRIPE_KEY", "STRIPE_WEBHOOK_SECRET", "GITHUB_APP_ID", "GITHUB_APP_KEY", "GITHUB_INSTALLATION", "TURNSTILE_SECRET"]
 // First of the month, 06:00 UTC: terabytes beyond the first per household → Stripe meter (signup.ts `meter`).
 // Daily 07:00 UTC: households whose subscription ended 14 days ago are dropped (signup.ts `reap`).
@@ -54,9 +64,13 @@ const server = Bun.serve({
   idleTimeout: 0, // a take or an upload part outlasts Bun's 10 s default
   maxRequestBodySize: 1 << 30,
   // The URL the worker reasons about is the public one: Caddy's Host, always https.
-  fetch(req) {
+  // As Cloudflare did: a path that is an asset (GET or HEAD, any host) is the asset, and the worker never sees it —
+  // `/version.json`, `/app.js` at the apex. Everything else is the worker's.
+  async fetch(req) {
     const u = new URL(req.url)
-    return worker.fetch(new Request(`https://${req.headers.get("host") ?? u.host}${u.pathname}${u.search}`, req), env)
+    const pub = new Request(`https://${req.headers.get("host") ?? u.host}${u.pathname}${u.search}`, req)
+    if (req.method === "GET" || req.method === "HEAD") { const a = await asset(pub); if (a.ok) return a }
+    return worker.fetch(pub, env)
   },
 })
 console.log(`past: ${server.url} · ${process.env.PAST_DB ?? "data/past.db"} · secrets ${SECRETS.filter((k) => env[k]).length}/${SECRETS.length}`)

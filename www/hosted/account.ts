@@ -299,7 +299,7 @@ export class Authz extends DurableObject<Env> {
         m.bytes -= d.bytes; delete m.parts[d.id]; m.dead.pop()
       }
     } catch (e) {
-      console.error(`walk step ${kept.tries ?? 0}: ${e instanceof Error ? e.message : e}`) // wrangler tail names what the box refused
+      console.error(`walk step ${kept.tries ?? 0}: ${e instanceof Error ? e.message : e}`) // journalctl -u past names what the box refused
       // The box did not answer, or the isolate went (a deploy) mid-step: the step again from what was stored before it
       // — every act in it is idempotent — in 2, 4, 8, 16, 32 s. A sixth failure ends the walk: an hour, or Measure,
       // before the next.

@@ -138,7 +138,7 @@ async function vote(env: WishEnv, number: number, email: string): Promise<number
 
 // `/ideas` the board, `POST /ideas` a new one, `POST /ideas/<n>/vote` a vote.
 export async function wish(req: Request, env: Env, url: URL): Promise<Response> {
-  const we = env as WishEnv // vars and secrets declared in wrangler.jsonc next to this file
+  const we = env as WishEnv // vars and secrets: main.ts VARS and /etc/past/env
   if (!we.GITHUB_REPO || !we.GITHUB_APP_ID || !we.GITHUB_APP_KEY || !we.GITHUB_INSTALLATION) return Response.json({ error: "GITHUB_APP not set" }, { status: 503 })
   const [, , n, action] = url.pathname.split("/")
   const form = req.method === "POST" ? new URLSearchParams(await req.text()) : null

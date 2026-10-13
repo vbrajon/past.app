@@ -178,7 +178,7 @@ export async function fleet(req: Request, env: Env, url: URL, forget: (handle: s
   const hz = hetzner(fe.HETZNER_TOKEN)
   try {
     if (req.method === "GET" && url.pathname === "/api/fleet") return await view(fe, hz, url.searchParams.has("fresh"))
-    // Writes: same-origin only. The Access cookie would ride a cross-site form; the browser's own header says where the request came from.
+    // Writes: same-origin only. The browser's basic-auth credentials would ride a cross-site form; its own header says where the request came from.
     if (url.pathname.startsWith("/api/accounts") && req.method !== "GET") {
       if (req.headers.get("sec-fetch-site") !== "same-origin") throw err(403, "same-origin only")
       return await write(req, fe, hz, url, forget)

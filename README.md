@@ -38,7 +38,7 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - [ ] **APPS-07** - Photo map, polarsteps
 - [x] **APPS-08** - Mobile notifications & widgets
 - --- HOST ---
-- [x] **HOST-01** - Storage Box, worker, DO
+- [x] **HOST-01** - Storage Box, VPS
 - [x] **HOST-02** - Accounts, handles, claim links
 - [x] **HOST-03** - Signup, billing, household invites
 - [ ] **HOST-04** - App Store, Play Store, CLI, Version Updater
@@ -62,8 +62,9 @@ Competitor, Inspiration: Google Drive & Photos, Apple iCloud, Proton, Ente, Immi
 - **APPS** - Models run on devices, never on the server.
 - **APPS** - Memories are picked on the phone, widget and the notification read plain files, never the key.
 - **HOST** - Hosting stays optional; grow boxes before moving accounts.
-- **HOST** - The DO keeps what changes: passkeys, recovery, enrolment, shares, writes.
+- **HOST** - The account's state (placement, cap secret, household, share counters) keeps what changes; passkeys and recovery live on the box.
 - **HOST** - The worker answers what repeats: pages, `/ls`, `/sign` in batches of 512 and `/o`.
+- **HOST** - One VPS in the box's datacenter (fsn1): Bun runs the worker and its objects over SQLite, Litestream streams it to the box, Caddy sits behind Cloudflare's proxy. No per-request caps, a box round trip in milliseconds.
 - **HOST** - A handover between two accounts moves bytes, never copies them. One box per household.
 - **SITE** - AGPL-3.0: anyone self-hosts; a hosted fork publishes its changes.
 

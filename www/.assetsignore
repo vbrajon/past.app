@@ -1,4 +1,4 @@
-# Cloudflare assets = www/. Code and design tooling are not pages: only the app files, importer/ and design/{marketing,deck,board} go up.
+# What main.ts never serves from www/ (hosted/main.ts `asset`). Code and design tooling are not pages: only the app files, importer/ and design/{marketing,deck,board} are.
 server/
 hosted/
 cli/

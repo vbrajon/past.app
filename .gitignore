@@ -1,6 +1,4 @@
 # hosting
-.wrangler/
-.dev.vars
 .env
 
 # experiments

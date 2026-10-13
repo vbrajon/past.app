@@ -1,6 +1,6 @@
-// Authorizer core. Bun (index.ts) and the Cloudflare Durable Object (hosted/account.ts)
+// Authorizer core. Bun (index.ts) and the hosted account object (hosted/account.ts, on hosted/durable.ts)
 // both call createAuthz. capSecret + single-use challenges persist via kv
-// (DO storage in prod; memory locally). Sessions are HMAC-signed — no map.
+// (the object's SQLite storage hosted; memory locally). Sessions are HMAC-signed — no map.
 import { timingSafeEqual, createHmac, randomBytes } from "node:crypto"
 import type { BlobStore, Method } from "./store"
 

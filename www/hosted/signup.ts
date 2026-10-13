@@ -100,7 +100,7 @@ async function create(env: Env, hz: Hetzner, hidden: Record<string, string>, lea
   try { created = await createAccount(env, hz, handle, pick) }
   catch (e) {
     if (statusOf(e) === 409) return form(hidden, lead, handle, `past.app/${handle} is taken. Another?`, 409)
-    console.error(`create ${handle}: ${e instanceof Error ? e.message : e}`) // wrangler tail: what the box said
+    console.error(`create ${handle}: ${e instanceof Error ? e.message : e}`) // journalctl -u past: what the box said
     return form(hidden, lead, handle, `past.app/${handle} could not be made just now. Try again in a minute.`, statusOf(e))
   }
   await done(handle)
@@ -209,7 +209,7 @@ async function household(env: SignupEnv, hz: Hetzner, st: Stripe | null, req: Re
 
 // Apex: `/welcome`, `/join/<payer>`, `/stripe`. Under a handle: `/members`, `/invite`, `/billing`.
 export async function signup(req: Request, env: Env, url: URL, forget: (handle: string) => void, handle?: string, rest?: string): Promise<Response> {
-  const se = env as SignupEnv // vars and secrets declared in wrangler.jsonc next to this file
+  const se = env as SignupEnv // vars and secrets: main.ts VARS and /etc/past/env
   if (!se.HETZNER_TOKEN) return Response.json({ error: "HETZNER_TOKEN not set" }, { status: 503 })
   const hz = hetzner(se.HETZNER_TOKEN)
   const st = se.STRIPE_KEY ? stripe(se.STRIPE_KEY) : null

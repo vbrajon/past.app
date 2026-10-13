@@ -125,9 +125,14 @@ export default {
     const url = new URL(req.url)
     if (url.hostname !== env.APEX) {
       const sub = url.hostname.endsWith(`.${env.APEX}`) ? url.hostname.slice(0, -env.APEX.length - 1) : ""
-      // Another product (the Clipboard, Pages project `pastx`): this worker owns the hostname's DNS
-      // as a custom domain and hands the request over; its own API routes on copy.* are more specific and win.
-      if (sub === "copy") return fetch(new Request(`https://pastx.pages.dev${url.pathname}${url.search}`, req))
+      // Another product (the Clipboard, Pages project `pastx`): this host points here and the request is handed over
+      // under pages.dev's own name (pages.dev refuses another Host); its API routes on copy.* are Cloudflare Workers
+      // in front of this origin, and win.
+      if (sub === "copy") {
+        const headers = new Headers(req.headers)
+        headers.delete("host")
+        return fetch(`https://pastx.pages.dev${url.pathname}${url.search}`, { method: req.method, headers, body: req.body, redirect: "manual" })
+      }
       // A re-placed or re-keyed account: this isolate forgets its plane, the others refresh on the first cap that fails the new secret.
       if (sub === "fleet") return fleet(req, env, url, (handle) => planes.delete(handle))
       // drive.<apex>/ and photos.<apex>/ are this device's drive and gallery when the cookie names one,

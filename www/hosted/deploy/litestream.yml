@@ -1,0 +1,13 @@
+# The hosted state (durable.ts: placements, cap secrets, households, share counters, votes, reports) streamed to the
+# Storage Box, on a sub-account of its own (SFTP only, home outside every drive). Restore on a new machine:
+#   litestream restore -config /etc/litestream.yml /srv/past/data/past.db
+# LITESTREAM_PASSWORD comes from /etc/past/litestream.env (systemd drop-in).
+dbs:
+  - path: /srv/past/data/past.db
+    replicas:
+      - type: sftp
+        host: u123456.your-storagebox.de:23 # the box's own name: a sub-account logs in there too, and it resolves from day one
+        user: u123456-sub1
+        password: ${LITESTREAM_PASSWORD}
+        path: past
+        retention: 720h
