@@ -12,7 +12,7 @@ import os
 //                          nothing without the keychain.
 // Readers see one dictionary, as before: `load` puts the secrets back.
 enum DiskSession {
-    static let group = "group.com.vbrajon.drive"
+    static let group = "group.app.past.drive"
     private static let secretKeys = ["mk", "token", "code"]
     private static let storeSecretKeys = ["user", "pass"]
     private static let log = Logger(subsystem: "com.vbrajon.drive", category: "session")

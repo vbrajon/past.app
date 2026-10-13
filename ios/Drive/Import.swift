@@ -13,7 +13,7 @@ import UIKit
 /// Every rule stayed in the page.
 enum Import {
     private static let log = Logger(subsystem: "com.vbrajon.drive", category: "import")
-    static let taskId = "com.vbrajon.drive.import"
+    static let taskId = "app.past.drive.import"
     static var dir: URL {
         let d = DiskSession.dir.appendingPathComponent("import")
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)

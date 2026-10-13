@@ -9,7 +9,7 @@ import Security
 /// iOS runs it at its own discretion (typically overnight, on power); the foreground
 /// JS pipeline stays primary. A race with it is harmless: path replay is last-put-wins.
 enum Backup {
-    static let taskId = "com.vbrajon.drive.backup"
+    static let taskId = "app.past.drive.backup"
 
     static func register() {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: taskId, using: nil) { task in

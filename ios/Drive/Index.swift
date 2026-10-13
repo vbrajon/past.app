@@ -14,7 +14,7 @@ import os.log
 /// at its next sync. Desktop browsers keep building the same index through seek.js: two writers, one format,
 /// chunk keys never collide.
 enum Index {
-    static let taskId = "com.vbrajon.drive.index"
+    static let taskId = "app.past.drive.index"
     static let model = "onnx-community/siglip2-base-patch16-384-ONNX" // seek.js MODEL and VIS: the page refuses chunks from any other
     static let vis = "f32"
     static let dim = 768

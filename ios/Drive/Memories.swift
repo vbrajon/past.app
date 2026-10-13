@@ -13,7 +13,7 @@ import WidgetKit
 /// backup or an index run, and once a day as an app refresh: a phone left alone for weeks still has its days.
 /// Opt-in (Settings › Photos), and only while background is on: turned off, the plan goes with the key.
 enum Memories {
-    static let taskId = "com.vbrajon.drive.memories"
+    static let taskId = "app.past.drive.memories"
     static let ahead = 30 // days planned: well within the 64 pending notifications iOS keeps
     static let perDay = 6 // photos a day: the widget turns through them, every three hours or at a tap of its switch
     static let sharpDays = (always: 2, charging: 7) // days whose photos come from their originals too: today and tomorrow on every run, a week on the charger

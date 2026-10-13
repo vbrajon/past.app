@@ -1,8 +1,11 @@
 name: Drive
 options:
-  bundleIdPrefix: com.vbrajon
+  bundleIdPrefix: app.past
   deploymentTarget:
     iOS: "18.0" # req.prf (ASAuthorization PRF) : iOS 18+
+settings:
+  base:
+    CURRENT_PROJECT_VERSION: 1 # TestFlight build number, raised on every upload: xcodebuild … CURRENT_PROJECT_VERSION=<n>
 targets:
   Drive:
     type: application
@@ -12,7 +15,8 @@ targets:
       - Shared
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.vbrajon.drive
+        PRODUCT_BUNDLE_IDENTIFIER: app.past.drive
+        PRODUCT_NAME: Past
         DEVELOPMENT_TEAM: WM79663592
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: Drive/Drive.entitlements
@@ -22,6 +26,10 @@ targets:
       path: Drive/Info.plist
       properties:
         CFBundleDisplayName: Past
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        ITSAppUsesNonExemptEncryption: false # CryptoKit and WebKit's WebCrypto only: the OS's own encryption, no documentation
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: { UIColorName: LaunchBackground }
         NSPhotoLibraryUsageDescription: Encrypted backup of your photos to your drive, and verified local space freeing.
         NSFaceIDUsageDescription: Unlock your drive.
@@ -31,7 +39,7 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         UIBackgroundModes: [processing, fetch]
-        BGTaskSchedulerPermittedIdentifiers: [com.vbrajon.drive.backup, com.vbrajon.drive.import, com.vbrajon.drive.index, com.vbrajon.drive.memories]
+        BGTaskSchedulerPermittedIdentifiers: [app.past.drive.backup, app.past.drive.import, app.past.drive.index, app.past.drive.memories]
     dependencies:
       - sdk: FileProvider.framework
       - target: DriveFileProvider
@@ -48,7 +56,7 @@ targets:
       - Shared
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.vbrajon.drive.fileprovider
+        PRODUCT_BUNDLE_IDENTIFIER: app.past.drive.fileprovider
         DEVELOPMENT_TEAM: WM79663592
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: FileProvider/FileProvider.entitlements
@@ -58,15 +66,16 @@ targets:
       path: FileProvider/Info.plist
       properties:
         CFBundleDisplayName: Past
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionFileProviderSupportsEnumeration: true
-          NSExtensionFileProviderDocumentGroup: group.com.vbrajon.drive
+          NSExtensionFileProviderDocumentGroup: group.app.past.drive
           NSExtensionPointIdentifier: com.apple.fileprovider-nonui
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).FileProviderExtension
     entitlements:
       path: FileProvider/FileProvider.entitlements
       properties:
-        com.apple.security.application-groups: [group.com.vbrajon.drive]
+        com.apple.security.application-groups: [group.app.past.drive]
   DriveWidget:
     type: app-extension
     platform: iOS
@@ -75,7 +84,7 @@ targets:
       - Shared
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.vbrajon.drive.widget
+        PRODUCT_BUNDLE_IDENTIFIER: app.past.drive.widget
         DEVELOPMENT_TEAM: WM79663592
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: Widget/Widget.entitlements
@@ -85,12 +94,13 @@ targets:
       path: Widget/Info.plist
       properties:
         CFBundleDisplayName: Past
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
       path: Widget/Widget.entitlements
       properties:
-        com.apple.security.application-groups: [group.com.vbrajon.drive] # plan.json and the photos, from the app
+        com.apple.security.application-groups: [group.app.past.drive] # plan.json and the photos, from the app
 schemes:
   Drive:
     build:

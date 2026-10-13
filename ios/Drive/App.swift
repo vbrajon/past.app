@@ -19,9 +19,11 @@ let defaultDriveURL = "https://drive.past.app/"
 enum Drive {
     static var url: URL { URL(string: ProcessInfo.processInfo.environment["DRIVE_URL"] ?? UserDefaults.standard.string(forKey: "driveURL") ?? defaultDriveURL)! }
     // A drive URL (a universal link, a committed navigation): remember it, return it as given so a claim sets its cookie.
+    // An invitation (`/join/<payer>`) is no drive: loaded, never remembered — the claim it redirects to is.
     @discardableResult static func adopt(_ link: URL) -> URL? {
-        guard link.host == "past.app", let handle = link.pathComponents.dropFirst().first,
-              handle.range(of: "^[a-z0-9][a-z0-9-]{0,31}$", options: .regularExpression) != nil else { return nil }
+        guard link.host == "past.app", let handle = link.pathComponents.dropFirst().first else { return nil }
+        if handle == "join" { return link }
+        guard handle.range(of: "^[a-z0-9][a-z0-9-]{0,31}$", options: .regularExpression) != nil else { return nil }
         UserDefaults.standard.set("https://past.app/\(handle)/", forKey: "driveURL")
         return link
     }
