@@ -178,7 +178,7 @@ object Memories {
                     val tmp = File(dir, "$o.tmp")
                     try {
                         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        if (DriveDocumentsProvider.fetch(ctx, ses, "/t/$o", tmp)) { BitmapFactory.decodeFile(tmp.path, bounds); if (bounds.outWidth > 0) tmp.renameTo(thumb(o)) }
+                        if (DriveStore.fetch(ctx, ses, "/t/$o", tmp)) { BitmapFactory.decodeFile(tmp.path, bounds); if (bounds.outWidth > 0) tmp.renameTo(thumb(o)) }
                     } catch (e: Exception) { Log.w("Memories", "thumb $o: ${e.message}") } // no thumb yet: the page mints them, a later run takes it
                     finally { tmp.delete() }
                 }
@@ -210,7 +210,7 @@ object Memories {
                 if ((sizes[o] ?: 0) >= 40L shl 20) continue
                 val tmp = File(dir, "$o.orig")
                 try {
-                    if (!DriveDocumentsProvider.fetch(ctx, ses, "/o/$o", tmp)) continue
+                    if (!DriveStore.fetch(ctx, ses, "/o/$o", tmp)) continue
                     val bmp = DriveDocumentsProvider.frame(tmp, "image/*", 1000) ?: continue
                     FileOutputStream(File(dir, "$o-hd.jpg")).use { bmp.compress(Bitmap.CompressFormat.JPEG, 80, it) }
                     p.put("hd", true)

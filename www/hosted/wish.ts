@@ -5,8 +5,8 @@
 // the issue body so the maintainer sees them. Emails never reach GitHub, and none is sent.
 // Turnstile fronts every write; its hostname check is the CSRF guard.
 import { DurableObject } from "cloudflare:workers"
+import { err, esc, fail, statusOf } from "../server/authz"
 import { type Env } from "./account"
-import { err, fail, statusOf } from "./fleet"
 import html from "./wish.html"
 
 export type WishEnv = Env & {
@@ -91,8 +91,6 @@ async function human(env: WishEnv, req: Request, token: string): Promise<boolean
   const r = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", { method: "POST", body: new URLSearchParams({ secret: env.TURNSTILE_SECRET!, response: token, remoteip: req.headers.get("cf-connecting-ip") ?? "" }) })
   return r.ok && (await r.json() as { success: boolean }).success === true
 }
-const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!)
-const kindOf = (i: Issue): Kind => i.labels.some((l) => l.name === "bug") ? "bug" : "idea"
 function row(i: Issue, n: number, open: boolean): string {
   const status = open ? (i.milestone ? `planned · ${esc(i.milestone.title)}` : "") : "shipped"
   return `<li id="i${i.number}"><form method="post" action="/ideas/${i.number}/vote"><input type="hidden" name="email"><input type="hidden" name="cf-turnstile-response"><button class="up"${open ? "" : " disabled"}>▲<b>${n}</b></button></form>` +

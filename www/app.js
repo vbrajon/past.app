@@ -1,4 +1,4 @@
-import { BASE, drive, gunzip, gzip } from "./drive.js"
+import { BASE, ago, drive, gunzip, gzip, pretty } from "./drive.js"
 
 export const IMAGE = /\.(jpe?g|png|gif|webp|heic|heif|tiff?|bmp)$/i
 export const VIDEO = /\.(mov|mp4|m4v|avi)$/i
@@ -212,18 +212,11 @@ export function dispatch(a) {
   render()
 }
 
-export function pretty(n) {
-  if (n == null) return "—"
-  if (n < 1024) return n + " B"
-  if (n < 1048576) return (n / 1024).toFixed(1) + " KB"
-  if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB"
-  return (n / 1073741824).toFixed(1) + " GB"
-}
-// The drive in one line, Settings' and the gauge's: what my journal holds — whole gigabytes, a plain count. The box
-// holds more (thumbs, journal, index): Members says how much, per drive.
+// The drive in one line, Settings' and the gauge's: what my journal holds, and a plain count. The box holds more
+// (thumbs, journal, index): Members says how much, per drive.
 export function driveLine(entries) {
   const n = Object.values(entries).reduce((s, e) => s + (e.size || 0), 0)
-  return `${n >= 1073741824 ? `${Math.round(n / 1073741824)} GB` : `${Math.round(n / 1048576)} MB`} · ${Object.keys(entries).length} files`
+  return `${pretty(n)} · ${Object.keys(entries).length} files`
 }
 
 export function tint(id) {
@@ -233,7 +226,7 @@ export function tint(id) {
 }
 
 // Past mark: three triangles, Google Drive palette. Same paths as www/icon.svg and the marketing sprite.
-export function slot(n = 56) {
+function slot(n = 56) {
   return `<svg width="${n}" height="${n}" viewBox="0 0 24 24"><path fill="#fbbc04" d="M12 2.2 7.4 10.6h9.2z"/><path fill="#34a853" d="M6.8 11.6 2.2 20h9.2z"/><path fill="#4285f4" d="M17.2 11.6 12.6 20h9.2z"/></svg>`
 }
 
@@ -634,11 +627,6 @@ export function shareName(s) {
   if (s.src.prefix) return s.src.prefix.split("/").pop()
   const one = s.src.ids.length === 1 && owned[s.src.ids[0]]
   return one ? one.path.split("/").pop() : `${s.src.ids.length} files`
-}
-
-export function ago(t) {
-  const m = Math.round((Date.now() - t) / 60000)
-  return m < 2 ? "just now" : m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`
 }
 
 function shareMeta(s) {
@@ -1217,7 +1205,7 @@ export async function refreshDrive() {
   publish()
 }
 
-export async function syncTick(force = false) {
+async function syncTick(force = false) {
   if (driveVersion == null || state.session !== "unlocked" || document.hidden || syncBusy || !drive.mk || drive.paused()) return
   syncBusy = true
   try {

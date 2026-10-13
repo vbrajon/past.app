@@ -29,7 +29,6 @@ class FilesBridge(private val act: ExplorerActivity, private val done: (String, 
                     "filesTrees" -> done(cbId, trees().toString(), null)
                     "filesList" -> done(cbId, list(p.getString("treeId")).toString(), null)
                     "filesRead" -> read(p, cbId)
-                    "filesDelete" -> delete(p, cbId)
                     "diag" -> done(cbId, Diag.report(act).toString(), null) // Settings › Debug, crash reports
                     "diagNote" -> { Diag.note(act, "page ${p.optString("msg")}"); done(cbId, JSONObject().put("ok", true).toString(), null) }
                     "tempCreate" -> {
@@ -172,27 +171,20 @@ class FilesBridge(private val act: ExplorerActivity, private val done: (String, 
         }
     }
 
+    // A picked tree's document (`tree|doc`), or a file of this app's own (photosExport's copy, by path).
     private fun read(p: JSONObject, cbId: String) {
-        val (tree, doc) = split(p.getString("id"))
-        val uri = DocumentsContract.buildDocumentUriUsingTree(Uri.parse(tree), doc)
+        val id = p.getString("id")
         val offset = p.optLong("offset", 0)
         val length = p.optInt("length", -1)
-        act.contentResolver.openInputStream(uri)!!.use { inn ->
-            inn.skip(offset)
-            val buf = if (length < 0) inn.readBytes() else DriveCrypto.readN(inn, length)
+        val inn = if ('|' in id) {
+            val (tree, doc) = split(id)
+            act.contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(Uri.parse(tree), doc))!!
+        } else FileInputStream(id)
+        inn.use {
+            it.skip(offset)
+            val buf = if (length < 0) it.readBytes() else DriveCrypto.readN(it, length)
             done(cbId, JSONObject().put("body", android.util.Base64.encodeToString(buf, android.util.Base64.NO_WRAP)).toString(), null)
         }
-    }
-
-    private fun delete(p: JSONObject, cbId: String) {
-        val ids = p.getJSONArray("ids")
-        var n = 0
-        for (i in 0 until ids.length()) {
-            val (tree, doc) = split(ids.getString(i))
-            val uri = DocumentsContract.buildDocumentUriUsingTree(Uri.parse(tree), doc)
-            if (DocumentsContract.deleteDocument(act.contentResolver, uri)) n++
-        }
-        done(cbId, JSONObject().put("deleted", n).toString(), null)
     }
 
     private fun split(id: String): Pair<String, String> {
@@ -202,6 +194,6 @@ class FilesBridge(private val act: ExplorerActivity, private val done: (String, 
 
     private fun tempPut(p: JSONObject) {
         val auth = if (p.has("user")) "Basic " + android.util.Base64.encodeToString("${p.getString("user")}:${p.getString("pass")}".toByteArray(), android.util.Base64.NO_WRAP) else null
-        DriveDocumentsProvider.upload(p.getString("url"), File(act.cacheDir, p.getString("id")), auth)
+        DriveStore.upload(p.getString("url"), File(act.cacheDir, p.getString("id")), auth)
     }
 }

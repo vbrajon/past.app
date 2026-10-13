@@ -6,9 +6,8 @@
 // on PUT; the box keeps the length). No sub-account can reach another's home, hence `BOX_MAIN`, and a pair on two
 // boxes is refused: their bytes would have to travel. Every step is idempotent — a batch cut short, or sent twice,
 // ends the same. `{ done: true }` closes the link on the giver's side (`taken`).
-import { peek, SHARE_ID } from "../server/authz"
+import { err, fail, peek, SHARE_ID } from "../server/authz"
 import { handleOf, type Env, type Placement } from "./account"
-import { err, fail } from "./fleet"
 
 const KEY = /^([ot])\/([0-9a-f]{32})$/
 const KEYS_MAX = 64 // five verbs a key at most: a batch stays well under a worker's subrequest cap

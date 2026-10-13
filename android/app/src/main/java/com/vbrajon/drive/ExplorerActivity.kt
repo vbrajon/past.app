@@ -147,6 +147,17 @@ class ExplorerActivity : Activity() {
             } catch (e: Exception) { done(cbId, null, e.message ?: "read failed") }
         }.start()
 
+        // The original into a cache file, as iOS does: the page seals it by ranges (filesRead), nothing large crosses the bridge.
+        @JavascriptInterface
+        fun photosExport(payload: String, cbId: String) = Thread {
+            val f = java.io.File.createTempFile("drv-ph-", null, cacheDir)
+            try {
+                val uri = mediaUri(JSONObject(payload).getString("id"))
+                contentResolver.openInputStream(BackupJob.original(this@ExplorerActivity, uri))!!.use { inn -> f.outputStream().use { inn.copyTo(it) } }
+                done(cbId, JSONObject().put("id", f.name).put("path", f.path).put("size", f.length()).toString(), null)
+            } catch (e: Exception) { f.delete(); done(cbId, null, e.message ?: "export failed") }
+        }.start()
+
         @JavascriptInterface
         fun photosDelete(payload: String, cbId: String) {
             try {

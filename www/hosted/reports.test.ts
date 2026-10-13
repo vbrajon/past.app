@@ -22,7 +22,7 @@ mock.module("../app.js", () => ({ painted: {}, render() {}, register: (name: str
 mock.module("../apps/settings.js", () => ({ readReport: async () => shellReport, foregroundDeaths: () => [], report: shellReport }))
 const store: Record<string, string> = {}
 const globals = { window: globalThis.window, localStorage: globalThis.localStorage }
-Object.assign(globalThis, { window: { webkit: { messageHandlers: { files: {} } } }, localStorage: store })
+Object.assign(globalThis, { window: { webkit: { messageHandlers: { files: {}, webauthn: {} } } }, localStorage: store })
 afterAll(() => Object.assign(globalThis, globals)) // one process for every file: seek.js reads `window` at import and expects a real one, or none
 // Dynamic on purpose: the mocks above must be registered before the modules resolve their imports.
 const { report, reportsPage, Reports } = await import("./reports")

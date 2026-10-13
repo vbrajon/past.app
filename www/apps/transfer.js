@@ -1,7 +1,7 @@
 // Transfer: keep a copy of a followed share — ciphertext copied as is, file keys re-wrapped under this drive's key —
 // and take what another account gave: its objects moved into this drive's home, nothing copied.
-import { BASE, drive } from "../drive.js"
-import { adopt, applyRec, attended, contributions, dispatch, failed, mounted, owned, pretty, register, shares, state, trash } from "../app.js"
+import { BASE, drive, pretty } from "../drive.js"
+import { adopt, applyRec, attended, contributions, dispatch, failed, mounted, owned, register, shares, state, trash } from "../app.js"
 
 // A copy between two Past accounts is pull only: the owner never holds my MK.
 // Resume is the drive: a destination path already present with the same size is skipped.

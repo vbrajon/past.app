@@ -1,6 +1,5 @@
 package com.vbrajon.drive
 
-import android.content.Context
 import android.content.res.AssetFileDescriptor
 import android.database.Cursor
 import android.database.MatrixCursor
@@ -21,9 +20,6 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.UUID
 
 class DriveDocumentsProvider : DocumentsProvider() {
     companion object {
@@ -39,125 +35,6 @@ class DriveDocumentsProvider : DocumentsProvider() {
             DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_FLAGS,
             DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED,
         )
-
-        fun b64u(s: String): ByteArray {
-            var b = s.replace('-', '+').replace('_', '/')
-            while (b.length % 4 != 0) b += "="
-            return android.util.Base64.decode(b, android.util.Base64.DEFAULT)
-        }
-
-        fun auth(ses: JSONObject, conn: HttpURLConnection) {
-            val store = ses.optJSONObject("store") ?: return
-            if (store.optString("kind") == "webdav") {
-                val tok = android.util.Base64.encodeToString("${store.getString("user")}:${store.getString("pass")}".toByteArray(), android.util.Base64.NO_WRAP)
-                conn.setRequestProperty("Authorization", "Basic $tok")
-            }
-        }
-
-        fun sign(ctx: Context, ses: JSONObject, method: String, path: String): String {
-            val store = ses.optJSONObject("store")
-            if (store?.optString("kind") == "webdav") return store.getString("url").trimEnd('/') + path
-            val origin = ses.getString("origin")
-            fun ask(): HttpURLConnection {
-                val conn = URL("$origin/sign?method=$method&path=${java.net.URLEncoder.encode(path, "UTF-8")}").openConnection() as HttpURLConnection
-                conn.setRequestProperty("Authorization", "Bearer ${ses.getString("token")}")
-                return conn
-            }
-            var conn = ask()
-            if (conn.responseCode == 401 && refresh(ctx, ses)) conn = ask()
-            val body = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
-            return JSONObject(body).getString("url").let { if (it.startsWith("http")) it else origin + it }
-        }
-
-        // Expired token → fresh one from the device code, like the shell keychain flow (POST /recover).
-        private fun refresh(ctx: Context, ses: JSONObject): Boolean {
-            val code = ses.optString("code").lowercase().filter { it in "0123456789abcdef" }
-            if (code.length != 32) return false
-            fun hmac(key: ByteArray, msg: ByteArray): ByteArray = javax.crypto.Mac.getInstance("HmacSHA256")
-                .apply { init(javax.crypto.spec.SecretKeySpec(key, "HmacSHA256")) }.doFinal(msg)
-            // proof = HKDF-SHA256(code, zero salt, "drive-recovery-proof", 32) — single expand block.
-            val proof = hmac(hmac(ByteArray(32), code.toByteArray()), "drive-recovery-proof".toByteArray() + byteArrayOf(1))
-            val conn = URL("${ses.getString("origin")}/recover").openConnection() as HttpURLConnection
-            conn.requestMethod = "POST"
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "application/json")
-            val b64 = android.util.Base64.encodeToString(proof, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
-            conn.outputStream.use { it.write(JSONObject().put("proof", b64).toString().toByteArray()) }
-            if (conn.responseCode != 200) return false
-            val token = JSONObject(conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }).optString("token")
-            if (token.isEmpty()) return false
-            ses.put("token", token)
-            DiskSession.save(ctx, ses)
-            return true
-        }
-
-        fun putFile(ctx: Context, ses: JSONObject, path: String, f: File) = upload(sign(ctx, ses, "PUT", path), f, basic(ses))
-
-        fun basic(ses: JSONObject): String? {
-            val store = ses.optJSONObject("store") ?: return null
-            if (store.optString("kind") != "webdav") return null
-            return "Basic " + android.util.Base64.encodeToString("${store.getString("user")}:${store.getString("pass")}".toByteArray(), android.util.Base64.NO_WRAP)
-        }
-
-        /** A signed `/o/` cap carries a body up to Cloudflare's 100 MB (the pump); a bigger file goes up as parts under
-         *  the same cap, `?part=n&of=N&size=S&psize=P`, and reads back as one (server/authz.ts). Direct WebDAV takes it whole. */
-        const val PART = 64L * 1024 * 1024
-        fun upload(url: String, f: File, auth: String?) {
-            val size = f.length()
-            if (size <= PART || !url.contains("m=PUT")) return send(url, auth, size) { out -> FileInputStream(f).use { it.copyTo(out) } }
-            val of = ((size + PART - 1) / PART).toInt()
-            java.io.RandomAccessFile(f, "r").use { raf ->
-                for (n in 1..of) {
-                    val len = minOf(PART, size - (n - 1) * PART)
-                    send("$url&part=$n&of=$of&size=$size&psize=$PART", auth, len) { out ->
-                        raf.seek((n - 1) * PART)
-                        val buf = ByteArray(1 shl 20)
-                        var left = len
-                        while (left > 0) { val got = raf.read(buf, 0, minOf(buf.size.toLong(), left).toInt()); if (got < 0) break; out.write(buf, 0, got); left -= got }
-                    }
-                }
-            }
-        }
-        private fun send(url: String, auth: String?, len: Long, body: (java.io.OutputStream) -> Unit) {
-            val conn = URL(url).openConnection() as HttpURLConnection
-            conn.requestMethod = "PUT"
-            conn.doOutput = true
-            conn.connectTimeout = 3_600_000
-            conn.readTimeout = 3_600_000
-            conn.setRequestProperty("Content-Type", "application/octet-stream")
-            conn.setFixedLengthStreamingMode(len)
-            if (auth != null) conn.setRequestProperty("Authorization", auth)
-            conn.outputStream.use(body)
-            val status = conn.responseCode
-            conn.disconnect()
-            if (status !in 200..299) throw java.io.IOException("PUT ${URL(url).path} -> $status")
-        }
-
-        /** A put record as the page writes it; `by` = the device id the page published with the session. */
-        fun putRec(ses: JSONObject, id: String, path: String, size: Long, h: String, mtime: Long): JSONObject {
-            val rec = JSONObject().put("op", "put").put("id", id).put("o", id).put("path", path).put("size", size).put("h", h).put("mtime", mtime)
-            ses.optString("device").takeIf { it.isNotEmpty() }?.let { rec.put("by", it) }
-            return rec
-        }
-
-        fun journal(ctx: Context, ses: JSONObject, rec: JSONObject) {
-            val key = "${System.currentTimeMillis()}-${UUID.randomUUID().toString().replace("-", "").take(6)}"
-            val plain = rec.toString().toByteArray()
-            val tmp = File.createTempFile("j", null, ctx.cacheDir)
-            try {
-                FileOutputStream(tmp).use { out -> DriveCrypto.encrypt(b64u(ses.getString("mk")), plain.inputStream(), out, plain.size.toLong()) }
-                putFile(ctx, ses, "/j/$key", tmp)
-            } finally { tmp.delete() }
-        }
-
-        // GET + decrypt into `dest`; false on 404 (a thumb not minted yet).
-        fun fetch(ctx: Context, ses: JSONObject, path: String, dest: File): Boolean {
-            val conn = URL(sign(ctx, ses, "GET", path)).openConnection() as HttpURLConnection
-            auth(ses, conn)
-            if (conn.responseCode == 404) { conn.disconnect(); return false }
-            conn.inputStream.use { inn -> FileOutputStream(dest).use { out -> DriveCrypto.decrypt(b64u(ses.getString("mk")), inn, out) } }
-            return true
-        }
 
         // A bitmap of about `px` on its long side: a video's frame, or the image sampled down and turned as its EXIF says.
         fun frame(f: File, mime: String, px: Int): Bitmap? {
@@ -240,9 +117,9 @@ class DriveDocumentsProvider : DocumentsProvider() {
         if (!thumb.exists()) {
             val tmp = File(dir, "$o.tmp")
             try {
-                if (fetch(context!!, ses, "/t/$o", tmp)) tmp.renameTo(thumb)
+                if (DriveStore.fetch(context!!, ses, "/t/$o", tmp)) tmp.renameTo(thumb)
                 else {
-                    if (!fetch(context!!, ses, "/o/$o", tmp)) throw FileNotFoundException(documentId)
+                    if (!DriveStore.fetch(context!!, ses, "/o/$o", tmp)) throw FileNotFoundException(documentId)
                     val bmp = frame(tmp, mimeOf(e.getString("_name")), maxOf(sizeHint.x, sizeHint.y, 256)) ?: throw FileNotFoundException(documentId)
                     FileOutputStream(thumb).use { bmp.compress(Bitmap.CompressFormat.JPEG, 80, it) }
                 }
@@ -256,7 +133,7 @@ class DriveDocumentsProvider : DocumentsProvider() {
         if (!mode.contains("w")) {
             val e = find(ses, documentId) ?: throw IllegalArgumentException(documentId)
             val tmp = File.createTempFile("drv", null, context!!.cacheDir)
-            if (!fetch(context!!, ses, "/o/${e.getString("o")}", tmp)) throw FileNotFoundException(documentId)
+            if (!DriveStore.fetch(context!!, ses, "/o/${e.getString("o")}", tmp)) throw FileNotFoundException(documentId)
             return ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY)
         }
         val tmp = File.createTempFile("up", null, context!!.cacheDir)
@@ -280,10 +157,10 @@ class DriveDocumentsProvider : DocumentsProvider() {
                         val size = tmp.length()
                         val oid = java.util.UUID.randomUUID().toString().replace("-", "")
                         val sealed = File.createTempFile("seal", null, context!!.cacheDir)
-                        val h = FileInputStream(tmp).use { inn -> FileOutputStream(sealed).use { out -> DriveCrypto.encrypt(b64u(ses.getString("mk")), inn, out, size) } }
-                        putFile(context!!, ses, "/o/$oid", sealed)
+                        val h = FileInputStream(tmp).use { inn -> FileOutputStream(sealed).use { out -> DriveCrypto.encrypt(DriveStore.b64u(ses.getString("mk")), inn, out, size) } }
+                        DriveStore.putFile(context!!, ses, "/o/$oid", sealed)
                         val mtime = System.currentTimeMillis()
-                        journal(context!!, ses, putRec(ses, oid, documentId, size, h, mtime))
+                        DriveStore.journal(context!!, ses, DriveStore.putRec(ses, oid, documentId, size, h, mtime))
                         ses.getJSONObject("entries").put(oid, JSONObject().put("o", oid).put("path", documentId).put("size", size).put("h", h).put("mtime", mtime))
                         DiskSession.save(context!!, ses)
                         sealed.delete()
@@ -305,7 +182,7 @@ class DriveDocumentsProvider : DocumentsProvider() {
         val e = find(ses, documentId) ?: return
         // The bytes stay: the entry waits in Trash and other entries may name the object (album links, copies).
         val oid = e.getString("_oid")
-        journal(context!!, ses, JSONObject().put("op", "rm").put("id", oid))
+        DriveStore.journal(context!!, ses, JSONObject().put("op", "rm").put("id", oid))
         ses.getJSONObject("entries").remove(oid)
         DiskSession.save(context!!, ses)
     }
@@ -355,13 +232,5 @@ class DriveDocumentsProvider : DocumentsProvider() {
             }
         }
         return null
-    }
-
-    private fun http(ses: JSONObject, method: String, path: String) {
-        val conn = URL(sign(context!!, ses, method, path)).openConnection() as HttpURLConnection
-        conn.requestMethod = method
-        auth(ses, conn)
-        conn.inputStream?.close()
-        conn.disconnect()
     }
 }

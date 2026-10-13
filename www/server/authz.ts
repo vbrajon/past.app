@@ -126,13 +126,16 @@ function parseAuthData(ad: Uint8Array) {
   return out
 }
 
-function err(status: number, message: string) {
+export function err(status: number, message: string) {
   return Object.assign(new Error(message), { status })
 }
-function fail(e: unknown): Response {
-  const status = e && typeof e === "object" && "status" in e ? (e.status as number) : 500
-  return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status })
+// The HTTP status an error carries, 500 for anything not thrown by `err`.
+export const statusOf = (e: unknown): number => (e && typeof e === "object" && "status" in e && typeof e.status === "number" ? e.status : 500)
+export function fail(e: unknown): Response {
+  return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status: statusOf(e) })
 }
+// Text into an HTML page the host answers (signup, ideas, reports).
+export const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!)
 export function checkPath(p: string | null): string {
   if (!p || !p.startsWith("/")) throw err(400, "path must start with /")
   const segs = p.split("/").slice(1)
@@ -142,7 +145,7 @@ export function checkPath(p: string | null): string {
 }
 // The drive's file list: every key under `prefix` that no dot segment hides, `after` trimming
 // it to a journal delta. The DO answers /ls with it, and so does the worker on a vouched bearer.
-export async function listing(store: BlobStore, prefix: string, after: string | null): Promise<{ path: string; size: number; mtime: number }[]> {
+async function listing(store: BlobStore, prefix: string, after: string | null): Promise<{ path: string; size: number; mtime: number }[]> {
   const out: { path: string; size: number; mtime: number }[] = []
   for (const o of await store.list(prefix === "/" ? "" : `${checkPath(prefix).slice(1)}/`)) {
     if (o.key.split("/").some((s) => s.startsWith("."))) continue

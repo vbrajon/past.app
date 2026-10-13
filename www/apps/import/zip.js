@@ -50,7 +50,7 @@ export async function zipList(blob) {
   return entries
 }
 
-export async function zipStream(blob, e) {
+async function zipStream(blob, e) {
   const h = new Uint8Array(await blob.slice(e.lho, e.lho + 30).arrayBuffer())
   if (u32(h, 0) !== 0x04034b50) throw new Error("bad local header")
   const at = e.lho + 30 + u16(h, 26) + u16(h, 28) // local name/extra lengths differ from central
@@ -64,7 +64,7 @@ export async function zipStream(blob, e) {
 // read is a round trip whatever its size: this halves what an export's sidecars cost. A header the slack did not
 // cover falls back to the two reads.
 const SLACK = 1024
-export async function zipText(blob, e) {
+async function zipText(blob, e) {
   const span = 30 + new TextEncoder().encode(e.name).length + SLACK + e.comp
   const buf = new Uint8Array(await blob.slice(e.lho, e.lho + span).arrayBuffer())
   if (u32(buf, 0) !== 0x04034b50) throw new Error("bad local header")

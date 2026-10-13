@@ -66,7 +66,7 @@ class BackupJob : JobService() {
     /** Returns true when a reschedule is wanted (some item failed). */
     private fun backup(): Boolean {
         val ses = DiskSession.load(this) ?: return false
-        val mk = ses.optString("mk").takeIf { it.isNotEmpty() }?.let { DriveDocumentsProvider.b64u(it) } ?: return false
+        val mk = ses.optString("mk").takeIf { it.isNotEmpty() }?.let { DriveStore.b64u(it) } ?: return false
         val entries = ses.optJSONObject("entries") ?: JSONObject().also { ses.put("entries", it) }
         val have = HashSet<String>()
         for (k in entries.keys()) have.add(entries.getJSONObject(k).optString("path"))
@@ -103,10 +103,10 @@ class BackupJob : JobService() {
             val size = tmp.length()
             val h = FileInputStream(tmp).use { inn -> FileOutputStream(sealed).use { out -> DriveCrypto.encrypt(mk, inn, out, size) } }
             val oid = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
-            DriveDocumentsProvider.putFile(this, ses, "/o/$oid", sealed)
-            val rec = DriveDocumentsProvider.putRec(ses, oid, path, size, h, mtime)
+            DriveStore.putFile(this, ses, "/o/$oid", sealed)
+            val rec = DriveStore.putRec(ses, oid, path, size, h, mtime)
             for ((k, v) in fileMeta(path.substringAfterLast('/'), tmp)) rec.put(k, v)
-            DriveDocumentsProvider.journal(this, ses, rec)
+            DriveStore.journal(this, ses, rec)
             ses.getJSONObject("entries").put(oid, JSONObject().put("o", oid).put("path", path).put("size", size).put("h", h).put("mtime", mtime))
             DiskSession.save(this, ses) // after every item: crash-resumable
             true

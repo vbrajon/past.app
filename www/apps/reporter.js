@@ -3,6 +3,7 @@
 // History › Debug's Copy holds — numbers, crashes, the log — to past.app with its handle (hosted/reports.ts), ten times a day
 // at most. The drive's content never goes: every string is scrubbed here, before it leaves, of paths, file names, quoted
 // names, queries and tokens; only our own code's file names stay. On by default, Settings › History › Debug turns it off.
+import { drive } from "../drive.js"
 import { painted, register, render, version } from "../app.js"
 import { foregroundDeaths, readReport, report } from "./settings.js"
 
@@ -12,7 +13,6 @@ const LOG_MAX = 200
 const WAIT_MS = 30e3 // after an error, what follows it joins the same report
 const on = () => localStorage.reportsOff !== "1" // not `drive*`: forget() leaves it, a device's choice
 const sentAt = () => Number(localStorage.reportsAt) || Date.now() - 7 * DAY // a first run sends the last week's, once
-const shell = () => (window.webkit?.messageHandlers?.files ? "ios" : window.DriveShell ? "android" : "web")
 
 // Drive content reaches the log through errors that name what failed: a path, a file, a folder in quotes, a signed URL.
 const CODE = /\.(m?js|ts|css|html|json|wasm|swift|kt)(:\d+)*$/
@@ -53,7 +53,7 @@ export function check() {
     const lines = log.filter((l) => at(l) > since && SIGNAL.test(l))
     const first = crashes[0] ? crashTitle(crashes[0]) : [...deaths.map((l) => `died on screen after: ${l.split(" ").slice(1).join(" ")}`), ...lines.map((l) => l.split(" ").slice(1).join(" "))][0]
     if (!first) return
-    const body = { v: version?.v ?? "", shell: shell(), ua: navigator.userAgent, ...deep({ title: first.slice(0, 300), cpu: r.cpu, ram: r.ram, thermal: r.thermal, lowPower: r.lowPower, metrics: r.metrics, crashes, log }) }
+    const body = { v: version?.v ?? "", shell: drive.nativeKind() ?? "web", ua: navigator.userAgent, ...deep({ title: first.slice(0, 300), cpu: r.cpu, ram: r.ram, thermal: r.thermal, lowPower: r.lowPower, metrics: r.metrics, crashes, log }) }
     const res = await fetch("report", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), keepalive: true })
     if (res.ok || res.status === 429) { localStorage.reportsAt = String(Date.now()); localStorage.reportsDay = JSON.stringify([...today, Date.now()]) }
   })().catch(() => {}).finally(() => { sending = null })

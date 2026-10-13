@@ -65,7 +65,7 @@ object DiskSession {
         val (pub, sec) = split(json, SECRETS)
         json.optJSONObject("store")?.let { val (p, s) = split(it, CREDS); pub.put("store", p); sec.put("store", s) }
         if (background(ctx)) secrets(ctx).writeBytes(seal(sec.toString().toByteArray())) else secrets(ctx).delete()
-        val mk = DriveDocumentsProvider.b64u(json.getString("mk"))
+        val mk = DriveStore.b64u(json.getString("mk"))
         val plain = pub.toString().toByteArray()
         index(ctx).outputStream().use { DriveCrypto.encrypt(mk, plain.inputStream(), it, plain.size.toLong()) }
         ctx.contentResolver.notifyChange(DriveDocumentsProvider.ROOT_URI, null)
@@ -83,7 +83,7 @@ object DiskSession {
             val sf = secrets(ctx)
             if (!sf.exists()) return null
             val sec = JSONObject(String(open(sf.readBytes())))
-            val mk = DriveDocumentsProvider.b64u(sec.getString("mk"))
+            val mk = DriveStore.b64u(sec.getString("mk"))
             val out = ByteArrayOutputStream()
             idx.inputStream().use { DriveCrypto.decrypt(mk, it, out) }
             val ses = JSONObject(out.toString())

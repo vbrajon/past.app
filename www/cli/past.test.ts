@@ -225,7 +225,7 @@ test("import takeout: local zip photos first, then the export read by range, new
     history.close()
     const fromProfile = await past("import", join(dir, "Fake-Browser"), "Default", "--url", `http://127.0.0.1:${files.port}/download/takeout-001.zip?j=x&i=0&user=7`, "--plan")
     files.stop()
-    expect([fromProfile.exit, fromProfile.err]).toEqual([0, expect.stringContaining("2 google.com cookies, last used 0 min ago")])
+    expect([fromProfile.exit, fromProfile.err]).toEqual([0, expect.stringContaining("2 google.com cookies, last used just now")])
     expect(cookie).toContain("__Secure-1PSID=from-profile")
     expect(cookie).not.toContain("other")
     expect(run.out).toContain("5 items in the export · 2 already on the drive") // b.jpg, its album entry and the video; a.jpg and doc are there

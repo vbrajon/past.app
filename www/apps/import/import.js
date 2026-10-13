@@ -1,6 +1,6 @@
 // Import: Google Takeout zips, read locally, sealed, uploaded (zip.js does the reading and planning).
-import { drive } from "../../drive.js"
-import { VIDEO, attended, dispatch, esc, failed, mediaBusy, owned, painted, pretty, refreshDrive, register, render, state } from "../../app.js"
+import { drive, pretty } from "../../drive.js"
+import { VIDEO, attended, dispatch, esc, failed, mediaBusy, owned, painted, refreshDrive, register, render, state } from "../../app.js"
 
 // Pick or drop zips → plan from the central directories (no bytes read) → a sheet lists
 // Photos/<year>, Drive and the rest with counts and bytes; ticked groups import in that

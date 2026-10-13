@@ -3,10 +3,9 @@
 // opens Stripe's billing portal. A member sees who pays. A page behind Settings; served from
 // the worker bundle, and the routes it calls (`members`, `invite`, `billing`) are the worker's too, never the core's.
 import { applyRec, contributions, dispatch, driveLine, esc, owned, painted, register, render, shares, state, trash } from "./app.js"
-import { BASE, drive } from "./drive.js"
+import { BASE, drive, pretty } from "./drive.js"
 
 const DAY = 86400e3
-const size = (n) => (n >= 2 ** 40 ? `${(n / 2 ** 40).toFixed(1)} TB` : n >= 2 ** 30 ? `${Math.round(n / 2 ** 30)} GB` : `${Math.round(n / 2 ** 20)} MB`)
 
 async function api(path, method = "GET") {
   const r = await fetch(`${BASE}/${path}`, { method, headers: { authorization: `Bearer ${drive.token}` } })
@@ -43,8 +42,8 @@ function gauge() {
   const total = all.reduce((n, m) => n + (m.usage?.bytes ?? 0), 0)
   const me = BASE.slice(1)
   // This drive first, so the bar starts bright; the others follow at a lower opacity, 2 px apart.
-  const segs = all.filter((m) => m.usage?.bytes).sort((a, b) => (b.handle === me) - (a.handle === me)).map((m) => `<i style="width:${(100 * FULL * m.usage.bytes / Math.max(total, INCLUDED)).toFixed(2)}%" class="${m.handle === me ? "me" : ""}" title="${esc(m.handle)} · ${size(m.usage.bytes)}"></i>`).join("")
-  const line = `${driveLine(owned)}${all.length > 1 ? ` · ${all.length} drives` : ""}${total > INCLUDED ? ` · ${size(total - INCLUDED)} over, $4 a month per TB` : ""}`
+  const segs = all.filter((m) => m.usage?.bytes).sort((a, b) => (b.handle === me) - (a.handle === me)).map((m) => `<i style="width:${(100 * FULL * m.usage.bytes / Math.max(total, INCLUDED)).toFixed(2)}%" class="${m.handle === me ? "me" : ""}" title="${esc(m.handle)} · ${pretty(m.usage.bytes)}"></i>`).join("")
+  const line = `${driveLine(owned)}${all.length > 1 ? ` · ${all.length} drives` : ""}${total > INCLUDED ? ` · ${pretty(total - INCLUDED)} over, $4 a month per TB` : ""}`
   const owed = contributions("status").filter(Boolean).map((s) => ` · <button class="link" data-act="${esc(s.act)}">${esc(s.text)}</button>`).join("")
   return `<div class="gauge"><div class="track">${segs}</div><div class="meta">${line}${owed}</div></div>`
 }
@@ -80,13 +79,13 @@ async function list(u) {
 function box(u) {
   const line = (name, meta, act, label) => `<div class="row"><div class="body"><div class="name">${name}</div><div class="meta">${meta}</div></div>${act ? `<button class="alt" data-act="${act}">${label}</button>` : ""}</div>`
   if (!u) return line("On the box", "Not measured yet", "measure", "Measure")
-  if (u.measuring) return line("On the box", `Measuring…${u.at ? ` · ${size(u.bytes)} on ${new Date(u.at).toLocaleDateString()}` : ""}`)
-  const head = line("On the box", `${size(u.bytes)} · ${u.objects} objects · measured ${new Date(u.at).toLocaleDateString()}`, "measure", "Measure")
+  if (u.measuring) return line("On the box", `Measuring…${u.at ? ` · ${pretty(u.bytes)} on ${new Date(u.at).toLocaleDateString()}` : ""}`)
+  const head = line("On the box", `${pretty(u.bytes)} · ${u.objects} objects · measured ${new Date(u.at).toLocaleDateString()}`, "measure", "Measure")
   if (!u.parts) return head + line("Measure again", "This figure predates the breakdown: Measure sizes the big files' parts")
   // The breakdown is one `ls` of the whole box (tens of thousands of lines on a big drive: a phone's RAM): asked for, never on a visit.
   if (listing?.at !== u.at) return head + (listingBusy ? line("Breakdown", "Listing the box…") : line("Breakdown", "Files, thumbnails, journal, leftovers", "box-list", "Show"))
   if (listing.error) return head + line("Listing failed", esc(listing.error))
-  const r = listing.rows, n = (k) => `${size(r[k][0])} · ${r[k][1]} objects`
+  const r = listing.rows, n = (k) => `${pretty(r[k][0])} · ${r[k][1]} objects`
   const rest = u.bytes - Object.values(r).reduce((s, [b]) => s + b, 0)
   return head
     + line("Files", `${n("files")} · ${driveLine(owned)}`)
@@ -95,13 +94,13 @@ function box(u) {
     + line("Journal, snapshots", `${n("Journal")} · 30 days of history`)
     + line("Search index", n("Search index"))
     + line("Leftovers", r.leftovers[1] ? `${n("leftovers")} · uploads cut short, replaced versions · gone after a week` : "None", r.leftovers[1] ? "clean-up" : "", "Clean up")
-    + line("Index, keys", size(Math.max(0, rest)))
+    + line("Index, keys", pretty(Math.max(0, rest)))
 }
 function row(m) {
   const me = m.handle === BASE.slice(1)
   if (me) return box(m.usage)
   return `<div class="row"><div class="body"><div class="name">${esc(m.handle)}</div>
-      <div class="meta">${!m.usage ? "Not measured yet" : m.usage.measuring ? "Measuring…" : `${size(m.usage.bytes)} · measured ${new Date(m.usage.at).toLocaleDateString()}`}${m.claimed ? "" : " · not unlocked yet"}</div></div>
+      <div class="meta">${!m.usage ? "Not measured yet" : m.usage.measuring ? "Measuring…" : `${pretty(m.usage.bytes)} · measured ${new Date(m.usage.at).toLocaleDateString()}`}${m.claimed ? "" : " · not unlocked yet"}</div></div>
     <button class="alt" data-act="member-remove" data-handle="${esc(m.handle)}">Remove</button></div>`
 }
 // The partner's photos, as Google Photos marked them (a Takeout's `from`), and every entry naming one of their objects
@@ -128,7 +127,7 @@ function html() {
   const total = d.members.reduce((n, m) => n + (m.usage?.bytes ?? 0), 0)
   const gone = d.ended ? new Date(d.ended + 14 * DAY).toLocaleDateString(undefined, { dateStyle: "long" }) : ""
   return `${gone ? note(`<b>Subscription ended.</b> Read-only; deleted on ${gone}. Download what you keep.`) : ""}
-    ${note(`<b>${d.members.length} of 10</b> · ${size(total)} together · 1 TB included · $4 a month per TB after`)}
+    ${note(`<b>${d.members.length} of 10</b> · ${pretty(total)} together · 1 TB included · $4 a month per TB after`)}
     ${d.members.map(row).join("")}${d.invites.map(link).join("")}
     <div class="row"><div class="body"></div>${gone ? "" : `<button class="alt" data-act="invite">Invite</button>${partner().n ? `<button class="alt" data-act="invite-give">Invite with partner photos</button>` : ""}`}${d.plan ? `<button class="alt" data-act="billing">Billing</button>` : ""}</div>`
 }
@@ -156,7 +155,7 @@ register("members", {
     if (act === "invite") { api("invite", "POST").then(load, (e) => alert(e.message)); return true }
     if (act === "invite-give") {
       const p = partner()
-      if (!confirm(`Invite someone and give them the ${p.n.toLocaleString()} photos and videos Google Photos marked as your partner's (${size(p.bytes)})? When they open the link and make their passkey, these move to their drive and leave yours.`)) return true
+      if (!confirm(`Invite someone and give them the ${p.n.toLocaleString()} photos and videos Google Photos marked as your partner's (${pretty(p.bytes)})? When they open the link and make their passkey, these move to their drive and leave yours.`)) return true
       dispatch({ type: "busy", text: `Preparing ${p.n.toLocaleString()} files…` })
       api("invite", "POST")
         .then(async (inv) => applyRec(owned, await drive.share({ ids: p.ids }, { give: true, invite: new URL(inv.url).searchParams.get("invite"), parts: (put) => Promise.all(contributions("giving", put, p.ids)) }, owned)))

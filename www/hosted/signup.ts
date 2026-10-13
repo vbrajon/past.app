@@ -3,8 +3,9 @@
 // link by redirecting to it. The payer invites from the drive: `/join/<payer>?invite=` is the
 // same page for the same `create`. Stripe is the registry: `subscription.metadata.handle`
 // finds the account again on a reload, the webhook and the monthly meter. No table.
+import { err, esc, fail, statusOf } from "../server/authz"
 import { CLAIM_MS, GRACE_MS, handleOf, same, type Env, type Household } from "./account"
-import { createAccount, err, fail, hetzner, locate, rand, removeAccount, statusOf, type Created, type Hetzner } from "./fleet"
+import { createAccount, hetzner, locate, rand, removeAccount, type Created, type Hetzner } from "./fleet"
 import html from "./signup.html"
 
 export type SignupEnv = Env & { HETZNER_TOKEN?: string; STRIPE_KEY?: string; STRIPE_WEBHOOK_SECRET?: string }
@@ -70,7 +71,6 @@ async function signed(req: Request, body: string, secret: string): Promise<boole
   return [...sig.matchAll(/(?:^|,)v1=([0-9a-f]+)/g)].some((m) => same(m[1]!, mac))
 }
 
-const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!)
 function page(status: number, title: string, body: string): Response {
   return new Response(html.replaceAll("{{title}}", esc(title)).replace("{{body}}", body), { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } })
 }

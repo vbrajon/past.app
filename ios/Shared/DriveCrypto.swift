@@ -57,10 +57,7 @@ enum DriveCrypto {
     }
 
     /// sha-256 of the plaintext, base64url without padding — the `h` of a put record, what drive.js writes.
-    static func b64u(_ digest: SHA256Digest) -> String {
-        Data(digest).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-    }
-    static func hash(_ plain: Data) -> String { b64u(SHA256.hash(data: plain)) }
+    static func hash(_ plain: Data) -> String { DriveStore.b64uEnc(Data(SHA256.hash(data: plain))) }
 
     /// Stream → file seal, 64 KiB chunks as the bytes arrive: a whole video never sits in memory nor on disk twice.
     /// The chunk that closes the file is the one the last `write` completes, so `finish` seals whatever is left —
@@ -98,7 +95,7 @@ enum DriveCrypto {
         func finish() throws -> String {
             try seal(pending, final: true)
             try out.close()
-            return b64u(hasher.finalize())
+            return DriveStore.b64uEnc(Data(hasher.finalize()))
         }
         private func seal(_ plain: Data, final: Bool) throws {
             let sealed = try AES.GCM.seal(plain, using: key, nonce: AES.GCM.Nonce(data: nonce(i, final: final)))

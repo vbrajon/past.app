@@ -34,11 +34,6 @@ final class FilesHost: NSObject {
                     let length = p["length"] as? Int ?? -1
                     let data = try self.read(id: id, offset: offset, length: length)
                     self.ok(cbId, ["body": data.base64EncodedString()])
-                case "filesDelete":
-                    let ids = p["ids"] as? [String] ?? []
-                    var n = 0
-                    for id in ids { if (try? FileManager.default.removeItem(at: self.url(id))) != nil { n += 1 } }
-                    self.ok(cbId, ["deleted": n])
                 case "tempCreate":
                     let url = FileManager.default.temporaryDirectory.appendingPathComponent("drv-\(UUID().uuidString)")
                     FileManager.default.createFile(atPath: url.path, contents: Data())
@@ -225,8 +220,6 @@ final class FilesHost: NSObject {
         if length < 0 { return h.readDataToEndOfFile() }
         return h.readData(ofLength: length)
     }
-
-    private func url(_ id: String) -> URL { URL(fileURLWithPath: id) }
 
     private func tempPut(_ p: [String: Any]) throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(p["id"] as? String ?? "")

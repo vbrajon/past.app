@@ -119,7 +119,7 @@ object Import {
         fun left() = (0 until items.length()).any { !items.getJSONObject(it).optBoolean("done") }
         if (!left()) return true
         val ses = DiskSession.load(ctx) ?: return false
-        val mk = ses.optString("mk").takeIf { it.isNotEmpty() }?.let { DriveDocumentsProvider.b64u(it) } ?: return false
+        val mk = ses.optString("mk").takeIf { it.isNotEmpty() }?.let { DriveStore.b64u(it) } ?: return false
         var n = 0
         for (i in 0 until items.length()) {
             if (cancelled) return false
@@ -158,11 +158,11 @@ object Import {
             var meta = it.optJSONObject("meta") ?: JSONObject()
             if (meta.length() == 0) it.optJSONObject("sidecar")?.let { s -> meta = sidecarMeta(ctx, s) }
             val oid = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
-            DriveDocumentsProvider.putFile(ctx, ses, "/o/$oid", sealed)
-            if (it.has("old")) DriveDocumentsProvider.journal(ctx, ses, JSONObject().put("op", "rm").put("id", it.getString("old")))
-            val rec = DriveDocumentsProvider.putRec(ses, oid, it.getString("path"), size, h, if (meta.has("t")) meta.getLong("t") else it.getLong("mtime"))
+            DriveStore.putFile(ctx, ses, "/o/$oid", sealed)
+            if (it.has("old")) DriveStore.journal(ctx, ses, JSONObject().put("op", "rm").put("id", it.getString("old")))
+            val rec = DriveStore.putRec(ses, oid, it.getString("path"), size, h, if (meta.has("t")) meta.getLong("t") else it.getLong("mtime"))
             for (k in meta.keys()) rec.put(k, meta.get(k))
-            DriveDocumentsProvider.journal(ctx, ses, rec)
+            DriveStore.journal(ctx, ses, rec)
             ses.getJSONObject("entries").put(oid, JSONObject().put("o", oid).put("path", it.getString("path")).put("size", size).put("h", h).put("mtime", rec.getLong("mtime")))
         } finally { sealed.delete() }
     }

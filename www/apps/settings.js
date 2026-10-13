@@ -24,9 +24,8 @@ const acts = (rows) => rows.flatMap((r) => r.choices ? r.choices.map((c) => ({ n
 // whole answer with the catch-up's counters, and the crash reports (apps/reporter.js) send it.
 export let report = null // the last `diag` answer, or the page's own lines shaped like one
 let reportAt = 0
-const shell = () => drive.hasFiles()
 export async function readReport() {
-  if (shell()) {
+  if (drive.hasFiles()) {
     try { report = await drive.nativeCall("diag") } catch (e) { report = { error: e.message, crashes: [], log: [] } }
   } else {
     const mem = performance.memory

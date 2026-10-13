@@ -6,10 +6,7 @@
 //
 // None is guaranteed: an exported, edited, received or screenshot file has none, and half the HEICs in the wild store
 // their image as a tile grid with no thumbnail item. Callers fall back.
-import { boxes, hevcCodec } from "./mp4.js"
-
-const u16 = (b, o, le) => (le ? b[o] | (b[o + 1] << 8) : (b[o] << 8) | b[o + 1])
-const u32 = (b, o, le) => (le ? ((b[o] | (b[o + 1] << 8) | (b[o + 2] << 16)) >>> 0) + b[o + 3] * 0x1000000 : (((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0))
+import { boxes, hevcCodec, u16, u32 } from "./mp4.js"
 
 // EXIF IFD1: the thumbnail's offset and length are two tags of the second IFD, both relative to
 // the start of the TIFF header. Orientation lives in IFD0 and applies to the thumbnail too.

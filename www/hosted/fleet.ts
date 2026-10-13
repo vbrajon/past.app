@@ -5,6 +5,7 @@
 // nobody else ever holds it, `reset` mints another — so HETZNER_TOKEN can open any home
 // already. The main-account password (`BOX_MAIN`) is not used here: only take.ts holds it, to
 // move a given file from one home to another on the same box without copying its bytes.
+import { err, fail } from "../server/authz"
 import { handleOf, type Env } from "./account"
 import html from "./fleet.html"
 import { reportsPage } from "./reports"
@@ -63,10 +64,6 @@ async function person(req: Request, env: FleetEnv): Promise<string | null> {
 
 type ActionJson = { action: { id: number; status: "running" | "success" | "error"; error?: { message: string } | null } }
 export const rand = (n: number) => Buffer.from(crypto.getRandomValues(new Uint8Array(n))).toString("base64url")
-export const err = (status: number, message: string) => Object.assign(new Error(message), { status })
-// The HTTP status an error carries, 500 for anything not thrown by `err`.
-export const statusOf = (e: unknown): number => (e && typeof e === "object" && "status" in e && typeof e.status === "number" ? e.status : 500)
-export const fail = (e: unknown): Response => Response.json({ error: e instanceof Error ? e.message : String(e) }, { status: statusOf(e) })
 export type Created = { handle: string; box: string; username: string; url: string }
 
 export type Hetzner = {

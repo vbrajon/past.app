@@ -31,7 +31,7 @@ import { spawn, spawnSync } from "node:child_process"
 import { Readable } from "node:stream"
 import { setTimeout as sleep } from "node:timers/promises"
 import { basename, delimiter, dirname, join, relative, resolve, sep } from "node:path"
-import { drive } from "../drive.js"
+import { ago, drive, pretty } from "../drive.js"
 import { createAuthz, isPage } from "../server/authz.ts"
 import { serve as listen } from "../server/http.ts"
 import { openStore } from "../server/store.ts"
@@ -190,10 +190,6 @@ async function sealedRange(e: Entry, a: number, b: number): Promise<Uint8Array> 
 
 function files(st: State) {
   return Object.values(st.entries).sort((a, b) => a.path.localeCompare(b.path))
-}
-
-function pretty(n: number) {
-  return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`
 }
 
 const keys = new Map<string, Promise<Uint8Array>>() // o → raw file key, once per object
@@ -499,7 +495,7 @@ async function fromBrowser(which: string, profile: string, at = "") {
   cookies.close(); history.close()
   if (!jar["__Secure-1PSID"]) throw new Error(bound ? `${which} keeps its cookies for itself on Windows (app-bound since Chrome 127): run this with no browser named, and Past opens its own window — or pass them yourself with --session` : `no Google session in ${which} (${profile}): sign in to Google there first`)
   const mins = Math.round((Date.now() - (last - 11644473600e3)) / 60_000)
-  if (!quiet) { quiet = true; say(`${which} (${profile}) · ${Object.keys(jar).length} google.com cookies, last used ${mins < 60 ? `${mins} min` : `${Math.round(mins / 60)} h`} ago${mins > 60 ? " — too old to work: that window must be reopened, or its cookies never reach the disk" : ""}`) }
+  if (!quiet) { quiet = true; say(`${which} (${profile}) · ${Object.keys(jar).length} google.com cookies, last used ${ago(last - 11644473600e3)}${mins > 60 ? " — too old to work: that window must be reopened, or its cookies never reach the disk" : ""}`) }
   return { jar, url: click }
 }
 

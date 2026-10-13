@@ -80,7 +80,37 @@ export async function gunzip(bytes) {
   const s = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))
   return new Uint8Array(await new Response(s).arrayBuffer())
 }
+// The one way a size and an age are said, on the page, its apps and the CLI. The worker's reports page and
+// fleet.html cannot import this file and repeat the same two rules.
+export function pretty(n) {
+  if (n == null) return "—"
+  if (n < 1024) return `${n} B`
+  const [d, unit] = n < 2 ** 20 ? [2 ** 10, "KB"] : n < 2 ** 30 ? [2 ** 20, "MB"] : n < 2 ** 40 ? [2 ** 30, "GB"] : [2 ** 40, "TB"]
+  return `${(n / d).toFixed(1)} ${unit}`
+}
+export function ago(t) {
+  const m = Math.round((Date.now() - t) / 60000)
+  return m < 2 ? "just now" : m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`
+}
 const json = { enc: (v) => new TextEncoder().encode(JSON.stringify(v)), dec: (b) => JSON.parse(new TextDecoder().decode(b)) }
+// Every shell bridge answers through one global: the shell calls `__driveNativeDone(id, json, err)` and the promise
+// `native` registered under that id settles. A send that throws (an op this shell lacks) rejects and is forgotten.
+const calls = new Map()
+let callSeq = 0
+globalThis.__driveNativeDone = (id, okJson, err) => {
+  const c = calls.get(id)
+  if (!c) return
+  calls.delete(id)
+  if (err) return c.rej(new Error(err))
+  try { c.res(okJson == null || okJson === "" ? null : JSON.parse(okJson)) } catch (e) { c.rej(e) }
+}
+function native(send) {
+  return new Promise((res, rej) => {
+    const id = String(++callSeq)
+    calls.set(id, { res, rej })
+    try { send(id) } catch (e) { calls.delete(id); rej(e) }
+  })
+}
 // Bounded parallelism over store calls (the DO serializes; 8 in flight hides the RTT).
 async function each(list, fn, n = 8) {
   for (let i = 0; i < list.length; i += n) await Promise.all(list.slice(i, i + n).map((x, j) => fn(x, i + j)))
@@ -232,22 +262,12 @@ export const drive = {
   // envelopes and crypto stay HERE — one crypto implementation.
   nativeKind() { return window.DriveShell?.webauthnCreate ? "android" : window.webkit?.messageHandlers?.webauthn ? "ios" : null },
   nativeCeremony(kind, options) {
-    return new Promise((res, rej) => {
-      const id = String(++this._cbSeq)
-      this._cbs[id] = { res, rej }
-      window.__driveNativeDone = (cbId, okJson, err) => {
-        const c = this._cbs[cbId]
-        if (!c) return
-        delete this._cbs[cbId]
-        err ? c.rej(new Error(err)) : c.res(JSON.parse(okJson))
-      }
-      const json = JSON.stringify(options)
+    const json = JSON.stringify(options)
+    return native((id) => {
       if (this.nativeKind() === "android") window.DriveShell[kind === "create" ? "webauthnCreate" : "webauthnGet"](json, id)
       else window.webkit.messageHandlers.webauthn.postMessage({ kind, json, id })
     })
   },
-  _cbSeq: 0,
-  _cbs: {},
   // WebAuthn JSON (b64url fields) -> ArrayBuffer object, like navigator.credentials.
   credFromJSON(j) {
     return {
@@ -380,11 +400,6 @@ export const drive = {
     return b64u.enc(concat(iv, ct))
   },
 
-  async register(label) {
-    const { cred, prf } = await this.createCredential("create")
-    await this.registerWith(cred, prf, label)
-  },
-
   // Passkey → PRF → MK. Online: the signature buys a token and the server's envelope for this passkey.
   // Offline (503 from `api`): no token, the local envelope. A server envelope the PRF does not open
   // (sealed under an older scheme, or none yet) means the recovery code, then `sealCurrent` heals it.
@@ -507,19 +522,11 @@ export const drive = {
   hasFiles() { return typeof window !== "undefined" && !!(window.DriveShell?.filesOp || window.webkit?.messageHandlers?.files) },
   hasPhotos() { return typeof window !== "undefined" && !!(window.DriveShell?.photosList || window.webkit?.messageHandlers?.photos) },
   photosCall(op, payload) {
-    return new Promise((res, rej) => {
-      const id = String(++this._cbSeq)
-      this._cbs[id] = { res, rej }
-      window.__driveNativeDone = (cbId, okJson, err) => {
-        const c = this._cbs[cbId]
-        if (!c) return
-        delete this._cbs[cbId]
-        err ? c.rej(new Error(err)) : c.res(okJson == null || okJson === "" ? null : JSON.parse(okJson))
-      }
-      const json = JSON.stringify(payload ?? null)
+    const json = JSON.stringify(payload ?? null)
+    return native((id) => {
       if (window.DriveShell?.photosList) window.DriveShell[op](json, id)
       else if (window.webkit?.messageHandlers?.photos) window.webkit.messageHandlers.photos.postMessage({ op, payload: json, id })
-      else rej(new Error("no native photos bridge"))
+      else throw new Error("no native photos bridge")
     })
   },
   b64enc(body) {
@@ -532,19 +539,11 @@ export const drive = {
   // lost web process on opening the search.
   b64dec(s) { const bin = atob(s), out = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i); return out },
   nativeCall(op, payload) {
-    return new Promise((res, rej) => {
-      const id = String(++this._cbSeq)
-      this._cbs[id] = { res, rej }
-      window.__driveNativeDone = (cbId, okJson, err) => {
-        const c = this._cbs[cbId]
-        if (!c) return
-        delete this._cbs[cbId]
-        err ? c.rej(new Error(err)) : c.res(okJson == null || okJson === "" ? null : JSON.parse(okJson))
-      }
-      const json = JSON.stringify(payload ?? null)
+    const json = JSON.stringify(payload ?? null)
+    return native((id) => {
       if (window.DriveShell?.filesOp) window.DriveShell.filesOp(op, json, id)
       else if (window.webkit?.messageHandlers?.files) window.webkit.messageHandlers.files.postMessage({ op, json, id })
-      else rej(new Error("no native files bridge"))
+      else throw new Error("no native files bridge")
     })
   },
   // Quick unlock: a machine recovery code per device ("device code"), never shown,
@@ -608,33 +607,20 @@ export const drive = {
   },
   async storeBridge(payload, { signal } = {}) {
     signal?.throwIfAborted()
-    return new Promise((res, rej) => {
-      const id = String(++this._cbSeq)
-      let settled = false
-      const send = (payload) => {
-        const json = JSON.stringify(payload)
-        if (window.DriveShell?.store) window.DriveShell.store(json, id)
-        else window.webkit.messageHandlers.store.postMessage({ json, id })
-      }
-      const cleanup = () => { delete this._cbs[id]; signal?.removeEventListener("abort", abort) }
-      const finish = (fn) => { if (settled) return; settled = true; cleanup(); fn() }
-      const abort = () => finish(() => { try { send({ method: "CANCEL" }) } finally { rej(signal.reason) } })
-      this._cbs[id] = {
-        res: (value) => finish(() => res(value)),
-        rej: (error) => finish(() => rej(error)),
-      }
-      window.__driveNativeDone = (cbId, okJson, err) => {
-        const c = this._cbs[cbId]
-        if (!c) return
-        if (err) c.rej(new Error(err))
-        else {
-          try { c.res(JSON.parse(okJson)) } catch (e) { c.rej(e) }
-        }
-      }
-      signal?.addEventListener("abort", abort, { once: true })
-      if (signal?.aborted) abort()
-      else try { send(payload) } catch (e) { finish(() => rej(e)) }
-    })
+    const post = (id, body) => {
+      const json = JSON.stringify(body)
+      if (window.DriveShell?.store) window.DriveShell.store(json, id)
+      else window.webkit.messageHandlers.store.postMessage({ json, id })
+    }
+    let abort = null
+    try {
+      return await native((id) => {
+        // Aborted: the shell drops the request, the promise rejects now, and a late answer finds nobody.
+        abort = () => { const c = calls.get(id); if (!c) return; calls.delete(id); try { post(id, { method: "CANCEL" }) } finally { c.rej(signal.reason) } }
+        signal?.addEventListener("abort", abort, { once: true })
+        post(id, payload)
+      })
+    } finally { signal?.removeEventListener("abort", abort) }
   },
   // The pump (Bun `/o/`, the hosted worker) carries a request body up to Cloudflare's 100 MB: a bigger object
   // goes up as parts under the same cap, `?part=n&of=N&size=S&psize=P`, and reads back as one (authz.ts).

@@ -2,6 +2,7 @@
 // 30 days in one Reports DO and read on fleet.past.app/reports behind Access. A report names its account by handle and
 // carries the device's own numbers and log, scrubbed of the drive's content on the device before it leaves.
 import { DurableObject } from "cloudflare:workers"
+import { esc } from "../server/authz"
 import { type Env } from "./account"
 
 export type ReportsEnv = Env & { REPORTS: DurableObjectNamespace<Reports> }
@@ -49,8 +50,7 @@ export async function report(req: Request, env: Env, handle: string): Promise<Re
 }
 
 // fleet.past.app/reports: the groups, newest first — first line, count, accounts, versions, shells; /reports/<id> is one report.
-const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
-const ago = (at: number) => { const m = Math.round((Date.now() - at) / 60e3); return m < 60 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} d` }
+const ago = (at: number) => { const m = Math.round((Date.now() - at) / 60e3); return m < 2 ? "just now" : m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago` }
 export async function reportsPage(env: Env, url: URL): Promise<Response> {
   const id = /^\/reports\/(\d+)$/.exec(url.pathname)?.[1]
   if (id) {

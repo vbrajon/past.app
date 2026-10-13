@@ -7,7 +7,7 @@
 // stored IN the drive like everything else: append-only encrypted chunks
 // (s/<ts>-<rand>, writers never collide), compacted to /.seek — same doctrine
 // as j/ + .index. Lose them, re-embed.
-import { drive } from "../../drive.js"
+import { drive, gunzip, gzip } from "../../drive.js"
 
 const MODEL = "onnx-community/siglip2-base-patch16-384-ONNX" // 384px: 576 patches — small objects and text weigh in
 const TF = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.2.0"
@@ -94,7 +94,7 @@ export function floatScoresMulti(qs, flat, scales, vpp = 1, views = vpp) {
 // One picture against the GLOBAL view of each photo (row 0 of a group): whole-image likeness,
 // not shared corners. int8·int8 dot, no model needed — the query row is one of the stored ones,
 // a photo's own or a video moment's.
-export function likeScores(q, qs, flat, scales, vpp = 1) {
+function likeScores(q, qs, flat, scales, vpp = 1) {
   const n = (flat.length / DIM / vpp) | 0
   const out = new Float32Array(n)
   for (let p = 0; p < n; p++) {
@@ -285,15 +285,6 @@ export function rrfTopk(scores, ranks, k, K = 60) {
 export function queryHits(scores, ranks, k) {
   const fits = (i) => 1 / (1 + Math.exp(-(LOGIT_SCALE * scores[i] + LOGIT_BIAS))) >= QUERY_MIN || !!ranks?.has(i)
   return rrfTopk(scores, ranks, scores.length).filter(fits).slice(0, k)
-}
-
-async function gzip(bytes) {
-  const s = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))
-  return new Uint8Array(await new Response(s).arrayBuffer())
-}
-async function gunzip(bytes) {
-  const s = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))
-  return new Uint8Array(await new Response(s).arrayBuffer())
 }
 
 // ---- worker: model inference only — no keys, no store access ----
@@ -1003,21 +994,6 @@ export const seek = {
       }
       await flush().catch(() => {})
     } finally { framesBusy = false; saveFrames().catch(() => {}) }
-  },
-
-  // Latency probe: ms spent per stage of the last search path.
-  async bench(q) {
-    await this.load()
-    let t = performance.now()
-    const vecs = await embedQuery(q + " ")
-    const embedMs = performance.now() - t
-    t = performance.now()
-    const { flat, scales } = chunkOf(idx)
-    const scores = floatScoresMulti(vecs, flat, scales, VECS)
-    const scanMs = performance.now() - t
-    t = performance.now()
-    topk(scores, 60)
-    return { embedMs: Math.round(embedMs), scanMs: Math.round(scanMs), topkMs: Math.round(performance.now() - t) }
   },
 
   // Backfill: embed every photo the index misses, from decrypted grid thumbs

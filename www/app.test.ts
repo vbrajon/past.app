@@ -772,8 +772,8 @@ test.skipIf(!CHROME)("backup: one pass over the camera roll and a picked folder;
   expect(await a.ev(paths)).toEqual(["/Docs/x.txt", "/photos/2020/a.jpg", "/photos/2020/b.jpg"])
   expect([await a.read("x.txt"), await a.read("b.jpg")]).toEqual(["v2 longer", "photo b"])
   expect(await a.until(`${backupMeta} === "Camera roll, Docs · up to date"`)).toBe(true)
-  // The drive row, same screen: whole units, a plain count: no locale separator.
-  expect(await a.ev("[...document.querySelectorAll('.settings .row')].find((r) => r.querySelector('.name')?.textContent.startsWith('localhost')).querySelector('.meta').textContent")).toBe("0 MB · 3 files")
+  // The drive row, same screen: the size as everywhere, a plain count: no locale separator.
+  expect(await a.ev("[...document.querySelectorAll('.settings .row')].find((r) => r.querySelector('.name')?.textContent.startsWith('localhost')).querySelector('.meta').textContent")).toBe("23 B · 3 files")
 
   await a.ev(`(() => { Object.assign(window.__shell, { denied: true, doc: "v3 longer still", docAt: ${Date.UTC(2021, 0, 3)} }); return 1 })()`)
   done = a.dialog()

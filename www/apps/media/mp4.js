@@ -1,7 +1,9 @@
 // ISO-BMFF / QuickTime: enough to find a video track's sample table and pick
 // keyframes. Offsets in the table are file-absolute plaintext, so a Range GET
 // of one sample is a poster without the rest of the file.
-const u32 = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0
+// Big-endian as the box tables are; `le` for the EXIF that embed.js reads in either order.
+export const u16 = (b, o, le) => (le ? b[o] | (b[o + 1] << 8) : (b[o] << 8) | b[o + 1])
+export const u32 = (b, o, le) => (le ? ((b[o] | (b[o + 1] << 8) | (b[o + 2] << 16)) >>> 0) + b[o + 3] * 0x1000000 : (((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0))
 const fourcc = (b, o) => String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3])
 const CONTAINERS = new Set(["moov", "trak", "mdia", "minf", "stbl", "edts", "udta", "dinf", "mvex"])
 
