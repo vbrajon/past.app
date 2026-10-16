@@ -125,13 +125,13 @@ async function stream(e, token) {
   return new Response(null, { status: 404 })
 }
 
-// Network first, nothing opened before the request goes out: online the page costs what the server costs. The OS
-// saying offline is certain (drive.js says the same): no request to wait on then, the shell at once. A page naming a
-// file the snapshot lacks is a deploy that added a module: the snapshot is taken again before the page is answered,
-// so it never runs the new file over the old ones (the snapshot's modules answer whatever the page names otherwise).
+// Network first, nothing opened before the request goes out: online the page costs what the server costs; a fetch
+// that dies is offline, the shell at once. navigator.onLine is no proof (drive.js `paused`: an iOS web view says false
+// with its network up). A page naming a file the snapshot lacks is a deploy that added a module: the snapshot is taken
+// again before the page is answered, so it never runs the new file over the old ones (the snapshot's modules answer
+// whatever the page names otherwise).
 async function page(e) {
   const kept = () => db.get(SCOPE).catch(() => null)
-  if (navigator.onLine === false) return (await kept()) ?? Response.error()
   let res
   try { res = await fetch(e.request) } catch { return (await kept()) ?? Response.error() }
   if (!(res.headers.get("content-type") || "").startsWith("text/html")) return res

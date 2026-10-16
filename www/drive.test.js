@@ -597,7 +597,7 @@ test("a 401 locks the session only when the request carried it", async () => {
   }
 })
 
-test("offline sends nothing; a dead link backs off like a busy authorizer", async () => {
+test("a dead link backs off like a busy authorizer; navigator.onLine false alone stops nothing", async () => {
   const real = globalThis.fetch
   const nav = Object.getOwnPropertyDescriptor(globalThis, "navigator")
   let n = 0
@@ -608,10 +608,11 @@ test("offline sends nothing; a dead link backs off like a busy authorizer", asyn
     await expect(drive.api("/ls")).rejects.toMatchObject({ status: 503 })
     await expect(drive.api("/ls")).rejects.toMatchObject({ status: 503 })
     expect(n).toBe(1)
+    // An iOS web view reports offline while its network answers: the request goes, the network has the last word.
     drive._pauseUntil = 0
     Object.defineProperty(globalThis, "navigator", { value: { onLine: false }, configurable: true })
-    await expect(drive.api("/ls")).rejects.toMatchObject({ status: 503 })
-    expect(n).toBe(1)
+    globalThis.fetch = async () => { n++; return Response.json({ ok: true }) }
+    expect([await drive.api("/ls"), n]).toEqual([{ ok: true }, 2])
   } finally {
     globalThis.fetch = real
     if (nav) Object.defineProperty(globalThis, "navigator", nav)

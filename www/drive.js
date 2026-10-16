@@ -189,10 +189,10 @@ export const drive = {
   origin: BASE, // authorizer origin; the page's own base, a mounted share's reader points at its host
 
   // ---- session ----
-  // Nothing goes out while the OS says offline or the authorizer asked for air (429/500/503,
-  // a dead link): callers get a 503 and try again on `online` or when the backoff lapses.
-  // navigator.onLine false is certain, true is a guess — a fetch that dies backs off the same way.
-  paused() { return this._pauseUntil > Date.now() || globalThis.navigator?.onLine === false },
+  // Nothing goes out while the network is known dead (a fetch that died) or the authorizer asked for air (429/500/503):
+  // callers get a 503 and try again on `online` or when the backoff lapses. navigator.onLine is no proof either way:
+  // an iOS web view said false for hours while its thumbnails loaded, and every request waited on a network that was there.
+  paused() { return this._pauseUntil > Date.now() },
   _backoff() {
     this._pauseMs = Math.min(60_000, (this._pauseMs || 400) * 2)
     this._pauseUntil = Date.now() + this._pauseMs

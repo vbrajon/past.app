@@ -1836,7 +1836,13 @@ async function start() {
     // No session survives the page: the MK lives in RAM. Shells ask their Keychain; a browser that enrolled a passkey
     // here asks it right away (no gesture needed since Safari 17.4; an older Safari refuses silently and the Unlock
     // button stands) — offline too, the local envelope opens on the PRF alone. A framed app never prompts.
-    if (drive.hasFiles() || (drive.credId() && !framed)) queueMicrotask(() => { void doUnlock(true) })
+    // Out of sight (the hourly snapshot reloads a hidden page): Face ID cannot prompt there, the keychain would answer
+    // "not allowed" and the lock would fall back to the passkey — the first sight of the page asks instead.
+    if (drive.hasFiles() || (drive.credId() && !framed)) {
+      const go = () => { void doUnlock(true) }
+      if (document.hidden) document.addEventListener("visibilitychange", go, { once: true })
+      else queueMicrotask(go)
+    }
   }
 }
 const silent = !linkSid && deckQ.get("scene") !== "lock" && (bootCode || drive.hasFiles() || (drive.credId() && !framed))
