@@ -117,9 +117,11 @@ test("rewrap: same body opens under the new master key, closes under the old", a
 test("take: given files become the taker's, their objects open under its key alone", async () => {
   const saved = { xfer: drive.xfer, url: drive.url, api: drive.api, origin: drive.origin, mk: drive.mk, token: drive.token }
   const box = new Map() // `<origin><path>` → sealed bytes
+  let drop = 0 // the link's manifest reads that die on the way, as WebKit's fetch does on a phone ("Load failed")
   drive.xfer = async function (method, path, body) {
     const at = this.origin + path
     if (method === "PUT") { box.set(at, new Uint8Array(await new Response(body).arrayBuffer())); return { ok: true, status: 201 } }
+    if (method === "GET" && /^\/share\/\w+$/.test(path) && drop && drop--) throw new TypeError("Load failed")
     if (method === "GET") { const b = box.get(at); return b ? { ok: true, status: 200, arrayBuffer: async () => b.slice().buffer } : { ok: false, status: 404 } }
     throw new Error(`xfer ${method}`)
   }
@@ -180,7 +182,7 @@ test("take: given files become the taker's, their objects open under its key alo
     await expect(taker.take(link, {})).rejects.toThrow("/take: box")
     // Another device of the same drive, nothing kept on it: the link comes from the server, sealed under the drive's key.
     const other = Object.assign(Object.create(drive), { origin: taker.origin, mk: taker.mk, token: "b2", TAKE_HEADS: 2, TAKE_WAIT: 0, api: taker.api })
-    lose = 1
+    lose = 1; drop = 1
     expect(await other.pendingTake()).toEqual(link)
     const have = {}
     for (const x of await journal()) drive.apply({ entries: have }, x)

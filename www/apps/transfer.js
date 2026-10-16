@@ -81,8 +81,16 @@ async function takeGiven() {
   // or not: waiting for one could wait for days.
   await attend(async (progress) => {
     // Still offline after the take's own retries: what was sent is with the server, the next open sends the rest.
-    const offline = (e) => { if (e.status === 503 || e.status === 429) throw new Error(`The connection dropped while sending the files from ${from}. Open Past again to finish: what was sent is kept.`); throw e }
-    const r = await drive.take(link, owned, (p) => progress(`From ${from} · sending ${Math.floor((p.done / p.of) * 100)}%`), (reader) => Promise.all(contributions("taking", reader))).catch(offline)
+    const offline = (e) => { if (e.status === 503 || e.status === 429 || e instanceof TypeError) throw new Error(`The connection dropped while sending the files from ${from}. Open Past again to finish: what was sent is kept.`); throw e }
+    // The link's search rows (photos.js seek.take: tens of MB) spare this drive embedding the photos again — a saving,
+    // not the take. Tried once per link: a phone short of memory dies on them, and must not die again at every open
+    // before the link can close; a failure leaves the photos to be embedded here.
+    const keep = (reader) => {
+      if (localStorage.getItem(`${GIVE}.rows`) === link.sid) return
+      localStorage.setItem(`${GIVE}.rows`, link.sid)
+      return Promise.all(contributions("taking", reader)).catch((e) => diag.note(`take: search rows not kept: ${e.message}`))
+    }
+    const r = await drive.take(link, owned, (p) => progress(`From ${from} · sending ${Math.floor((p.done / p.of) * 100)}%`), keep).catch(offline)
     const entries = { ...owned }
     for (const rec of r.recs) applyRec(entries, rec)
     adopt(entries)
@@ -100,6 +108,7 @@ async function takeGiven() {
     })) ?? r.take
     if (!t.taken && !t.fatal) return `The files from ${from} are on their way: the server moves them, ${(t.moved + t.missing).toLocaleString()} of ${t.total.toLocaleString()} so far. Past can close.`
     localStorage.removeItem(GIVE)
+    localStorage.removeItem(`${GIVE}.rows`)
     if (t.fatal) return `The files from ${from} stopped on their way: ${t.error}. Ask ${from} to send the link again.`
     return `${t.moved.toLocaleString()} files from ${from} are in this drive now.${t.missing ? `\n${t.missing} were on neither drive.` : ""}`
   }).finally(() => { taking = false })

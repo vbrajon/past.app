@@ -1556,17 +1556,20 @@ export const drive = {
   async take({ host, from, sid, key }, have, onProgress = () => {}, keep = async () => {}) {
     const before = await this.api("/take")
     if (before?.sid === sid && before.taken) return { recs: [], take: before }
-    const post = async (body, landed = async () => false) => {
+    // `landed`: whether the server already has what a failed request carried.
+    const again = async (run, landed = async () => false) => {
       for (let tries = 0; ; tries++) {
-        try { return tries && (await landed()) ? null : await this.api("/take", { method: "POST", body: JSON.stringify({ from, sid, ...body }) }) }
+        try { return tries && (await landed()) ? null : await run() }
         catch (e) {
-          if ((e.status !== 503 && e.status !== 429) || tries === this.TAKE_TRIES) throw e
+          // Offline (api), busy, or the fetch itself dropped (WebKit's "Load failed": a 9 MB manifest on a phone).
+          if ((e.status !== 503 && e.status !== 429 && !(e instanceof TypeError)) || tries === this.TAKE_TRIES) throw e
           await new Promise((ok) => setTimeout(ok, Math.max(this.TAKE_WAIT, (this._pauseUntil ?? 0) - Date.now())))
         }
       }
     }
+    const post = (body, landed) => again(() => this.api("/take", { method: "POST", body: JSON.stringify({ from, sid, ...body }) }), landed)
     if (before?.sid !== sid || !before.link) await post({ link: b64u.enc((await this.seal(json.enc({ host, from, sid, key }))).sealed) })
-    const link = await this.mountShare(host, sid, key)
+    const link = await again(() => this.mountShare(host, sid, key))
     const files = Object.entries(link.link.files)
     const paths = new Set(Object.values(have).map((e) => e.path))
     const recs = []
