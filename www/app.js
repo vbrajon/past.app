@@ -1272,9 +1272,9 @@ export async function exclusive(run) {
   mediaBusy = true
   try { return await run() } finally { mediaBusy = false }
 }
-// A long run the user must sit through (import, copy): one at a time, the tab warns before
-// closing, the screen stays awake, the busy pill carries progress and the alert the outcome.
-export const attended = (run) => exclusive(async () => {
+// A long run the user must sit through (import, copy): the tab warns before closing, the screen stays awake, the busy
+// pill carries progress and the alert the outcome. `attended` holds the media slot too: one such run at a time.
+export async function attend(run) {
   const guard = (e) => { e.preventDefault(); e.returnValue = "" }
   let wake = null
   const keep = async () => { if (!document.hidden) try { wake = await navigator.wakeLock?.request("screen") } catch {} }
@@ -1289,7 +1289,8 @@ export const attended = (run) => exclusive(async () => {
     document.removeEventListener("visibilitychange", keep)
     wake?.release().catch(() => {})
   }
-})
+}
+export const attended = (run) => exclusive(() => attend(run))
 export const failed = (errors) => (errors.length ? `\nFailed:\n${errors.slice(0, 5).join("\n")}${errors.length > 5 ? `\n…and ${errors.length - 5} more` : ""}` : "")
 
 function stripCodeParam() {

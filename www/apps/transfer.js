@@ -1,7 +1,7 @@
 // Transfer: keep a copy of a followed share — ciphertext copied as is, file keys re-wrapped under this drive's key —
 // and take what another account gave: its objects moved into this drive's home, nothing copied.
 import { BASE, drive, pretty } from "../drive.js"
-import { adopt, applyRec, attended, contributions, diag, dispatch, failed, mediaBusy, mounted, owned, register, shares, state, trash } from "../app.js"
+import { adopt, applyRec, attend, attended, contributions, diag, dispatch, exclusive, failed, mediaBusy, mounted, owned, register, shares, state, trash } from "../app.js"
 
 // A copy between two Past accounts is pull only: the owner never holds my MK.
 // Resume is the drive: a destination path already present with the same size is skipped.
@@ -68,34 +68,41 @@ if (given) {
   localStorage.setItem(GIVE, given.slice(1).join("."))
   history.replaceState(null, "", location.pathname + location.search)
 }
+let taking = false // one take per page: two would send the same headers twice
 async function takeGiven() {
+  if (taking) return
   const kept = localStorage.getItem(GIVE)?.split(".")
   const link = kept ? { host: `${location.origin}/${kept[0]}`, from: kept[0], sid: kept[1], key: kept[2] } : await drive.pendingTake()
   if (!link) return
   const { from } = link
-  // One long run at a time (app.js `exclusive`): a backup under way holds the slot, and a take started now would be
-  // dropped without a word. It waits its turn.
-  diag.note(`take from ${from}: ${kept ? "link on this device" : "link from the server"}${mediaBusy ? ", waiting for the run under way" : ""}`)
-  while (mediaBusy) await new Promise((ok) => setTimeout(ok, 5000))
-  attended(async (progress) => {
+  diag.note(`take from ${from}: ${kept ? "link on this device" : "link from the server"}${mediaBusy ? ", beside the run under way" : ""}`)
+  taking = true
+  // The sending needs no media slot — headers and records, seconds of requests — and starts now, a backup under way
+  // or not: waiting for one could wait for days.
+  await attend(async (progress) => {
     // Still offline after the take's own retries: what was sent is with the server, the next open sends the rest.
     const offline = (e) => { if (e.status === 503 || e.status === 429) throw new Error(`The connection dropped while sending the files from ${from}. Open Past again to finish: what was sent is kept.`); throw e }
     const r = await drive.take(link, owned, (p) => progress(`From ${from} · sending ${Math.floor((p.done / p.of) * 100)}%`), (reader) => Promise.all(contributions("taking", reader))).catch(offline)
     const entries = { ...owned }
     for (const rec of r.recs) applyRec(entries, rec)
     adopt(entries)
-    // The server moves the files now, this page open or not; while it is, the pill says how far — and thumbnails are
-    // not minted from originals still on their way (photos.js waits out a long run).
-    let t = r.take
-    while (!t.taken && !t.fatal) {
-      progress(`From ${from} · ${Math.floor((100 * (t.moved + t.missing)) / Math.max(1, t.total))}%`)
-      await new Promise((ok) => setTimeout(ok, 3000))
-      t = await drive.api("/take").catch(() => t) // a poll lost to the network changes nothing: the moves run on the server
-    }
+    // The server moves the files now, this page open or not. The page follows them with the media slot — thumbnails
+    // are not minted from originals still on their way (photos.js waits out a long run) — or, a backup holding it,
+    // leaves them be: the next open follows.
+    const t = (await exclusive(async () => {
+      let t = r.take
+      while (!t.taken && !t.fatal) {
+        progress(`From ${from} · ${Math.floor((100 * (t.moved + t.missing)) / Math.max(1, t.total))}%`)
+        await new Promise((ok) => setTimeout(ok, 3000))
+        t = await drive.api("/take").catch(() => t) // a poll lost to the network changes nothing: the moves run on the server
+      }
+      return t
+    })) ?? r.take
+    if (!t.taken && !t.fatal) return `The files from ${from} are on their way: the server moves them, ${(t.moved + t.missing).toLocaleString()} of ${t.total.toLocaleString()} so far. Past can close.`
     localStorage.removeItem(GIVE)
     if (t.fatal) return `The files from ${from} stopped on their way: ${t.error}. Ask ${from} to send the link again.`
     return `${t.moved.toLocaleString()} files from ${from} are in this drive now.${t.missing ? `\n${t.missing} were on neither drive.` : ""}`
-  })
+  }).finally(() => { taking = false })
 }
 // The giver's side: once the taker's drive holds the objects (`taken` on the link), the entries naming them go — not
 // to the Trash, their bytes are the other drive's now — and the link with them. Every entry naming a given object

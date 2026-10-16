@@ -536,7 +536,8 @@ export async function createAuthz(opts: AuthzOpts): Promise<Authz> {
     const t0 = Date.now()
     const logReq = (status: number, extra = "") => {
       if (req.method === "GET" && (isPage(url.pathname) || url.pathname.startsWith("/vendor/") || /\.(js|css|html|svg)$/.test(url.pathname))) return
-      console.log(`${new Date().toISOString()} ${req.method} ${url.pathname} -> ${status} (${Date.now() - t0}ms)${extra}`)
+      const handle = req.headers.get("x-handle") // hosted: which drive, the path being the core's own
+      console.log(`${new Date().toISOString()} ${req.method} ${handle ? `/${handle}` : ""}${url.pathname} -> ${status} (${Date.now() - t0}ms)${extra}`)
     }
     const shared = req.method === "OPTIONS" || (req.headers.get("authorization") ?? "").startsWith("Share ")
     const res: Response = await (async () => {
