@@ -80,8 +80,6 @@ async function takeGiven() {
   // The sending needs no media slot — headers and records, seconds of requests — and starts now, a backup under way
   // or not: waiting for one could wait for days.
   await attend(async (progress) => {
-    // Still offline after the take's own retries: what was sent is with the server, the next open sends the rest.
-    const offline = (e) => { if (e.status === 503 || e.status === 429 || e instanceof TypeError) throw new Error(`The connection dropped while sending the files from ${from}. Open Past again to finish: what was sent is kept.`); throw e }
     // The link's search rows (photos.js seek.take: tens of MB) spare this drive embedding the photos again — a saving,
     // not the take. Tried once per link: a phone short of memory dies on them, and must not die again at every open
     // before the link can close; a failure leaves the photos to be embedded here.
@@ -90,7 +88,18 @@ async function takeGiven() {
       localStorage.setItem(`${GIVE}.rows`, link.sid)
       return Promise.all(contributions("taking", reader)).catch((e) => diag.note(`take: search rows not kept: ${e.message}`))
     }
-    const r = await drive.take(link, owned, (p) => progress(`From ${from} · sending ${Math.floor((p.done / p.of) * 100)}%`), keep).catch(offline)
+    // The network gone past the take's own retries: it starts again by itself, 30 s later, then a minute, up to five,
+    // as long as the page is open — what was sent is with the server, each run sends only the rest.
+    let r
+    for (let wait = 30; !r; wait = Math.min(wait * 2, 300)) {
+      try { r = await drive.take(link, owned, (p) => progress(`From ${from} · sending ${Math.floor((p.done / p.of) * 100)}%`), keep) }
+      catch (e) {
+        if (e.status !== 503 && e.status !== 429 && !(e instanceof TypeError)) throw e
+        diag.note(`take from ${from}: ${e.message}, again in ${wait} s`)
+        progress(`From ${from} · no connection, trying again in ${wait} s`)
+        await new Promise((ok) => setTimeout(ok, wait * 1000))
+      }
+    }
     const entries = { ...owned }
     for (const rec of r.recs) applyRec(entries, rec)
     adopt(entries)

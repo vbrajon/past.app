@@ -17,8 +17,11 @@
 	tls /etc/caddy/origin.pem /etc/caddy/origin.key
 }
 
+# Every request that reaches this origin, to the journal (`journalctl -u caddy`): a phone's failures show whether
+# they got past Cloudflare. Caddy redacts Authorization and cookies.
 past.app, drive.past.app, photos.past.app, box.past.app, copy.past.app {
 	import origin
+	log
 	reverse_proxy 127.0.0.1:8787 {
 		header_up X-Forwarded-For {client_ip}
 		header_up -X-Fleet-User
