@@ -32,14 +32,6 @@ Sections, in order
 
 Removed: `#search` (Better search, the `<dl>` of features). Search stays in the phone demo (`#platforms`).
 
-## Claims ahead of the code
-
-- **Backup** "every 6 hours. Automatic." — today: every 6 h while the app is open.
-- **Leaving** "Download, any day" in the price table — a whole-drive download, decrypted on the device; today: per file/folder.
-- Prices: iCloud+ 2 TB $9.99/mo (no yearly), Google One 2 TB $99.99/yr = $8.33/mo. Verify before each launch.
-- **"Not Apple's"** — ownership as rhetoric; Apple's terms leave you the owner. The defensible claim is "can read", used everywhere else.
-- **"Encrypted: No"** for Google One, "Only with ADP" for iCloud+ — both encrypt at rest with their own keys; the row means end-to-end. Strictly, "Can they read it: Yes".
-
 ## Alternatives kept
 
 Headline: The private cloud for your photos and files. (hero-k, shipped before) · ~~iCloud~~ ~~Google Photos~~ **Past.** (hero-f) · iCloud, without Apple. (hero-l) · Your photos. Nobody else's. (hero-m) · Back up your photos. Keep them to yourself. (hero-n) · 1 TB for $4 a month. Nobody can read it. (hero-o) · The cloud that can't read your photos. + six links (hero-p).

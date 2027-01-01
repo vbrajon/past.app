@@ -275,7 +275,7 @@ body.logo-c { --m1: #ff5e5b; --m2: #ffb400; --m3: #2ec4b6; }
 .plans li.no { color: var(--muted); } .plans li.no::before { content: "—  "; color: var(--muted); }
 .plans .btn { margin-top: auto; justify-content: center; }
 @media (max-width: 1000px) { .devices-live .frames, .plans { grid-template-columns: 1fr; } .handset { margin: 0 auto; } }
-/* hero: Daytona's dot grid, fading at the edges */
+/* hero: dot grid, fading at the edges */
 .hero { background-image: none; position: relative; }
 .hero::before { content: ""; position: absolute; inset: -40px 0 0; pointer-events: none; background-image: radial-gradient(rgba(255,255,255,.18) 1.2px, transparent 1.5px); background-size: 24px 24px; -webkit-mask-image: radial-gradient(ellipse 60% 70% at 50% 45%, #000 30%, transparent 100%); mask-image: radial-gradient(ellipse 60% 70% at 50% 45%, #000 30%, transparent 100%); }
 .hero > * { position: relative; }

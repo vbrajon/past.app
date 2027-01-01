@@ -2,7 +2,7 @@
 
 A device opens a drive that already has a library: a new browser, a cleared cache, a second phone. Today, measured. Then the ideal. Then what to measure to get there. Every "today" line cites the file or the run.
 
-Runs: `past.app/vbrajon`, Brave 2026-09 headless on an M4 Pro, recovery code, passkey declined. 30,706 entries, 29,748 media, 26,344 gallery items (Live Photo clips folded), 13,134 thumbs on the store. Run 1 is the code before the gap fixes below; run 2 the same device after them, deployed `99af62e5`.
+Runs: `past.app/<handle>`, Brave 2026-09 headless on an M4 Pro, recovery code, passkey declined. 30,706 entries, 29,748 media, 26,344 gallery items (Live Photo clips folded), 13,134 thumbs on the store. Run 1 is the code before the gap fixes below; run 2 the same device after them, deployed `99af62e5`.
 
 ## Today
 

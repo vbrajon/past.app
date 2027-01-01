@@ -659,7 +659,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("command", choices=["index", "search", "demo", "serve"])
     p.add_argument("query", nargs="*", help="text query, or image path for --image")
-    p.add_argument("--photos", type=Path, default=Path("/Users/you/Downloads/PastDrive/supabase/storage/photos"))
+    p.add_argument("--photos", type=Path, default=Path.home() / "Downloads/PastDrive/photos")
     p.add_argument("--cache", type=Path, default=Path("tools/data/seek"))
     p.add_argument("--k", type=int, default=12)
     p.add_argument("--image", action="store_true", help="treat query as an image path")

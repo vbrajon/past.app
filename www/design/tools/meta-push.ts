@@ -12,7 +12,7 @@ import { join } from "node:path"
 // below runs before any drive method is invoked.
 import { drive } from "../../drive.js"
 const ORIGIN = process.env.ORIGIN ?? "https://drive.past.app"
-const PHOTOS = process.env.PHOTOS ?? "/Users/you/DriveData/photos"
+const PHOTOS = process.env.PHOTOS ?? join(process.env.HOME ?? ".", "DriveData/photos")
 const GDRIVE = process.env.GDRIVE ?? "design/tools/data/staging/gdrive"
 const DRY = !!process.env.DRY
 const CODE = process.env.DRIVE_CODE
