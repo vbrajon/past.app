@@ -495,10 +495,11 @@ test.skipIf(!CHROME)("photos: the star journals fav on every entry of the object
   expect(await a.until(`${favs}.then((f) => f.length === 2 && f.every((v) => v === false))`)).toBe(true)
 }, 90_000)
 
-// The rail lies over the grid's right column. A tap on it is the photo's beneath — a mouse's, a finger's, ⌘ picking it as
-// anywhere else; a slide of 6 px or more is the rail's: it lights and opens nothing. Real input (CDP), not el.click():
-// the pointer capture and the click the browser raises at release are the path.
-test.skipIf(!CHROME)("photos: a tap on the rail opens the photo beneath it, ⌘ picks it; a slide seeks and opens nothing", async () => {
+// The rail lies over the grid's right column. On a dark rail (a finger, before scroll or hover) a tap opens the photo
+// beneath and a slide of 6 px or more lights the rail and opens nothing. On a lit rail (a mouse over it, or a finger
+// during scroll) a press seeks at once and opens nothing. Real input (CDP), not el.click(): pointerenter, pointer
+// capture and the click the browser raises at release are the path.
+test.skipIf(!CHROME)("photos: a dark rail passes a tap through and seeks on slide; a lit rail seeks on press", async () => {
   const a = await firstDevice(await serve())
   for (const n of ["r1.jpg", "r2.jpg", "r3.jpg"]) { await a.pick(await picture(a, n)); expect(await a.until(`${record(n)}.then((e) => !!e?.tk)`)).toBe(true) }
   await a.size(390, 844)
@@ -510,35 +511,44 @@ test.skipIf(!CHROME)("photos: a tap on the rail opens the photo beneath it, ⌘ 
     return { x, y, id: t.dataset.id, key: t.dataset.key, under: document.elementFromPoint(x, y).className } })()`)
   expect(at.under).toBe("rail")
   const opened = "document.querySelector('.lightbox')?.dataset.id ?? null"
+  const railHas = (cls: string) => a.ev<boolean>(`document.querySelector('.photos > .rail').classList.contains(${JSON.stringify(cls)})`)
   const close = async () => { await a.ev("document.querySelector('.lightbox [data-act=close]').click(); 1"); expect(await a.until("!document.querySelector('.lightbox')")).toBe(true) }
-  const mouse = async (modifiers = 0) => {
-    await a.cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: at.x, y: at.y, button: "left", buttons: 1, clickCount: 1, modifiers })
-    await a.cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x, y: at.y, button: "left", buttons: 0, clickCount: 1, modifiers })
-  }
-  await mouse()
-  expect(await a.until(`${opened} === ${JSON.stringify(at.id)}`)).toBe(true)
-  await close()
-  await mouse(4) // ⌘
-  expect(await a.until(`import('/app.js').then((m) => !!m.state.pick?.has(${JSON.stringify(at.key)}))`)).toBe(true)
-  expect(await a.ev(opened)).toBe(null)
-  await a.ev("import('/app.js').then((m) => { m.dispatch({ type: 'pick', off: true }); return 1 })")
-  // A mouse slide: its release raises a click on the rail, and nothing reaches a tile (forwarded at once, in that click).
-  await a.ev("window.__clicks = []; document.addEventListener('click', (e) => __clicks.push(e.target.closest('.th') ? 'tile' : e.target.classList[0]), true); 1")
-  await a.cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: at.x, y: at.y, button: "left", buttons: 1, clickCount: 1 })
-  await a.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y + 50, button: "left", buttons: 1 })
-  const slid = await a.ev("document.querySelector('.photos > .rail').classList.contains('live')")
-  await a.cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x, y: at.y + 50, button: "left", buttons: 0, clickCount: 1 })
-  expect([slid, await a.ev("__clicks"), await a.ev(opened)]).toEqual([true, ["rail"], null])
+  // Finger on a dark rail: a tap opens the photo beneath it.
   await a.cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 })
   await a.cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y }] })
   await a.cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
   expect(await a.until(`${opened} === ${JSON.stringify(at.id)}`)).toBe(true)
   await close()
-  // A finger's slide lights the rail too.
+  // Finger slide on a dark rail lights the rail (.live, and .scrolling for 1 s) and opens nothing.
   await a.cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y }] })
   for (let i = 1; i <= 5; i++) await a.cdp("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: at.x, y: at.y + i * 10 }] })
-  expect(await a.ev("document.querySelector('.photos > .rail').classList.contains('live')")).toBe(true)
+  expect(await railHas("live")).toBe(true)
   await a.cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+  expect(await a.ev(opened)).toBe(null)
+  // Finger on a lit rail (.scrolling): a tap seeks at once and opens nothing.
+  expect(await railHas("scrolling")).toBe(true)
+  await a.cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y }] })
+  const litTap = await railHas("live")
+  await a.cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+  expect([litTap, await a.ev(opened)]).toEqual([true, null])
+  // Once the 1 s window ends, the rail goes dark again; a mouse entering lights it (.hover) and clicks/slides seek, opening nothing.
+  expect(await a.until("!document.querySelector('.photos > .rail').matches('.scrolling, .live')")).toBe(true)
+  await a.cdp("Emulation.setTouchEmulationEnabled", { enabled: false })
+  await a.ev("window.__clicks = []; document.addEventListener('click', (e) => __clicks.push(e.target.closest('.th') ? 'tile' : e.target.classList[0]), true); 1")
+  await a.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y })
+  expect(await railHas("hover")).toBe(true)
+  await a.cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: at.x, y: at.y, button: "left", buttons: 1, clickCount: 1 })
+  const litOnDown = await railHas("live")
+  await a.cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x, y: at.y, button: "left", buttons: 0, clickCount: 1 })
+  expect([litOnDown, await a.ev("__clicks"), await a.ev(opened)]).toEqual([true, ["rail"], null])
+  await a.ev("window.__clicks = []; 1")
+  await a.cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: at.x, y: at.y, button: "left", buttons: 1, clickCount: 1 })
+  await a.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y + 50, button: "left", buttons: 1 })
+  const slid = await railHas("live")
+  await a.cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x, y: at.y + 50, button: "left", buttons: 0, clickCount: 1 })
+  expect([slid, await a.ev("__clicks"), await a.ev(opened)]).toEqual([true, ["rail"], null])
+  await a.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 10, y: 10 })
+  expect(await railHas("hover")).toBe(false)
 }, 90_000)
 
 // A memory's link, as the shells' widget and notification open it (ios/Shared/MemoriesPlan.swift, android Memories.kt):

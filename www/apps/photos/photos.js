@@ -198,13 +198,19 @@ function bindRail(g) {
     }
     onGridScroll(g)
   }, { passive: true })
-  // Tap or slide: a press seeks once it moves 6 px; a tap goes through to what lies beneath the rail, a photo most often.
-  // .live: the rail slid — by a finger or a pressed mouse; a mouse merely passing lights nothing.
+  // A press on a lit rail (a scroll's second, a slide, a mouse over it) seeks at once and slides. On a dark rail (a finger,
+  // a mouse lights it before it presses) a tap goes through to what lies beneath, a photo most often; a slide of 6 px seeks.
+  // What the press does is fixed at pointerdown: the scroll's second ending mid-gesture changes nothing.
+  // .live: the rail slid or pressed lit. .hover: a mouse on it — no :hover, WebKit keeps that lit after a touch.
   let press = null
-  rail.addEventListener("pointerdown", (e) => { rail.setPointerCapture?.(e.pointerId); press = { y: e.clientY, moved: false } })
+  rail.addEventListener("pointerdown", (e) => {
+    rail.setPointerCapture?.(e.pointerId)
+    press = { y: e.clientY, moved: false, nav: rail.matches(".hover, .scrolling, .live") }
+    if (press.nav) { rail.classList.add("live"); railSeek(g, e) }
+  })
   rail.addEventListener("pointermove", (e) => {
     hoverRail(g, e)
-    if (!press || !e.buttons || (!press.moved && Math.abs(e.clientY - press.y) < 6)) return
+    if (!press || !e.buttons || (!press.nav && !press.moved && Math.abs(e.clientY - press.y) < 6)) return
     press.moved = true
     rail.classList.add("live")
     railSeek(g, e)
@@ -213,10 +219,10 @@ function bindRail(g) {
   rail.addEventListener("click", (e) => {
     const row = e.target.closest?.(".rail-y")
     if (row && !(e.clientY > 0)) return seekYear(g, [...rail.children].indexOf(row), 0.5) // a click with no point: assistive tech
-    if (press?.moved) return
+    if (press?.nav || press?.moved) return
     document.elementsFromPoint(e.clientX, e.clientY).find((n) => !rail.contains(n))?.dispatchEvent(new MouseEvent("click", e)) // ⌘/Ctrl ride along: a pick
   })
-  rail.addEventListener("pointerenter", (e) => hoverRail(g, e))
+  rail.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") rail.classList.add("hover"); hoverRail(g, e) })
   // Let go: the chip back on the position; at the grid's top the header, as always. A finger's badges linger 700 ms.
   const rest = () => {
     rail.classList.remove("live")
@@ -225,7 +231,7 @@ function bindRail(g) {
     onGridScroll(g)
   }
   rail.addEventListener("pointerup", (e) => { if (e.pointerType === "mouse") rest() })
-  rail.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") rest(); else setTimeout(rest, 700) })
+  rail.addEventListener("pointerleave", (e) => { rail.classList.remove("hover"); if (e.pointerType === "mouse") rest(); else setTimeout(rest, 700) })
 }
 
 function paintPhotos(main) {
