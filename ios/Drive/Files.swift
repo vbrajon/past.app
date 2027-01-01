@@ -99,11 +99,12 @@ final class FilesHost: NSObject {
                     self.ok(cbId, ["model": Diag.model()])
                 case "sessionSave":
                     let st = Self.sessionSave(p)
-                    if st == errSecSuccess { self.ok(cbId, ["ok": true]) } else { self.emit(cbId, nil, "keychain \(st)") }
+                    if st == errSecSuccess { Self.keep(p["code"] as? String); self.ok(cbId, ["ok": true]) } else { self.emit(cbId, nil, "keychain \(st)") }
                 case "sessionUnlock":
                     self.sessionUnlock(cbId: cbId) // blocks on Face ID via the keychain ACL; global queue
                 case "sessionForget":
                     SecItemDelete(Self.sessionQuery() as CFDictionary)
+                    Self.keep(nil)
                     DiskSession.forget()
                     Memories.clear()
                     self.ok(cbId, ["ok": true])
@@ -244,7 +245,24 @@ final class FilesHost: NSObject {
 
     // Quick unlock: only the device code lives here, sealed to the current biometry
     // (Secure Enclave enforces Face ID at read; re-enrollment invalidates the item).
+    // Face ID once per stay, not once per page: the code read stays in this process and answers the page again when
+    // it reboots — a web process iOS jettisoned, the hourly snapshot — unless the app was away longer than `grace`
+    // (App.swift keeps `away` current). A cold start asks again, except within 5 min of the phone's own Face ID unlock.
     private static let sessionService = "com.vbrajon.drive.session"
+    private static let grace: TimeInterval = 300
+    private static let stay = NSLock()
+    private static var code: String?
+    private static var away: Date? // when the scene left the front; nil while in front
+    static func front(_ on: Bool) {
+        stay.lock(); defer { stay.unlock() }
+        if on { if let away, Date().timeIntervalSince(away) > grace { code = nil }; away = nil } else { away = Date() }
+    }
+    private static func keep(_ c: String?) { stay.lock(); code = c; stay.unlock() }
+    private static var kept: String? {
+        stay.lock(); defer { stay.unlock() }
+        guard let code, away.map({ Date().timeIntervalSince($0) < grace }) ?? true else { return nil }
+        return code
+    }
     private static func sessionQuery() -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: sessionService, kSecAttrAccount as String: "unlock"]
     }
@@ -259,8 +277,10 @@ final class FilesHost: NSObject {
         return SecItemAdd(q as CFDictionary, nil)
     }
     private func sessionUnlock(cbId: String) {
+        if let code = Self.kept { return ok(cbId, ["code": code]) }
         let ctx = LAContext()
         ctx.localizedReason = "Unlock Past"
+        ctx.touchIDAuthenticationAllowableReuseDuration = LATouchIDAuthenticationMaximumAllowableReuseDuration
         var q = Self.sessionQuery()
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -272,6 +292,7 @@ final class FilesHost: NSObject {
             guard let data = out as? Data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let code = json["code"] as? String else { return emit(cbId, nil, "no session") }
+            Self.keep(code)
             ok(cbId, ["code": code])
         case errSecItemNotFound: emit(cbId, nil, "no session")
         case errSecUserCanceled, errSecAuthFailed: emit(cbId, nil, "canceled")

@@ -59,6 +59,7 @@ struct DriveApp: App {
         .onChange(of: phase) { _, now in
             Diag.note("scene \(now)")
             Index.screen(now == .active) // a background pass — the index's, the memories' — stops for the screen
+            if now != .inactive { FilesHost.front(now == .active) } // the quick unlock's grace: a short absence keeps the drive open
             if now == .background { Backup.schedule(); Import.schedule(); Index.schedule(); Memories.schedule(); Memories.kick() } // refresh the requests each time we leave; a plan in the ~30 s iOS grants
         }
     }
